@@ -10,12 +10,31 @@ export interface Turn {
   id: string;
   question: string;
   mode: QueryMode;
+  stage?: string;
   review?: FinalReview;
   error?: string;
   cancelled?: boolean;
 }
 
 export interface UploadProgress { current: number; total: number; progress?: number }
+
+function pendingAnswerText({ stage, mode }: Turn) {
+  switch (stage) {
+    case 'queued':
+    case 'starting':
+      return '대기 중…';
+    case 'retrieving':
+      return '근거 검색 중…';
+    case 'drafting':
+      return '초안 작성 중…';
+    case 'verifying':
+      return '근거 검증 중…';
+    case 'assembling':
+      return '답변 정리 중…';
+    default:
+      return mode === 'search' ? '검색 중…' : '검토 중…';
+  }
+}
 
 function sourcePages(source: SourceReference, includeExpanded = false) {
   const spans = includeExpanded ? [...(source.source_refs ?? []), ...(source.expanded_source_refs ?? [])] : source.source_refs ?? [];
@@ -237,7 +256,7 @@ export function ReviewPanel(props: ReviewPanelProps) {
             </div>
             {turn.error ? <p className="answer-text" role="alert">{turn.error}</p> : turn.cancelled ?
               <p className="answer-text">답변 대기를 취소했습니다.</p> : <div className="pending-answer">
-                <span role="status">{turn.mode === 'search' ? '검색 중…' : '검토 중…'}</span>
+                <span role="status">{pendingAnswerText(turn)}</span>
                 <button className="text-button" type="button" onClick={props.onCancel}>대기 취소</button>
               </div>}
           </div>}

@@ -230,6 +230,7 @@ def test_qa_cloud_with_contradiction_removed(env):
     assert all(call["url"] == "https://ollama.com/api/chat" for call in calls)
     assert all(call["headers"]["authorization"] == f"Bearer {API_KEY}" for call in calls)
     assert "format" not in calls[0]["body"]  # Cloud에는 format 필드를 보내지 않음
+    assert all(call["body"]["think"] is False for call in calls)  # 사고 토큰 비활성화
     assert "N-04" not in calls[1]["body"]["messages"][0]["content"]  # 검증은 별도 세션
 
     assert review["request_ref"] == "req_test_1"
@@ -254,10 +255,39 @@ def test_qa_cloud_with_contradiction_removed(env):
 
 
 def test_qa_zero_candidates_skips_model(env):
+    for question in ("qqqzzz", "우주선 발사 일정"):  # 요약 의도가 없는 무관 질의는 폴백하지 않음
+        before = len(env["fake"].calls)
+        review = run_query(env["client"], question=question, document_ids=[env["doc_id"]])
+        assert review["thread_status"] == "insufficient" and review["status_label"] == "근거 부족"
+        assert len(env["fake"].calls) == before
+
+
+def test_qa_short_document_overview_fallback(env):
+    c = env["client"]
+    assert c.post("/api/model", json={"provider": "cloud", "model": "deepseek-v4.1-flash"}).status_code == 200
+    question = "이 문서 핵심 내용을 요약해줘"
+    search = run_query(c, question=question, document_ids=[env["doc_id"]], mode="search")
+    assert search["thread_status"] == "insufficient" and search["sources"] == []  # BM25 0건, 검색 모드는 폴백 없음
+
     before = len(env["fake"].calls)
-    review = run_query(env["client"], question="qqqzzz", document_ids=[env["doc_id"]])
-    assert review["thread_status"] == "insufficient" and review["status_label"] == "근거 부족"
-    assert len(env["fake"].calls) == before
+    review = run_query(c, question=question, document_ids=[env["doc_id"]], request_ref="req_overview")
+    assert len(env["fake"].calls) - before == 2  # 폴백 근거로 N-04 → N-03 진행
+    assert review["thread_status"] in ("complete", "partial") and review["sources"]
+    art = json.loads((env["settings"].artifact_dir / f"{review_job_id(env, 'req_overview')}.json")
+                     .read_text(encoding="utf-8"))
+    n01 = next(n for n in art["nodes"] if n["node_id"] == "N-01")
+    assert n01["output"]["fallback"] == "short_document_overview"
+    cands = n01["output"]["candidates"]
+    assert cands and all(h["fallback"] is True and h["score"] == 0.0 and h["matched_terms"] == 0 for h in cands)
+    assert [h["rank"] for h in cands] == list(range(1, len(cands) + 1))
+    assert [n["node_id"] for n in art["nodes"]] == ["N-01", "N-02", "N-04", "N-03", "N-11"]
+
+
+def review_job_id(env, request_ref: str) -> str:
+    for p in env["settings"].artifact_dir.glob("*.json"):
+        if json.loads(p.read_text(encoding="utf-8")).get("request_ref") == request_ref:
+            return p.stem
+    raise AssertionError(request_ref)
 
 
 def test_model_rate_limit_is_safe_error(env, monkeypatch):
@@ -297,6 +327,162 @@ def test_spa_fallback(tmp_path):
         assert c.get("/assets/app.js").text == "console.log(1)"
         assert c.get("/api/nothing").status_code == 404
         assert c.get("/api/health").json()["ok"] is True
+
+
+# ---------------------------------------------------------------- 성능·파싱 보강
+def _mock_manager(tmp_path, handler, **settings_kw):
+    from reportanchor.llm import ModelConfig, ModelManager
+    from reportanchor.store import Store
+
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    store = Store(tmp_path / "m.db")
+    store.init()
+    settings = Settings(data_dir=tmp_path, autodetect_model=False, **settings_kw)
+    mgr = ModelManager(settings, store, transport=httpx.MockTransport(handler))
+    return mgr, ModelConfig("local", "http://127.0.0.1:11434", "old-model")
+
+
+def test_think_false_and_retry_without_think(tmp_path):
+    from reportanchor.llm import ModelError
+
+    bodies: list[dict] = []
+
+    def rejects_think(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        bodies.append(body)
+        if "think" in body:
+            return httpx.Response(400, json={"error": 'json: unknown field "Think"'})
+        return httpx.Response(200, json={"message": {"content": "{\"ok\": true}"}})
+
+    mgr, cfg = _mock_manager(tmp_path, rejects_think)
+    assert mgr.chat_json([{"role": "user", "content": "hi"}], cfg=cfg) == {"ok": True}
+    assert len(bodies) == 2 and bodies[0]["think"] is False and "think" not in bodies[1]
+    assert bodies[0]["format"] == "json" and bodies[1]["format"] == "json"
+
+    # think와 무관한 400은 재시도하지 않는다
+    bodies.clear()
+    mgr2, cfg2 = _mock_manager(tmp_path / "b", lambda req: (bodies.append(json.loads(req.content)),
+                                                             httpx.Response(400, json={"error": "model not found"}))[1])
+    with pytest.raises(ModelError) as err:
+        mgr2.chat([{"role": "user", "content": "hi"}], cfg=cfg2)
+    assert err.value.code == "http_error" and len(bodies) == 1
+
+    # REPORTANCHOR_OLLAMA_THINK=1이면 think 필드를 보내지 않는다
+    bodies.clear()
+    ok = lambda req: (bodies.append(json.loads(req.content)), httpx.Response(200, json={"message": {"content": "x"}}))[1]
+    mgr3, cfg3 = _mock_manager(tmp_path / "c", ok, llm_think=True)
+    mgr3.chat([{"role": "user", "content": "hi"}], cfg=cfg3)
+    assert "think" not in bodies[0]
+
+
+def test_think_env_flag(monkeypatch):
+    for value, expected in (("1", True), ("true", True), ("TRUE", True), ("0", False), ("", False), ("yes", False)):
+        monkeypatch.setenv("REPORTANCHOR_OLLAMA_THINK", value)
+        assert Settings.from_env().llm_think is expected
+    monkeypatch.delenv("REPORTANCHOR_OLLAMA_THINK")
+    assert Settings.from_env().llm_think is False
+
+
+def test_n03_prompt_dedupes_evidence():
+    from reportanchor.workflow import build_n03_messages
+
+    ev = {"chunk_id": "chk_a_00001", "document_id": "doc_1", "pages": [1], "context_text": "경상운영비 4,532백만원"}
+    ev2 = {"chunk_id": "chk_a_00002", "document_id": "doc_1", "pages": [2], "context_text": "시설비 1,200백만원"}
+    claims = [
+        {"claim_id": "claim_001", "claim_text": "경상운영비는 4,532백만원이다.", "evidence_refs": ["chk_a_00001"]},
+        {"claim_id": "claim_002", "claim_text": "두 항목이 있다.", "evidence_refs": ["chk_a_00001", "chk_a_00002"]},
+    ]
+    msgs = build_n03_messages(claims, {e["chunk_id"]: e for e in (ev, ev2)}, {"doc_1": "보고서"})
+    user = msgs[1]["content"]
+    assert user.count('<evidence chunk_id="chk_a_00001"') == 1 and user.count('<evidence chunk_id="chk_a_00002"') == 1
+    assert user.count("경상운영비 4,532백만원") == 1
+    head, tail = user.split("판정할 주장:\n")
+    assert "근거 원문:\n" in head and "<evidence" not in tail
+    assert "claim_id: claim_002\n주장: 두 항목이 있다.\n인용 근거: chk_a_00001, chk_a_00002" in tail
+    assert "N-04" not in msgs[0]["content"]
+
+
+def make_table_pdf(path: Path) -> None:
+    doc = pymupdf.open()
+    p = doc.new_page()
+    p.insert_text((72, 80), "부서별 예산 현황", fontname="korea", fontsize=14)
+    rows = [["구분", "2024년", "2025년"], ["경상운영비", "4,532", "4,566"], ["시설비", "1,200", "1|350"]]
+    x0, y0, cw, rh = 72, 120, 150, 30
+    for r in range(len(rows) + 1):
+        p.draw_line((x0, y0 + r * rh), (x0 + cw * 3, y0 + r * rh), color=(0, 0, 0), width=1)
+    for col in range(4):
+        p.draw_line((x0 + col * cw, y0), (x0 + col * cw, y0 + rh * len(rows)), color=(0, 0, 0), width=1)
+    for r, row in enumerate(rows):
+        for col, v in enumerate(row):
+            p.insert_text((x0 + col * cw + 8, y0 + r * rh + 20), v, fontname="korea", fontsize=11)
+    p.insert_text((72, 260), "표 아래 설명 문단입니다.", fontname="korea", fontsize=11)
+    doc.save(str(path))
+    doc.close()
+
+
+def test_parse_pdf_extracts_markdown_table(tmp_path):
+    from reportanchor.parsing import parse_pdf
+
+    pdf = tmp_path / "table.pdf"
+    make_table_pdf(pdf)
+    parsed = parse_pdf(str(pdf))
+    blocks = parsed["blocks"]
+    tables = [b for b in blocks if b.get("is_table")]
+    assert len(tables) == 1
+    md = tables[0]["raw_content"]
+    assert md.splitlines()[:2] == ["| 구분 | 2024년 | 2025년 |", "| --- | --- | --- |"]
+    assert "| 경상운영비 | 4,532 | 4,566 |" in md and "| 시설비 | 1,200 | 1\\|350 |" in md
+    assert all(isinstance(v, float) for v in tables[0]["bbox"]) and len(tables[0]["bbox"]) == 4
+    # 표 안 평문 블록은 중복 제거, 표 밖 문단은 유지, 위→아래 순서로 seq 부여
+    plain = [b["raw_content"] for b in blocks if not b.get("is_table")]
+    assert plain == ["부서별 예산 현황", "표 아래 설명 문단입니다."]
+    assert [b["seq"] for b in blocks] == [0, 1, 2] and blocks[1] is tables[0]
+    assert sum("4,532" in b["raw_content"] for b in blocks) == 1
+    # 표는 단독 청크
+    assert [ch["text"] for ch in parsed["chunks"]] == ["부서별 예산 현황", md, "표 아래 설명 문단입니다."]
+
+
+def test_long_table_chunk_keeps_header():
+    from reportanchor.parsing import MAX_TABLE_CHUNK_CHARS, chunk_blocks, table_to_markdown
+
+    rows = [["항목", "금액"]]
+    rows += [[f"세부 항목 {i:03d} 운영 경비", f"{i * 37:,}"] for i in range(200)]
+    rows.insert(5, ["", " \n "])  # 완전히 빈 행은 제거
+    md = table_to_markdown(rows)
+    assert md and "|  |  |" not in md and len(md) > MAX_TABLE_CHUNK_CHARS
+    header = "| 항목 | 금액 |\n| --- | --- |\n"
+    blocks = [{"seq": 0, "page": 1, "raw_content": "앞 문단", "bbox": [0, 0, 1, 1]},
+              {"seq": 1, "page": 1, "raw_content": md, "bbox": [0, 0, 1, 1], "is_table": True}]
+    chunks = chunk_blocks(blocks)
+    assert chunks[0]["text"] == "앞 문단"
+    table_chunks = chunks[1:]
+    assert len(table_chunks) >= 2
+    for ch in table_chunks:
+        assert ch["text"].startswith(header) and len(ch["text"]) <= MAX_TABLE_CHUNK_CHARS
+        assert all(line.startswith("| ") and line.endswith(" |") for line in ch["text"].split("\n"))
+    # 모든 데이터 행이 정확히 한 번씩 포함된다
+    data = [ln for ch in table_chunks for ln in ch["text"].split("\n")[2:]]
+    assert data == md.split("\n")[2:]
+    assert table_to_markdown([["only"]]) is None and table_to_markdown([[None, ""]]) is None
+
+
+def test_job_poll_access_filter():
+    import logging
+
+    from reportanchor.__main__ import JobPollAccessFilter
+
+    f = JobPollAccessFilter()
+
+    def rec(method: str, path: str, status: int) -> logging.LogRecord:
+        return logging.LogRecord("uvicorn.access", logging.INFO, __file__, 1, '%s - "%s %s HTTP/%s" %d',
+                                 ("127.0.0.1:5000", method, path, "1.1", status), None)
+
+    assert f.filter(rec("GET", "/api/jobs/job_123", 200)) is False
+    assert f.filter(rec("GET", "/api/jobs/job_123", 500)) is True
+    assert f.filter(rec("GET", "/api/jobs/job_123", 404)) is True
+    assert f.filter(rec("POST", "/api/queries", 202)) is True
+    assert f.filter(rec("GET", "/api/documents", 200)) is True
+    assert f.filter(logging.LogRecord("uvicorn.access", logging.INFO, __file__, 1, "plain", None, None)) is True
 
 
 def test_fallback_tokenizer_matches_particles():

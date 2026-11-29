@@ -37,6 +37,7 @@ class Settings:
     autodetect_model: bool = True
     local_model: str | None = None
     llm_timeout: float = 120.0
+    llm_think: bool = False  # False면 Ollama에 `think: false`를 보내 추론(thinking) 토큰 생성을 끈다
     parse_timeout: float = 600.0
     query_workers: int = 2
 
@@ -52,6 +53,7 @@ class Settings:
             extra_allowed_ollama_hosts=extra,
             api_key=(os.environ.get("OLLAMA_API_KEY") or "").strip() or None,
             local_model=(os.environ.get("REPORTANCHOR_OLLAMA_MODEL") or "").strip() or None,
+            llm_think=os.environ.get("REPORTANCHOR_OLLAMA_THINK", "").strip().lower() in ("1", "true"),
         )
 
     @property

@@ -83,13 +83,13 @@ export const api = {
   job: <T>(id: string, signal: AbortSignal) => json<Job<T>>(`/jobs/${encodeURIComponent(id)}`, { signal }),
 };
 
-function waitForPoll(signal: AbortSignal) {
+function waitForPoll(signal: AbortSignal, delay: number) {
   return new Promise<void>((resolve, reject) => {
     signal.throwIfAborted();
     const timer = window.setTimeout(() => {
       signal.removeEventListener('abort', abort);
       resolve();
-    }, 600);
+    }, delay);
     function abort() {
       window.clearTimeout(timer);
       reject(signal.reason);
@@ -100,8 +100,8 @@ function waitForPoll(signal: AbortSignal) {
 
 export async function pollJob<T>(id: string, signal: AbortSignal, onUpdate?: (job: Job<T>) => void) {
   if (!id) throw new Error('Missing job id');
-  while (true) {
-    await waitForPoll(signal);
+  for (let pollNumber = 1; ; pollNumber += 1) {
+    await waitForPoll(signal, pollNumber <= 5 ? 600 : 1200);
     const job = await api.job<T>(id, signal);
     onUpdate?.(job);
     if (job.status === 'completed') return job.result;

@@ -155,6 +155,9 @@ class ModelManager:
         if origin not in self.allowed:
             raise ModelError("blocked", "허용되지 않은 AI 서버 주소입니다.")
         payload: dict[str, Any] = {"model": cfg.model, "messages": messages, "stream": False}
+        if not self.settings.llm_think:
+            # 추론형 모델의 사고(thinking) 토큰 폭주를 막는다(실측: N-03 108초 → 수 초).
+            payload["think"] = False
         headers = {"Content-Type": "application/json"}
         if cfg.provider == "local":
             payload["options"] = {"temperature": 0}
@@ -172,6 +175,10 @@ class ModelManager:
                 trust_env=cfg.provider == "cloud",
             ) as c:
                 r = c.post(origin + "/api/chat", json=payload, headers=headers)
+                if "think" in payload and _rejects_think(r):
+                    # 구버전 Ollama·비추론 모델이 `think` 필드를 거부하면 빼고 1회만 다시 보낸다.
+                    payload.pop("think")
+                    r = c.post(origin + "/api/chat", json=payload, headers=headers)
         except httpx.TimeoutException:
             raise ModelError("timeout", "AI 서버 응답 시간이 초과되었습니다.") from None
         except httpx.HTTPError:
@@ -192,6 +199,20 @@ class ModelManager:
 
     def chat_json(self, messages: list[dict[str, str]], *, cfg: ModelConfig | None = None) -> dict[str, Any]:
         return parse_json_object(self.chat(messages, json_mode=True, cfg=cfg))
+
+
+_UNKNOWN_FIELD_MARKERS = ("unknown field", "unrecognized field", "unknown parameter", "unsupported parameter")
+
+
+def _rejects_think(r: httpx.Response) -> bool:
+    """HTTP 400이면서 본문이 `think` 또는 알 수 없는 필드 오류를 언급하는지 본다."""
+    if r.status_code != 400:
+        return False
+    try:
+        body = r.text.lower()
+    except Exception:  # noqa: BLE001 - 본문 해석 실패는 일반 400으로 처리
+        return False
+    return "think" in body or any(m in body for m in _UNKNOWN_FIELD_MARKERS)
 
 
 _FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)

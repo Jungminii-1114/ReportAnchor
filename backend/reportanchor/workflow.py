@@ -22,8 +22,24 @@ PROMPT_EVIDENCE_CHARS = 1500
 MAX_CLAIMS = 5
 EXCERPT_CHARS = 300
 
+# 짧은 문서 요약·개요 질의 폴백: BM25 일치가 0건이어도 문서 전체를 근거 후보로 쓴다(QA 모드 전용).
+SHORT_DOC_MAX_PAGES = 5
+SHORT_DOC_MIN_CHUNKS = 6
+OVERVIEW_INTENT_TERMS = (
+    "요약", "정리", "개요", "핵심", "내용", "설명", "무슨", "어떤 문서", "어떤 내용", "전체", "알려",
+    "증명서", "보고서", "문서", "파일", "항목", "내역", "summary", "summarize", "overview",
+)
+
 STATUS_LABELS = {"complete": "답변 완료", "partial": "일부 확인", "insufficient": "근거 부족", "error": "오류"}
 VERDICTS = ("supported", "contradicted", "insufficient")
+
+
+def is_short_overview_query(question: str, docs: dict[str, Any]) -> bool:
+    """선택 문서 합계가 5쪽 이하이고 질문이 문서 전체 파악·요약 의도일 때만 True."""
+    if not docs or sum(int(d["page_count"]) for d in docs.values()) > SHORT_DOC_MAX_PAGES:
+        return False
+    q = question.lower()
+    return any(term in q for term in OVERVIEW_INTENT_TERMS)
 
 
 # ---------------------------------------------------------------- N-02 원문 조회
@@ -146,14 +162,16 @@ def build_n04_messages(question: str, evidence: list[dict[str, Any]], titles: di
 
 def build_n03_messages(claims: list[dict[str, Any]], ev_by_id: dict[str, dict[str, Any]],
                        titles: dict[str, str]) -> list[dict[str, str]]:
-    parts = []
-    for c in claims:
-        evs = "\n".join(_evidence_block(ev_by_id[r], titles.get(ev_by_id[r]["document_id"], ""))
-                        for r in c["evidence_refs"])
-        parts.append(f"claim_id: {c['claim_id']}\n주장: {c['claim_text']}\n근거:\n{evs}")
+    # 여러 주장이 같은 청크를 인용해도 근거 원문은 한 번만 싣는다(프롬프트 길이·검증 시간 절감).
+    chunk_ids = list(dict.fromkeys(r for c in claims for r in c["evidence_refs"] if r in ev_by_id))
+    evidence = "\n\n".join(_evidence_block(ev_by_id[r], titles.get(ev_by_id[r]["document_id"], ""))
+                           for r in chunk_ids)
+    parts = [f"claim_id: {c['claim_id']}\n주장: {c['claim_text']}\n인용 근거: {', '.join(c['evidence_refs'])}"
+             for c in claims]
     return [
         {"role": "system", "content": N03_SYSTEM},
-        {"role": "user", "content": "다음 주장들을 각각 판정하라.\n\n" + "\n\n---\n\n".join(parts)},
+        {"role": "user", "content": "다음 주장들을 각 주장이 인용한 근거 원문만으로 판정하라.\n\n"
+                                    f"근거 원문:\n{evidence}\n\n판정할 주장:\n" + "\n\n".join(parts)},
     ]
 
 
@@ -199,8 +217,12 @@ class QueryRunner:
         t = time.monotonic()
         hits = self.index.search({k: v["document_version"] for k, v in docs.items()}, payload["question"],
                                  payload["top_k"])
+        fallback = None
+        if not hits and mode == "qa" and is_short_overview_query(payload["question"], docs):
+            hits = self._short_document_hits(list(docs), payload["top_k"])
+            fallback = "short_document_overview" if hits else None
         nodes.append({"node_id": "N-01", "status": "success", "elapsed_ms": int((time.monotonic() - t) * 1000),
-                      "output": {"candidates": hits}})
+                      "output": {"candidates": hits, "fallback": fallback}})
         # N-02
         t = time.monotonic()
         evidence = [ev for h in hits if (ev := lookup_chunk(self.store, h["chunk_id"])) is not None]
@@ -271,6 +293,11 @@ class QueryRunner:
         sources = [ev_by_id[r] for r in order if r in ev_by_id]
         return finish(self._review(request_ref, mode, status, sources=sources, docs=docs, verified=verified,
                                    unconfirmed=unconfirmed))
+
+    def _short_document_hits(self, document_ids: list[str], top_k: int) -> list[dict[str, Any]]:
+        rows = self.store.load_chunks_for_search(document_ids)[: max(top_k, SHORT_DOC_MIN_CHUNKS)]
+        return [{"rank": n + 1, "chunk_id": r["chunk_id"], "document_id": r["document_id"], "score": 0.0,
+                 "matched_terms": 0, "fallback": True} for n, r in enumerate(rows)]
 
     # ---- 검사 ----
     @staticmethod

@@ -184,7 +184,13 @@ export default function App() {
     function finish(result: Partial<Turn>) {
       setTurns((current) => current.map((turn) => turn.id === id ? { ...turn, ...result } : turn));
     }
-    api.query(request, signal).then(({ job_id }) => pollJob<FinalReview>(job_id, signal)).then((review) => {
+    let stage: string | undefined;
+    api.query(request, signal).then(({ job_id }) => pollJob<FinalReview>(job_id, signal, (job) => {
+      if (!signal.aborted && job.stage && job.stage !== stage) {
+        stage = job.stage;
+        finish({ stage });
+      }
+    })).then((review) => {
       if (signal.aborted) return;
       if (!reviewMatches(review, id, mode)) throw new Error('Invalid review');
       finish({ review });
