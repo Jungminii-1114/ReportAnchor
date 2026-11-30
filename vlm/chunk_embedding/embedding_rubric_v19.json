@@ -1,0 +1,385 @@
+{
+  "version": "reference-groups/v19-time-format-fix",
+  "basis": "Original PDF visual inspection. Includes known extraction-error question; term co-occurrence is not relation verification. No spelling correction performed. v19: accept source time spelling 1400 as well as 14:00; other criteria and all questions unchanged.",
+  "questions": [
+    {
+      "query_id": "v18-ax-01",
+      "doc_id": "doc_a0e9df6afc65f27f",
+      "pdf_pages": [
+        7
+      ],
+      "query": "공공AX 사업의 주관기관은 어떤 기업이 참여할 수 있고 기관 수는 몇 개인가?",
+      "answer_reference": "AI 중소·중견기업, 법인만 참여 가능, 1개 필수.",
+      "criteria": [
+        {
+          "label": "주관기관 자격",
+          "pdf_pages": [
+            7
+          ],
+          "terms": [
+            [
+              "주관기관"
+            ],
+            [
+              "중소"
+            ],
+            [
+              "중견"
+            ],
+            [
+              "법인"
+            ]
+          ]
+        },
+        {
+          "label": "기관 수",
+          "pdf_pages": [
+            7
+          ],
+          "terms": [
+            [
+              "주관기관"
+            ],
+            [
+              "1개"
+            ],
+            [
+              "필수"
+            ]
+          ]
+        }
+      ],
+      "reference_status": "visually_checked_original_pdf_before_embedding_run",
+      "scope": "reference_term_groups_not_semantic_correctness",
+      "known_extraction_error": false
+    },
+    {
+      "query_id": "v18-ax-02",
+      "doc_id": "doc_a0e9df6afc65f27f",
+      "pdf_pages": [
+        7
+      ],
+      "query": "공공AX 사업 신청 접수 마감 날짜와 시각은 언제인가?",
+      "answer_reference": "2025년 9월 30일 화요일 14:00까지.",
+      "criteria": [
+        {
+          "label": "접수 마감",
+          "pdf_pages": [
+            7
+          ],
+          "terms": [
+            [
+              "2025.09.30",
+              "2025년9월30일",
+              "25.09.30"
+            ],
+            [
+              "14:00",
+              "14시",
+              "1400"
+            ]
+          ]
+        }
+      ],
+      "reference_status": "visually_checked_original_pdf_before_embedding_run",
+      "scope": "reference_term_groups_not_semantic_correctness",
+      "known_extraction_error": false
+    },
+    {
+      "query_id": "v18-ax-03",
+      "doc_id": "doc_a0e9df6afc65f27f",
+      "pdf_pages": [
+        7
+      ],
+      "query": "공공AX 신청자격 표에서 7번 분과의 이름은 무엇인가?",
+      "answer_reference": "⑦ 가뭄대응분과. VLM 결과의 기업대응분과는 오독.",
+      "criteria": [
+        {
+          "label": "7번 분과",
+          "pdf_pages": [
+            7
+          ],
+          "terms": [
+            [
+              "가뭄대응"
+            ]
+          ]
+        }
+      ],
+      "reference_status": "visually_checked_original_pdf_before_embedding_run",
+      "scope": "reference_term_groups_not_semantic_correctness",
+      "known_extraction_error": true
+    },
+    {
+      "query_id": "v18-ax-04",
+      "doc_id": "doc_a0e9df6afc65f27f",
+      "pdf_pages": [
+        9
+      ],
+      "query": "공공AX 사업의 2025년 컨소시엄별 정부출연금 지원 한도는 얼마인가?",
+      "answer_reference": "컨소시엄별 7.35억원 이내.",
+      "criteria": [
+        {
+          "label": "지원 한도",
+          "pdf_pages": [
+            9
+          ],
+          "terms": [
+            [
+              "컨소시엄"
+            ],
+            [
+              "7.35"
+            ],
+            [
+              "이내"
+            ]
+          ]
+        }
+      ],
+      "reference_status": "visually_checked_original_pdf_before_embedding_run",
+      "scope": "reference_term_groups_not_semantic_correctness",
+      "known_extraction_error": false
+    },
+    {
+      "query_id": "v18-ax-05",
+      "doc_id": "doc_a0e9df6afc65f27f",
+      "pdf_pages": [
+        9
+      ],
+      "query": "공공AX 사업의 2026년 지원 예정 예산 규모와 변경 조건은 무엇인가?",
+      "answer_reference": "22억원 내외 지원 예정이며 정부예산 현황에 따라 변경 가능.",
+      "criteria": [
+        {
+          "label": "예정 예산",
+          "pdf_pages": [
+            9
+          ],
+          "terms": [
+            [
+              "26",
+              "2026"
+            ],
+            [
+              "22억원",
+              "22억"
+            ]
+          ]
+        },
+        {
+          "label": "변경 조건",
+          "pdf_pages": [
+            9
+          ],
+          "terms": [
+            [
+              "정부예산"
+            ],
+            [
+              "변경"
+            ]
+          ]
+        }
+      ],
+      "reference_status": "visually_checked_original_pdf_before_embedding_run",
+      "scope": "reference_term_groups_not_semantic_correctness",
+      "known_extraction_error": false
+    },
+    {
+      "query_id": "v18-msit-06",
+      "doc_id": "doc_6f8aaef22e8887a8",
+      "pdf_pages": [
+        6
+      ],
+      "query": "국민 설문에서 정부가 잘 추진한다고 본 AI 등 전략기술 육성의 응답 비율은 얼마인가?",
+      "answer_reference": "24.2%.",
+      "criteria": [
+        {
+          "label": "전략기술 육성 비율",
+          "pdf_pages": [
+            6
+          ],
+          "terms": [
+            [
+              "전략기술"
+            ],
+            [
+              "24.2"
+            ]
+          ]
+        }
+      ],
+      "reference_status": "visually_checked_original_pdf_before_embedding_run",
+      "scope": "reference_term_groups_not_semantic_correctness",
+      "known_extraction_error": false
+    },
+    {
+      "query_id": "v18-msit-07",
+      "doc_id": "doc_6f8aaef22e8887a8",
+      "pdf_pages": [
+        6
+      ],
+      "query": "과기정통부 업무 전반 평가에서 보통 응답 비율은 얼마인가?",
+      "answer_reference": "44.3%.",
+      "criteria": [
+        {
+          "label": "보통 비율",
+          "pdf_pages": [
+            6
+          ],
+          "terms": [
+            [
+              "보통"
+            ],
+            [
+              "44.3"
+            ]
+          ]
+        }
+      ],
+      "reference_status": "visually_checked_original_pdf_before_embedding_run",
+      "scope": "reference_term_groups_not_semantic_correctness",
+      "known_extraction_error": false
+    },
+    {
+      "query_id": "v18-msit-08",
+      "doc_id": "doc_6f8aaef22e8887a8",
+      "pdf_pages": [
+        21
+      ],
+      "query": "국가전략기술 R&D 투자는 2024년과 2025년에 각각 얼마인가?",
+      "answer_reference": "2024년 4.9조원, 2025년 6.4조원.",
+      "criteria": [
+        {
+          "label": "2024 투자",
+          "pdf_pages": [
+            21
+          ],
+          "terms": [
+            [
+              "24"
+            ],
+            [
+              "4.9"
+            ]
+          ]
+        },
+        {
+          "label": "2025 투자",
+          "pdf_pages": [
+            21
+          ],
+          "terms": [
+            [
+              "25"
+            ],
+            [
+              "6.4"
+            ]
+          ]
+        }
+      ],
+      "reference_status": "visually_checked_original_pdf_before_embedding_run",
+      "scope": "reference_term_groups_not_semantic_correctness",
+      "known_extraction_error": false
+    },
+    {
+      "query_id": "v18-msit-09",
+      "doc_id": "doc_6f8aaef22e8887a8",
+      "pdf_pages": [
+        21
+      ],
+      "query": "2025년 정부 R&D 투자액은 얼마이며 2024년에는 얼마였는가?",
+      "answer_reference": "2025년 29.6조원, 2024년 26.5조원.",
+      "criteria": [
+        {
+          "label": "2025 투자",
+          "pdf_pages": [
+            21
+          ],
+          "terms": [
+            [
+              "25"
+            ],
+            [
+              "29.6"
+            ]
+          ]
+        },
+        {
+          "label": "2024 투자",
+          "pdf_pages": [
+            21
+          ],
+          "terms": [
+            [
+              "24"
+            ],
+            [
+              "26.5"
+            ]
+          ]
+        }
+      ],
+      "reference_status": "visually_checked_original_pdf_before_embedding_run",
+      "scope": "reference_term_groups_not_semantic_correctness",
+      "known_extraction_error": false
+    },
+    {
+      "query_id": "v18-msit-10",
+      "doc_id": "doc_6f8aaef22e8887a8",
+      "pdf_pages": [
+        21
+      ],
+      "query": "대학원생 연구생활장려금의 2025년 예산과 석사·박사 지원 금액은 각각 얼마인가?",
+      "answer_reference": "2025년 600억원, 석사 80만원, 박사 110만원.",
+      "criteria": [
+        {
+          "label": "예산",
+          "pdf_pages": [
+            21
+          ],
+          "terms": [
+            [
+              "600"
+            ],
+            [
+              "억"
+            ]
+          ]
+        },
+        {
+          "label": "석사",
+          "pdf_pages": [
+            21
+          ],
+          "terms": [
+            [
+              "석사"
+            ],
+            [
+              "80"
+            ]
+          ]
+        },
+        {
+          "label": "박사",
+          "pdf_pages": [
+            21
+          ],
+          "terms": [
+            [
+              "박사"
+            ],
+            [
+              "110"
+            ]
+          ]
+        }
+      ],
+      "reference_status": "visually_checked_original_pdf_before_embedding_run",
+      "scope": "reference_term_groups_not_semantic_correctness",
+      "known_extraction_error": false
+    }
+  ]
+}

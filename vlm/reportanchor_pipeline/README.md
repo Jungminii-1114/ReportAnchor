@@ -1,6 +1,6 @@
 # ReportAnchor PDF 통합 실행본
 
-[현재 구현 상태](CURRENT_STATUS.md) · [RAG 후보 계약](RAG_HANDOFF.md)
+[현재 구현 상태](CURRENT_STATUS.md) · [청크·임베딩 코드](../chunk_embedding)
 
 PDF 전체 → PyMuPDF 기본 추출 → Docling 레이아웃·표 구조 및 필요한 EasyOCR → Python 영역 선정 → 선택적 OCR 재검토 또는 VLM → 원본·보완 결과와 출처 저장.
 
@@ -25,6 +25,9 @@ python vlm/reportanchor_pipeline/run_pipeline.py --pdf path/to/input.pdf --outpu
 
 API 키는 `OLLAMA_API_KEY` 또는 숨김 입력으로 전달하며 파일에 저장하지 않습니다. 401/403/429 시 해당 실행의 남은 클라우드 요청을 중단합니다. 자동 API 재시도는 없습니다.
 
+- `--docling-mode persistent`: 기본값. Docling 작업 프로세스를 유지해 여러 페이지에서 모델 로딩을 재사용합니다. 페이지별 분석 자체를 생략하는 옵션은 아닙니다.
+- `--num-predict`: 생성 길이 상한. 기본값 32768이며 모델 추론 토큰을 포함할 수 있습니다.
+- `--pages`: PDF 뷰어 페이지 번호를 쉼표로 지정합니다. 전체 실행에서는 지정하지 않습니다.
 - `--cache-root`: 기존 vlm 폴더 또는 `parser_python.json`이 있는 폴더. PDF SHA256이 일치하는 캐시만 사용.
 - `--skip-docling`: 새 Docling 실행 없이 캐시만 확인. 누락·오류 페이지를 성공 처리하지 않음.
 - `--start-page`, `--end-page`: PDF 뷰어 기준 처리 범위.
@@ -72,10 +75,12 @@ API 키는 `OLLAMA_API_KEY` 또는 숨김 입력으로 전달하며 파일에 �
 - `document_result.json`: 전체 기본 추출·Docling·선택·보완 결과. 원문 유지.
 - `review.html`과 `crops/`: 선택 영역 및 OCR/VLM 결과 검토 화면.
 - `rag_candidates.jsonl`: 문서·블록 ID, 페이지·좌표, 추출 경로·구조·검증 상태를 묶은 후보.
+- `rag_selected.jsonl`: 중복·대안 출처·검토 상태를 고려해 선별한 전달 기록. 검토 필요 항목도 사유와 함께 포함될 수 있으며, 선별은 정확성 승인이 아닙니다.
+- `docling_diagnostics/`: Docling 실행 및 실패 진단 기록.
 - `responses/`: 파싱 실패 시에도 저장하는 원문 응답.
 - `cache/`: 같은 PDF의 재사용 캐시.
 
-일치하는 글자·위치의 중복만 정리합니다. 표 내부의 기본 텍스트는 표 레코드의 `native_alternatives`로 연결합니다. 서로 다른 OCR/VLM 해석을 자동으로 정답 하나로 합치지 않습니다. 현재 `rag_eligible=false`이며 RAG 최종 승인·청킹·인덱싱은 별도입니다.
+일치하는 글자·위치의 중복만 정리합니다. 표 내부의 기본 텍스트는 표 레코드의 `native_alternatives`로 연결합니다. 서로 다른 OCR/VLM 해석을 자동으로 정답 하나로 합치지 않습니다. 선별 전 후보와 선별된 전달 기록은 구분됩니다. `rag_selected.jsonl`의 `rag_eligible=true`는 미검증 검색 후보로 사용할 수 있다는 뜻이며 정답 인증이 아닙니다. 청크 변환·임베딩 비교는 `../chunk_embedding`에서 별도로 실행하고, 실제 RAG 답변 노드와 DB 연결 검증은 남아 있습니다.
 
 ## 검사
 
