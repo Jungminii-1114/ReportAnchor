@@ -1,6 +1,6 @@
 # ReportAnchor PDF 통합 실행본
 
-[현재 구현 상태](CURRENT_STATUS.md) · [청크·임베딩 코드](../chunk_embedding)
+[청크·임베딩 코드](../chunk_embedding)
 
 PDF 전체 → PyMuPDF 기본 추출 → Docling 레이아웃·표 구조 및 필요한 EasyOCR → Python 영역 선정 → 선택적 OCR 재검토 또는 VLM → 원본·보완 결과와 출처 저장.
 
