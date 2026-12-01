@@ -6,8 +6,8 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-BACKEND_DIR = Path(__file__).resolve().parent.parent
-REPO_DIR = BACKEND_DIR.parent
+BACKEND_DIR = Path(__file__).resolve().parent.parent  # prototype/backend
+PROTOTYPE_DIR = BACKEND_DIR.parent  # prototype/ (frontend/와 backend/를 함께 담는 폴더, 리포 루트 아님)
 
 LOCAL_BASE_URL = "http://127.0.0.1:11434"
 CLOUD_BASE_URL = "https://ollama.com"
@@ -30,7 +30,7 @@ MAX_UPLOAD_BYTES = 30 * 1024 * 1024
 @dataclass
 class Settings:
     data_dir: Path = field(default_factory=lambda: BACKEND_DIR / ".data")
-    frontend_dist: Path = field(default_factory=lambda: REPO_DIR / "frontend" / "dist")
+    frontend_dist: Path = field(default_factory=lambda: PROTOTYPE_DIR / "frontend" / "dist")
     port: int = 8765
     extra_allowed_ollama_hosts: tuple[str, ...] = ()
     api_key: str | None = None

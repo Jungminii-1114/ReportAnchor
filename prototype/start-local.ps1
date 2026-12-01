@@ -1,17 +1,18 @@
 ﻿<#
 .SYNOPSIS
-    ReportAnchor 로컬 웹앱 원클릭 실행 (Windows PowerShell 5.1 / PowerShell 7 호환)
+    ReportAnchor 로컬 웹앱 프로토타입 원클릭 실행 (Windows PowerShell 5.1 / PowerShell 7 호환)
 
 .DESCRIPTION
-    1. frontend/dist가 없거나 -RebuildFrontend면 프론트엔드를 빌드한다(필요 시 npm install).
-    2. backend/.venv가 없으면 uv sync로 설치한다.
+    경로는 이 스크립트가 있는 prototype/ 폴더 기준이다(어느 위치에서 실행해도 같다).
+    1. prototype/frontend/dist가 없거나 -RebuildFrontend면 프론트엔드를 빌드한다(필요 시 npm install).
+    2. prototype/backend/.venv가 없으면 uv sync로 설치한다.
     3. 이미 같은 포트에서 실행 중이면 브라우저만 열고 종료한다.
     4. 아니면 단일 Python 데몬을 포그라운드로 실행한다(종료: Ctrl+C).
 
 .EXAMPLE
-    .\start-local.ps1
-    .\start-local.ps1 -Port 8800 -NoBrowser
-    .\start-local.ps1 -RebuildFrontend
+    .\prototype\start-local.ps1                              # 리포 루트에서
+    .\prototype\start-local.ps1 -Port 8800 -NoBrowser
+    .\prototype\start-local.ps1 -RebuildFrontend
 #>
 [CmdletBinding()]
 param(
@@ -21,9 +22,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$Root = Split-Path -Parent $MyInvocation.MyCommand.Path
-$Frontend = Join-Path $Root 'frontend'
-$Backend = Join-Path $Root 'backend'
+$Root = Split-Path -Parent $MyInvocation.MyCommand.Path   # prototype/
+$Frontend = Join-Path $Root 'frontend'                     # prototype/frontend
+$Backend = Join-Path $Root 'backend'                       # prototype/backend
 $Python = Join-Path $Backend '.venv\Scripts\python.exe'
 $Url = "http://127.0.0.1:$Port"
 $HealthUrl = "$Url/api/health"
