@@ -22,6 +22,7 @@ from rag.contracts import (
     StepDiagnostic, UnconfirmedItem, VerificationReport, VerifiedClaim, Verdict, WorkflowError,
     WorkflowResult,
 )
+from rag.nodes._claim_guards import asks_for_whole_document, conflicting_claims
 from rag.nodes.draft_answer import DraftAnswerNode
 from rag.nodes.get_source_context import build_chunk_lookup, get_source_context, load_block_lookup
 from rag.nodes.retrieve_evidence import retrieve_evidence
@@ -305,6 +306,15 @@ class DocumentQAWorkflow:
                     unconfirmed.append(UnconfirmedItem("N-03", code, reason, claim.claim_id,
                         None if check.verdict == Verdict.CONTRADICTED else claim.claim_text,
                         list(check.evidence_refs)))
+            conflicts = conflicting_claims([(claim.claim_id, claim.claim_text) for claim in verified])
+            for claim in [claim for claim in verified if claim.claim_id in conflicts]:
+                verified.remove(claim)
+                unconfirmed.append(UnconfirmedItem("T-01", "conflicting_claims",
+                    "같은 항목과 연도에 서로 다른 금액이 있어 확정하지 않았다.", claim.claim_id, None,
+                    list(claim.evidence_refs)))
+            if verified and asks_for_whole_document(task.question):
+                unconfirmed.append(UnconfirmedItem("T-01", "scope_limited",
+                    f"검색한 근거 {len(sources)}개에서 확인한 내용이며 문서 전체를 요약한 결과가 아니다."))
         revision_error = next((_error_from(name, result) for name, result in called[4:]
                                if result is not None and result.status == "error"), None)
         if fatal is None and revision_error is not None and not verified:

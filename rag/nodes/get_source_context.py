@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Mapping
 
 from rag.contracts import (
-    ContextExpansionConfig, DocumentRef, EvidenceBundle, EvidenceItem,
+    ContextExpansionConfig, ContextSpan, DocumentRef, EvidenceBundle, EvidenceItem,
     NodeResult, RetrievalCandidate, RetrievalCandidates, SourceSpan, StepDiagnostic, FailedItem,
 )
 
@@ -193,6 +193,32 @@ def _failed(code: str, reason: str, diagnostics=None):
     }, outcome=None)
 
 
+def _source_ref(span: SourceSpan) -> dict:
+    return dict(block_id=span.block_id, start_offset=span.start_char,
+                end_offset=span.end_char, source_locator=deepcopy(span.source_locator),
+                extraction_method=span.extraction_method, verification_status=span.verification_status)
+
+
+def _join_context(pages: list[list[SourceSpan]], blocks: Mapping[str, dict]) -> tuple[str, list[ContextSpan]]:
+    parts = []
+    spans = []
+    offset = 0
+    for page in pages:
+        if parts:
+            parts.append("\n\n")
+            offset += 2
+        for index, span in enumerate(page):
+            if index:
+                parts.append("\n")
+                offset += 1
+            end = offset + len(span.text)
+            spans.append(ContextSpan(span.block_id, offset, end, span.start_char,
+                                     deepcopy(span.source_locator), len(blocks[span.block_id]["text"])))
+            parts.append(span.text)
+            offset = end
+    return "".join(parts), spans
+
+
 def get_source_context(
     retrieval: RetrievalCandidates,
     chunk_lookup: Mapping[str, dict],
@@ -260,7 +286,7 @@ def get_source_context(
             by_page = {}
             for span in spans:
                 by_page.setdefault(span.pdf_page, []).append(span)
-            expanded, anchor_parts, truncated = [], [], False
+            expanded, expansions, truncated = [], [], False
             for page_number, anchors in by_page.items():
                 key = candidate.document_id, candidate.document_version, page_number
                 if key not in pages:
@@ -272,22 +298,26 @@ def get_source_context(
                 if page.text[start:end] != anchor:
                     raise SourceContextError('NONCONTIGUOUS_SOURCE_SPANS', '원문 구간이 연속적이지 않습니다.', fatal=True)
                 left, right = max(0, start - config.before_chars), min(len(page.text), end + config.after_chars)
-                expanded.append('\n'.join(s.text for s in page.spans(left, right)))
-                anchor_parts.append(anchor)
+                expanded.append(page.spans(left, right))
+                expansions.extend(page.spans(left, start))
+                expansions.extend(page.spans(end, right))
                 truncated |= left != start - config.before_chars or right != end + config.after_chars
-            context_text = '\n\n'.join(expanded)
+            context_text, context_spans = _join_context(expanded, block_lookup)
             if used_chars + len(context_text) > config.max_total_chars:
-                context_text = '\n\n'.join(anchor_parts)
+                context_text, context_spans = _join_context(list(by_page.values()), block_lookup)
+                expansions = []
                 truncated = True
             if budget_closed or used_chars + len(context_text) > config.max_total_chars:
                 budget_closed = True
                 excluded.append(candidate.chunk_id)
                 continue
-            source_refs = [dict(block_id=s.block_id, start_offset=s.start_char,
-                                end_offset=s.end_char, source_locator=deepcopy(s.source_locator),
-                                extraction_method=s.extraction_method, verification_status=s.verification_status) for s in spans]
+            table_context = chunk.get("table_context")
+            if table_context is not None and not isinstance(table_context, dict):
+                raise ValueError("표 문맥은 객체여야 합니다.")
             items.append(EvidenceItem(candidate.chunk_id, candidate.document_id,
-                candidate.document_version, candidate.rank, context_text, source_refs, truncated))
+                candidate.document_version, candidate.rank, context_text,
+                [_source_ref(span) for span in spans], truncated, context_spans,
+                [_source_ref(span) for span in expansions], deepcopy(table_context)))
             used_chars += len(context_text)
         except SourceContextError as error:
             if error.fatal:

@@ -1,4 +1,4 @@
-"""ReportAnchor 자료함·원문 대조·T-01을 연결하는 로컬 웹 서버.
+"""ReportAnchor 자료함·원문 대조·T-01·T-03을 연결하는 로컬 웹 서버.
 
 검색은 로컬에서 수행하고, 생성 버튼을 눌렀을 때만 선택한 Ollama 모델을 호출한다.
 """
@@ -265,7 +265,7 @@ def make_handler(demo):
             parsed = urlsplit(self.path)
             allowed = {"/api/search", "/api/draft"}
             if manager:
-                allowed |= {"/api/documents/upload", "/api/documents/update", "/api/model", "/api/qa"}
+                allowed |= {"/api/documents/upload", "/api/documents/update", "/api/model", "/api/qa", "/api/compare"}
             if parsed.path not in allowed:
                 self.send_json({"error": "경로를 찾을 수 없습니다."}, 404)
                 return
@@ -297,8 +297,9 @@ def make_handler(demo):
                     if "title" not in body and "active" not in body:
                         raise ValueError("변경할 자료 이름이나 상태가 필요합니다.")
                     self.send_json(manager.update_document(body.get("document_id"), title=body.get("title"), active=body.get("active")))
-                elif parsed.path == "/api/qa":
-                    self.send_json(manager.qa(body.get("query"), body.get("top_k", 3),
+                elif parsed.path in ("/api/qa", "/api/compare"):
+                    run = manager.qa if parsed.path == "/api/qa" else manager.compare
+                    self.send_json(run(body.get("query"), body.get("top_k", 3),
                         body.get("document_ids"), body.get("request_ref")), 202)
             except (ValueError, TypeError) as error:
                 self.send_json({"error": str(error)}, 400)
@@ -325,7 +326,7 @@ def find_pdf_python(requested=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="ReportAnchor 자료함·원문 대조·T-01 로컬 웹")
+    parser = argparse.ArgumentParser(description="ReportAnchor 자료함·원문 대조·T-01·T-03 로컬 웹")
     parser.add_argument("--chunks", type=Path)
     parser.add_argument("--blocks", type=Path)
     parser.add_argument("--pdf", type=Path)

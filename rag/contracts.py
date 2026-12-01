@@ -144,6 +144,17 @@ class SourceSpan:
 
 
 
+@dataclass(frozen=True)
+class ContextSpan:
+    """context_text와 원본 블록 사이의 문자 위치 대응. 끝 위치는 미포함."""
+    block_id: str
+    context_start: int
+    context_end: int
+    source_start: int
+    source_locator: dict
+    block_length: int | None = None
+
+
 @dataclass
 class EvidenceItem:
     chunk_id: str
@@ -153,6 +164,9 @@ class EvidenceItem:
     context_text: str
     source_refs: list[dict]
     context_truncated: bool
+    context_spans: list[ContextSpan] = field(default_factory=list)
+    expanded_source_refs: list[dict] = field(default_factory=list)
+    table_context: dict | None = None
 
 
 @dataclass
@@ -448,6 +462,197 @@ class CriteriaReviewResult:
     unprocessed_criteria: list[UnprocessedCriterion]
     evidence_incomplete: bool
     errors: list[CriterionExecutionError]
+
+
+# T-03: 비교 정의, 원문 추출, 계산·공개 결과.
+ComparisonOperation = Literal["difference", "percent_change"]
+Comparability = Literal["comparable", "not_comparable", "insufficient_evidence"]
+BaselineSource = Literal["explicit", "default_earlier_period"]
+
+
+@dataclass(frozen=True)
+class ComparisonTask:
+    request_ref: str
+    question: str
+    document_scope: list[DocumentRef]
+    reference_period: int | None = None
+    retrieval_profile: str = "bm25-baseline-v1"
+    context_profile: str = "comparison-context-v1"
+
+
+@dataclass(frozen=True)
+class ComparisonPeriod:
+    label: str
+    value: int
+    granularity: Literal["year"] = "year"
+
+
+@dataclass(frozen=True)
+class ComparisonTarget:
+    target_id: str
+    period: ComparisonPeriod
+    document_id: str
+    document_version: str
+
+
+@dataclass(frozen=True)
+class ComparisonConstraint:
+    type: Literal["value_nature", "aggregation_scope", "unit"]
+    value: str
+
+
+@dataclass(frozen=True)
+class ComparisonSpec:
+    request_ref: str
+    original_question: str
+    metric: str
+    targets: list[ComparisonTarget]
+    operations: list[ComparisonOperation]
+    baseline_target_id: str | None
+    baseline_source: BaselineSource | None
+    constraints: list[ComparisonConstraint] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class ComparisonDefinition:
+    request_ref: str
+    spec: ComparisonSpec | None
+    missing_fields: list[str] = field(default_factory=list)
+    unsupported_reasons: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class TargetBundle:
+    target_id: str
+    bundle_state: Literal["retrieved", "no_candidates", "not_retrieved"]
+    evidence_bundle: EvidenceBundle | None
+
+
+@dataclass(frozen=True)
+class ComparisonIssue:
+    dimension: str
+    code: str
+    target_ids: list[str]
+
+
+@dataclass(frozen=True)
+class ComparisonAnchor:
+    chunk_id: str
+    text: str
+    context_start: int
+    context_end: int
+    block_id: str | None = None
+    source_start: int | None = None
+    source_end: int | None = None
+    source_locator: dict | None = None
+
+
+@dataclass(frozen=True)
+class TargetExtraction:
+    target_id: str
+    extraction_status: Literal["extracted", "unresolved"]
+    raw_value_text: str | None = None
+    parsed_decimal_str: str | None = None
+    raw_unit: str | None = None
+    period_label: str | None = None
+    resolved_period: int | None = None
+    metric_label: str | None = None
+    value_nature: str = "unconfirmed"
+    aggregation_scope: str = "unconfirmed"
+    period_basis: str | None = None
+    footnotes_applied: list[ComparisonAnchor] = field(default_factory=list)
+    evidence_refs: list[str] = field(default_factory=list)
+    anchors: dict[str, ComparisonAnchor] = field(default_factory=dict)
+    issue_reasons: list[ComparisonIssue] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class UnitConversion:
+    target_id: str
+    from_unit: str
+    factor_decimal_str: str
+    rule_ref: str
+
+
+@dataclass(frozen=True)
+class ConversionPlan:
+    target_unit: str
+    conversions: list[UnitConversion]
+
+
+@dataclass(frozen=True)
+class ComparabilityReport:
+    request_ref: str
+    comparability: Comparability
+    target_extractions: list[TargetExtraction]
+    conversion_plan: ConversionPlan | None = None
+    incomparability_reasons: list[ComparisonIssue] = field(default_factory=list)
+    insufficiency_reasons: list[ComparisonIssue] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class ComparisonValue:
+    target_id: str
+    raw_value_text: str | None
+    parsed_decimal_str: str | None
+    raw_unit: str | None
+    converted_decimal_str: str | None
+    converted_unit: str | None
+    claim_id: str | None
+    evidence_refs: list[str]
+    anchors: dict[str, ComparisonAnchor]
+
+
+@dataclass
+class ComparisonClaim(DraftClaim):
+    target_id: str
+
+
+@dataclass(frozen=True)
+class ComparisonCalculation:
+    operation: ComparisonOperation
+    status: Literal["computed", "not_applicable"]
+    formula_ref: str
+    operand_target_ids: list[str]
+    unit: str
+    exact_decimal_str: str | None = None
+    exact_ratio: str | None = None
+    approx_decimal_str: str | None = None
+    display_value: str | None = None
+    display_scale: int | None = None
+    rounding_mode: str | None = None
+    reason: str | None = None
+    sign_transition: str | None = None
+
+
+@dataclass(frozen=True)
+class ComparisonFinding:
+    request_ref: str
+    comparison_mode: Literal["calculated", "side_by_side", "values_only_hold"]
+    metric: str
+    baseline_target_id: str | None
+    baseline_source: BaselineSource | None
+    formula_display: str | None
+    target_values: list[ComparisonValue]
+    unit_conversions: list[UnitConversion]
+    converted_unit: str | None
+    calculations: list[ComparisonCalculation]
+    claims_for_verification: list[ComparisonClaim]
+
+
+@dataclass(frozen=True)
+class ComparisonResult:
+    request_ref: str
+    status: NodeStatus
+    outcome: str | None
+    spec: ComparisonSpec | None = None
+    missing_fields: list[str] = field(default_factory=list)
+    unsupported_reasons: list[str] = field(default_factory=list)
+    verified_values: list[ComparisonValue] = field(default_factory=list)
+    calculations: list[ComparisonCalculation] = field(default_factory=list)
+    formula_display: str | None = None
+    issues: list[ComparisonIssue] = field(default_factory=list)
+    errors: list[WorkflowError] = field(default_factory=list)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""문서 목록·업로드·범위 선택·T-01 비동기 실행을 관리하는 로컬 어댑터."""
+"""문서 목록·업로드·범위 선택·T-01·T-03 비동기 실행을 관리하는 로컬 어댑터."""
 from __future__ import annotations
 
 from collections import OrderedDict
@@ -18,7 +18,7 @@ import threading
 import time
 from uuid import uuid4
 
-from rag.contracts import ContextExpansionConfig, DocumentRef, RetrievalRequest, RoutedTask
+from rag.contracts import ComparisonTask, ContextExpansionConfig, DocumentRef, RetrievalRequest, RoutedTask
 from rag.nodes.draft_answer import DraftAnswerNode
 from rag.nodes.get_source_context import build_chunk_lookup, get_source_context, load_block_lookup
 from rag.nodes.retrieve_evidence import retrieve_evidence
@@ -26,6 +26,7 @@ from rag.nodes.verify_grounding import _validate_client_config
 from rag.retrieval.bm25 import BM25Retriever
 from rag.retrieval.tokenizer import tokenize
 from rag.workflows.document_qa import DocumentQAWorkflow
+from rag.workflows.comparative_analysis import ComparativeAnalysisWorkflow
 
 ROOT = Path(__file__).resolve().parents[2]
 MAX_UPLOAD_BYTES = 30 * 1024 * 1024
@@ -375,22 +376,35 @@ class Workspace:
             return dict(request_ref=request_ref, draft=asdict(result), generation=self.generation_info())
 
     def qa(self, query, top_k, ids, request_ref):
+        return self._submit_review("qa", query, top_k, ids, request_ref)
+
+    def compare(self, query, top_k, ids, request_ref):
+        if not isinstance(query, str) or len(query) > 1000:
+            raise ValueError("정량 비교 질문을 1~1,000자로 입력하세요.")
+        if not isinstance(ids, list) or len(ids) != 1:
+            raise ValueError("정량 비교에서는 PDF 한 개를 선택하세요.")
+        return self._submit_review("comparison", query, top_k, ids, request_ref)
+
+    def _submit_review(self, kind, query, top_k, ids, request_ref):
         self._validate_query(query, top_k)
         if not isinstance(request_ref, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", request_ref):
             raise ValueError("요청 식별자가 올바르지 않습니다.")
         self._inputs(ids)  # Reject archived/unknown IDs before enqueueing.
         if self.draft_node is None:
             raise ValueError("왼쪽 모델 설정에서 Ollama 모델을 적용하세요.")
-        fingerprint = hashlib.sha256(json.dumps([query, top_k, ids], ensure_ascii=False).encode()).hexdigest()
+        if kind == "comparison" and self.draft_node.provider != "local":
+            raise ValueError("정량 비교는 로컬 Ollama 모델을 사용합니다.")
+        fingerprint = hashlib.sha256(json.dumps([kind, query, top_k, ids], ensure_ascii=False).encode()).hexdigest()
         with self.lock:
             existing = next((job for job in self.jobs.values() if job.get("request_ref") == request_ref), None)
             if existing:
                 if existing.get("fingerprint") != fingerprint:
                     raise ValueError("같은 요청 ID로 다른 질문을 실행할 수 없습니다.")
                 return self.job(existing["id"])
-            key = self._new_job("qa")
+            key = self._new_job(kind)
             self.jobs[key].update(request_ref=request_ref, fingerprint=fingerprint)
-        self.qa_pool.submit(self._qa_worker, key, query, top_k, list(ids), request_ref)
+        worker = self._qa_worker if kind == "qa" else self._comparison_worker
+        self.qa_pool.submit(worker, key, query, top_k, list(ids), request_ref)
         return self.job(key)
 
     def _qa_worker(self, key, query, top_k, ids, request_ref):
@@ -423,3 +437,56 @@ class Workspace:
             self._update_job(key, status="error", stage="실행 실패", error="선택한 자료와 모델 설정을 확인하세요.")
         except Exception:
             self._update_job(key, status="error", stage="실행 실패", error="검토를 완료하지 못했습니다. 서버 실행 창을 확인하세요.")
+
+    def _comparison_worker(self, key, query, top_k, ids, request_ref):
+        started = time.monotonic()
+        try:
+            with self.model_lock:
+                self._update_job(key, status="running", stage="비교 요청 해석 중")
+                demos, retriever, chunks, blocks, scope = self._inputs(ids)
+                if self.draft_node is None or self.draft_node.provider != "local":
+                    raise ValueError("정량 비교는 로컬 Ollama 모델을 사용합니다.")
+                workflow = ComparativeAnalysisWorkflow(retriever, chunks, blocks, self.draft_node.client, top_k=top_k)
+                task = ComparisonTask(request_ref, query, scope)
+                state = dict(task=task, index=0, target_bundles=[], errors=[])
+                labels = {"N-07": "비교 기준 정리 완료", "N-01": "관련 근거 검색 완료",
+                          "N-02": "원문 문맥 연결 완료", "N-08": "비교 가능성 검사 완료",
+                          "N-09": "비교 결과 구성 완료", "N-03": "원문 대조 완료", "assemble": "결과 정리 완료"}
+                for event in workflow.graph.stream(state, stream_mode="updates"):
+                    for node, update in event.items():
+                        state.update(update or {})
+                        if node in labels:
+                            self._update_job(key, stage=labels[node])
+                result = state["result"]
+                sources = []
+                selected_docs = {(demo.doc_id, demo.version): (doc_key, demo) for doc_key, demo in demos}
+                if result.spec:
+                    targets = {target.target_id: target for target in result.spec.targets}
+                    for value in result.verified_values:
+                        anchor = value.anchors.get("value")
+                        locator = anchor.source_locator if anchor else None
+                        if not locator:
+                            continue
+                        target = targets[value.target_id]
+                        doc_key, demo = selected_docs[(target.document_id, target.document_version)]
+                        source_chunk = demo.lookup[anchor.chunk_id]
+                        page = locator["pdf_page"]
+                        sources.append(dict(target_id=value.target_id, document_key=doc_key,
+                            title=self.records[doc_key]["title"], chunk_id=anchor.chunk_id, pages=[page],
+                            context_text=anchor.text, text=anchor.text,
+                            score=None, verification_status="unverified",
+                            highlight_chunk=any(s["block_id"] == anchor.block_id
+                                and s["start_char"] <= anchor.source_start < anchor.source_end <= s["end_char"]
+                                for s in source_chunk["source_spans"]),
+                            source_spans=[], context_source_spans=[dict(block_id=anchor.block_id,
+                                start_char=anchor.source_start, end_char=anchor.source_end, text=anchor.text)]))
+                response = dict(kind="comparison", query=query, request_ref=request_ref, document_ids=ids,
+                    comparison_result=asdict(result), sources=sources,
+                    elapsed_ms=round((time.monotonic() - started) * 1000),
+                    trace={name: dict(status=state[name].status, outcome=state[name].outcome)
+                           for name in ("n07", "n08", "n09", "n03") if name in state})
+                self._update_job(key, status="completed", stage="비교 완료", result=response)
+        except (TypeError, ValueError):
+            self._update_job(key, status="error", stage="실행 실패", error="비교할 문서와 로컬 모델 설정을 확인하세요.")
+        except Exception:
+            self._update_job(key, status="error", stage="실행 실패", error="비교를 완료하지 못했습니다. 서버 실행 창을 확인하세요.")

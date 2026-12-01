@@ -78,6 +78,22 @@ class DocumentQAWorkflowTests(WorkflowFixture):
         self.assertEqual(generation.call_args.args[1], self.task.question)
         self.assertIs(self.workflow.verifier.client, self.generator.client)
 
+    def test_conflicting_supported_amounts_are_not_confirmed(self):
+        self.claims[:] = [DraftClaim("c1", "경상운영비의 2024년 금액은 2,607백만원이다.", ["source"]),
+                          DraftClaim("c2", "경상운영비는 2024년 4,532백만원이다.", ["source"]),
+                          DraftClaim("c3", "2024년 인건비는 300백만원이다.", ["source"])]
+        result = self.execute()[0]["result"]
+        self.assertEqual([c.claim_id for c in result.verified_claims], ["c3"])
+        self.assertEqual({(u.claim_id, u.reason_code) for u in result.unconfirmed_items},
+                         {("c1", "conflicting_claims"), ("c2", "conflicting_claims")})
+
+    def test_whole_document_request_states_searched_scope(self):
+        self.task = RoutedTask("request", "문서 전체를 요약해줘", self.task.document_scope,
+                               "bm25-baseline-v1", "fixed-context-v1")
+        result = self.execute()[0]["result"]
+        self.assertEqual(result.outcome, "partial_answer")
+        self.assertEqual([u.reason_code for u in result.unconfirmed_items], ["scope_limited"])
+
     def test_only_contradicted_corrected_once_and_only_corrected_reverified(self):
         revised = ReviewDraft("request", [DraftClaim("c2", "고친 문장", ["source"])], [])
         reports = [self.report(["supported", "contradicted", "insufficient"]),

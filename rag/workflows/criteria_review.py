@@ -25,6 +25,7 @@ from rag.llm.ollama_client import OllamaClient
 from rag.nodes._criteria_support import (
     MAX_CRITERIA, MAX_CRITERION_CHARS, aggregate, failure, text, validate_bundle, validate_criterion,
 )
+from rag.nodes._numeric_criteria import compare_condition, restates_requirement
 from rag.nodes.structure_criteria import StructureCriteriaNode
 from rag.nodes.evaluate_criterion import EvaluateCriterionNode, claim_id_for, grounding_draft_claim
 from rag.nodes.get_source_context import build_chunk_lookup, get_source_context, load_block_lookup
@@ -224,6 +225,23 @@ class CriteriaReviewWorkflow:
             record["n03"] = r
         return {"records": records}
 
+    @staticmethod
+    def _confirm(criterion, condition, proposal, check, items):
+        """모델 판정을 확정하기 전에 수치와 사실 문장을 코드로 확인한다. 판정을 바꾸지 않고 보류만 한다."""
+        hold = CriterionVerdict.UNDETERMINED
+        restated = restates_requirement(proposal.claim_text, criterion, condition)
+        numeric = compare_condition(criterion, condition, items)
+        if numeric is None:
+            if restated:
+                return hold, None, "기준 문장을 되풀이했을 뿐 원문 사실을 제시하지 않아 판정을 보류했다."
+            return proposal.verdict, proposal.claim_text, check.reason
+        if numeric.verdict is None:
+            return hold, None, numeric.reason
+        if numeric.verdict != proposal.verdict:
+            return hold, None, f"{numeric.fact} 이 값과 모델의 판정이 일치하지 않아 보류했다."
+        # 값은 원문에서 코드로 읽은 사실이며, 모델이 기준만 되풀이했으면 그 사실로 대신한다.
+        return proposal.verdict, numeric.fact if restated else proposal.claim_text, f"{check.reason} {numeric.reason}"
+
     def _assemble(self, state):
         t = state["task"]
         request_ref = t.request_ref if isinstance(t, CriteriaReviewTask) and text(t.request_ref) else ""
@@ -277,7 +295,9 @@ class CriteriaReviewWorkflow:
                     if proposed == CriterionVerdict.UNDETERMINED: reason, safe = proposal.reason, True
                     elif check is not None:
                         safe = True; reason = check.reason
-                        if check.verdict == Verdict.SUPPORTED: verdict, verified_text = proposed, proposal.claim_text
+                        if check.verdict == Verdict.SUPPORTED:
+                            verdict, verified_text, reason = self._confirm(c, condition, proposal, check,
+                                                                           [sources[ref] for ref in refs])
                         else: reason = "판정과 근거 연결을 확인하지 못했다: " + check.reason
                     else: reason = "N-03 근거 검증 실행을 완료하지 못해 판정을 보류했다."
                 reviewed.append(ReviewedCondition(condition.condition_id, claim_id, verdict, proposed,

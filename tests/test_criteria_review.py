@@ -74,9 +74,52 @@ class CriteriaReviewTests(unittest.TestCase):
         self.assertEqual(call.call_count,3);search.assert_called_once();source.assert_called_once()
 
     def test_direct_negative_remains_business_not_met_when_supported(self):
+        self.task.criteria_texts=["사업비 200백만원 이상"]
         self.proposed="not_met"
         state,*_=self.execute();r=state["result"]
         self.assertEqual((r.status,r.findings[0].verdict),("success",CriterionVerdict.NOT_MET))
+
+    def review(self,text,proposed,claim="사업비는 120백만원이다."):
+        self.task.criteria_texts=[text]
+        self.proposed=proposed
+        def model(*,messages,response_format):
+            raw=self.fake_model(messages=messages,response_format=response_format)
+            data=json.loads(raw)
+            for row in data.get("conditions",[]):
+                row["claim_text"]=claim
+            return json.dumps(data,ensure_ascii=False)
+        return self.execute(model=model)[0]["result"]
+
+    def test_supported_numeric_verdict_must_agree_with_code_comparison(self):
+        # 모델과 N-03이 모두 동의해도 원문 120과 어긋난 판정은 확정하지 않는다.
+        for text,wrong,right in (("사업비 120백만원 이상","not_met","met"),("사업비 120백만원 초과","met","not_met"),
+                ("사업비 120백만원 이하","not_met","met"),("사업비 120백만원 미만","met","not_met"),
+                ("사업비 1억원 이상","not_met","met"),("사업비 2억원 이상","met","not_met")):
+            with self.subTest(text):
+                held=self.review(text,wrong).findings[0].conditions[0]
+                self.assertEqual(held.verdict,CriterionVerdict.UNDETERMINED)
+                self.assertIsNone(held.verified_claim_text)
+                self.assertEqual(held.proposed_verdict.value,wrong)
+                self.assertEqual(self.review(text,right).findings[0].verdict.value,right)
+
+    def test_unresolved_numeric_condition_is_not_left_to_model(self):
+        for text in ("인건비 100백만원 이상","사업비 최소 100백만원","사업비 100백만 원을 넘어야 한다","보유기간 3년 이상",
+                     "사업비 >= 100백만원","2035년 사업비 100백만원 이상"):
+            with self.subTest(text):
+                self.assertEqual(self.review(text,"met").findings[0].verdict,CriterionVerdict.UNDETERMINED)
+
+    def test_restated_criterion_is_not_a_fact(self):
+        text="사업 추진 사유가 기재되어야 한다."
+        self.assertEqual(self.review(text,"met",text).findings[0].verdict,CriterionVerdict.UNDETERMINED)
+        self.assertEqual(self.review(text,"met","사업 추진 사유로 설비 교체를 적었다.").findings[0].verdict,CriterionVerdict.MET)
+        numeric="사업비 100백만원 이상이어야 한다."
+        confirmed=self.review(numeric,"met",numeric).findings[0].conditions[0]
+        self.assertEqual((confirmed.verdict,confirmed.verified_claim_text),(CriterionVerdict.MET,"사업비는 120백만원이다."))
+
+    def test_criterion_without_scale_needs_clarification_even_if_model_structures_it(self):
+        r=self.review("2025년 사업 성과가 우수해야 한다.","met")
+        self.assertEqual((r.findings,r.unprocessed_criteria[0].reason_code,r.outcome),([], "needs_clarification","needs_clarification"))
+        self.assertEqual(len(self.review("평가 결과가 우수 등급이어야 한다.","met","우수 등급을 받았다.").findings),1)
 
     def test_contradicted_and_insufficient_findings_downgrade_without_retry(self):
         for verdict in ("contradicted","insufficient"):
@@ -232,6 +275,7 @@ class CriteriaReviewTests(unittest.TestCase):
 
     def test_repeated_runs_use_fresh_state_and_do_not_mutate_prior_result(self):
         first,*_=self.execute();snapshot=asdict(first["result"])
+        self.task.criteria_texts=["사업비 200백만원 이상"]
         self.proposed="not_met";second,*_=self.execute()
         self.assertEqual(asdict(first["result"]),snapshot)
         self.assertEqual(second["result"].findings[0].verdict,CriterionVerdict.NOT_MET)

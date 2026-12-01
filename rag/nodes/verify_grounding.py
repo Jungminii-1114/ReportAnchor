@@ -28,6 +28,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 
 
+from rag.nodes._claim_guards import withhold_reason
+from rag.nodes._table_evidence import table_year_rows, verify_explicit_table_total
 from rag.contracts import (
     ClaimVerification,
     DraftClaim,
@@ -102,6 +104,7 @@ class VerifyGroundingNode:
         failures: dict[str, list[FailedItem]] = {step: [] for step in stages}
         checks: list[ClaimVerification] = []
         failed_items: list[FailedItem] = []
+        explicit_total_checks = 0
 
         def record_failure(step, claim, code, retryable=False, *, required=True):
             item = FailedItem(claim.claim_id, code, retryable)
@@ -115,6 +118,15 @@ class VerifyGroundingNode:
                 counts["prepare_claim_evidence"] += 1
             except (KeyError, TypeError, ValueError):
                 record_failure("prepare_claim_evidence", claim, "EVIDENCE_LOOKUP_FAILED")
+                continue
+
+            total_check = (verify_explicit_table_total(claim.claim_text, evidence[0])
+                           if len(evidence) == 1 else None)
+            if total_check is not None:
+                matches_amount, reason = total_check
+                verdict = Verdict.SUPPORTED if matches_amount else Verdict.CONTRADICTED
+                checks.append(ClaimVerification(claim.claim_id, verdict, reason, [evidence[0].chunk_id]))
+                explicit_total_checks += 1
                 continue
 
             try:
@@ -148,6 +160,9 @@ class VerifyGroundingNode:
 
             try:
                 check = self._parse_verification(response, claim, evidence)
+                # 모델이 지지해도 연도·표 행·문서 범위를 코드로 확인하지 못하면 확정하지 않는다.
+                if check.verdict == Verdict.SUPPORTED and (hold := withhold_reason(claim.claim_text, evidence)):
+                    check = ClaimVerification(check.claim_id, Verdict.INSUFFICIENT, hold, check.evidence_refs)
                 checks.append(check)
                 counts["parse_verification"] += 1
             except (ValueError, TypeError, KeyError):
@@ -162,6 +177,8 @@ class VerifyGroundingNode:
                             else "MULTIPLE_ITEM_ERRORS") if errors else None,
                 reason="항목별 오류는 failed_items를 확인하세요." if errors else None,
             )
+        if explicit_total_checks:
+            diagnostics["verify_explicit_table_total"] = StepDiagnostic("success", count=explicit_total_checks)
         return self._build_report(
             request_ref, checks=checks, failed_items=failed_items,
             diagnostics=diagnostics, eligible_count=len(eligible),
@@ -347,8 +364,12 @@ class VerifyGroundingNode:
         contradicted를 선택하지 않는다. 근거 간 충돌을 해소할 수 없으면 추측하지 않는다.
 
         [수치·계산·해석]
+        - table_year_rows는 context_text의 표 행을 연도별로 풀어 쓴 근거다.
+        해당 표·행·연도의 값끼리 비교한다. 같은 행의 다른 연도 값은 충돌의 근거가 아니다.
         - numeric_hints는 자동 추출한 참고 정보이며 정답이나 최종 판정이 아니다.
         숫자가 모두 등장해도 항목·연도·단위가 다르면 지지가 아니다.
+        - 원문 표에 해당 연도와 항목의 A+B 또는 합계 행이 있으면 그 값을 총액 근거로 사용한다.
+        증감 요약이 먼저 나오더라도 이어지는 표에서 해당 연도 금액을 확인한다.
         - 주장 검증에 필요한 연산만 사용한다. 임계값 이상/이하를 검사하는 경우 실제 값과
         임계값의 크기를 직접 비교한다. 그 주장에 없는 증감·합계·증가율을 만들어 근거로 삼지 않는다.
         numbers_not_found의 값도 합계·증감·증가율 등 계산 결과일 수 있다.
@@ -396,6 +417,9 @@ class VerifyGroundingNode:
             ],
             "numeric_hints": numeric_hints,
         }
+        for entry, item in zip(payload["evidence"], evidence_items):
+            if rows := table_year_rows(item):
+                entry["table_year_rows"] = rows
         # 보조 숫자 목록을 최종 검증 대상으로 오인하지 않게, 실제 주장을 마지막에 둔다.
         payload = {key: payload[key] for key in ("numeric_hints", "evidence", "claim")}
         user_message = json.dumps(

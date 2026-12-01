@@ -22,6 +22,11 @@ from rag.nodes._criteria_support import (
 )
 
 
+# 측정 척도 없이 좋고 나쁨만 요구하는 기준. '우수 등급'처럼 척도가 적힌 기준은 제외한다.
+_NO_SCALE = re.compile(r"(?:우수|양호|적절|적정|충분|효과적|탁월|바람직|훌륭|뛰어나|원활|합리적)"
+                       r"(?:하|해|한|해야|하여야|이어야|여야|어야|이다|함)[가-힣]*(?:\s*(?:한다|합니다|함))?[.]?\s*$")
+
+
 class StructureCriteriaNode:
     def __init__(self, client: OllamaClient):
         self.client = client
@@ -120,6 +125,10 @@ structured일 때 operator는 all/any, conditions는 1~8개, reason은 null이�
             if explicit_unsupported_logic(original):
                 unprocessed.append(UnprocessedCriterion(index, original, "unsupported_structure",
                     "명시적 혼합/중첩 논리를 단일 all/any로 축약하지 않습니다."))
+                continue
+            if any(_NO_SCALE.search(condition.text.strip()) for condition in conditions) or _NO_SCALE.search(original.strip()):
+                unprocessed.append(UnprocessedCriterion(index, original, "needs_clarification",
+                    "판단할 척도나 기준값이 없어 충족 여부를 정할 수 없습니다."))
                 continue
             # 형식 검사 이상의 의미 보존 보증은 아니다. 수치의 누락/창작은 최소한 차단한다.
             numbers = lambda value: {n.replace(",", "") for n in re.findall(r"\d+(?:[,.]\d+)*", value)}

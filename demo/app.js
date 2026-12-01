@@ -30,7 +30,10 @@ function notice(message, error = false) {
 }
 function syncControls() {
   const blocked = busy || uploadBusy;
-  $('search-button').disabled = blocked || !selectedIds.size || (mode === 'qa' && !library?.generation.enabled);
+  const model = library?.generation;
+  const requiresModel = mode !== 'search';
+  $('search-button').disabled = blocked || !selectedIds.size || (requiresModel && !model?.enabled)
+    || (mode === 'comparison' && (selectedIds.size !== 1 || model?.provider !== 'local'));
   $('export').disabled = blocked || !response;
   $('upload-button').disabled = blocked || !library?.upload.enabled;
   $('reset').disabled = blocked;
@@ -40,17 +43,20 @@ function syncControls() {
   document.querySelectorAll('.document-row button, .document-row input, .sample').forEach(n => n.disabled = blocked);
   $('scope-caption').textContent = selectedIds.size ? `${selectedIds.size}개 자료를 검색 범위로 선택했어요.` : '검색할 자료의 체크박스를 선택하세요.';
   $('chat-scope').textContent = selectedIds.size ? `선택한 자료 ${selectedIds.size}개에서 근거를 확인합니다.` : '자료를 추가하거나 검색 범위를 선택하세요.';
-  $('composer-hint').textContent = mode === 'qa' && !library?.generation.enabled
-    ? '왼쪽 모델 설정에서 Ollama 모델을 적용하세요.' : '질문은 선택한 자료에서 새로 검토합니다.';
-  $('mode-qa').disabled = blocked; $('mode-search').disabled = blocked;
+  let hint = '질문은 선택한 자료에서 새로 검토합니다.';
+  if (requiresModel && !model?.enabled) hint = '왼쪽 모델 설정에서 Ollama 모델을 적용하세요.';
+  else if (mode === 'comparison') hint = model.provider !== 'local' ? '정량 비교에는 로컬 Ollama 모델이 필요합니다.'
+    : selectedIds.size !== 1 ? '정량 비교에서는 PDF 한 개를 선택하세요.' : '같은 PDF에서 지표 하나의 두 연도 값을 비교합니다.';
+  $('composer-hint').textContent = hint;
+  ['qa','comparison','search'].forEach(name => $('mode-' + name).disabled = blocked);
 }
 function setMode(value) {
   mode = value;
-  ['qa','search'].forEach(name => {
+  ['qa','comparison','search'].forEach(name => {
     $('mode-' + name).classList.toggle('active', name === mode);
     $('mode-' + name).setAttribute('aria-pressed', String(name === mode));
   });
-  if (mode === 'qa' && !library?.generation.enabled) $('model-settings').open = true;
+  if (mode !== 'search' && !library?.generation.enabled) $('model-settings').open = true;
   syncControls();
 }
 function clearConversation() {
@@ -160,8 +166,11 @@ function renderMetadata(source) {
   const fields = [['자료', info.title], ['문서 ID', info.document_id], ['문서 버전 · SHA-256', info.version],
     ['페이지 / 청크 / 블록', `${info.page_count} / ${info.chunk_count} / ${info.block_count}`],
     ['추출 상태', 'PyMuPDF native text · 표 구조·OCR 정확도 미검증']];
-  if (source) fields.push(['검색 청크', source.chunk_id], ['검색 점수', `${source.score.toFixed(4)} · 관련성 점수이며 확률이 아님`],
-    ['원문 연결', `참조 블록 ${source.source_spans.length}개 · 복원 일치`], ['추출 검증 상태', source.verification_status]);
+  if (source) {
+    fields.push(['검색 청크', source.chunk_id], ['추출 검증 상태', source.verification_status]);
+    if (typeof source.score === 'number') fields.push(['검색 점수', `${source.score.toFixed(4)} · 관련성 점수이며 확률이 아님`],
+      ['원문 연결', `참조 블록 ${source.source_spans.length}개 · 복원 일치`]);
+  }
   fields.forEach(([key,value]) => $('metadata').append(element('dt', key), element('dd', String(value))));
 }
 async function loadPreview() {
@@ -173,7 +182,7 @@ async function loadPreview() {
   if (!info?.pdf_available) { $('pdf-status').textContent = 'PDF 미연결 · 추출 텍스트에서 원문을 확인하세요.'; return; }
   $('pdf-status').textContent = '원문을 불러오고 있어요…';
   const args = {document_id:activeDocument, page:$('page-select').value};
-  const showHighlight = selectedSource?.pages.includes(Number(args.page));
+  const showHighlight = selectedSource?.highlight_chunk !== false && selectedSource?.pages.includes(Number(args.page));
   if (showHighlight) { args.chunk_id = selectedSource.chunk_id; args.highlight = $('highlight').checked ? '1' : '0'; }
   $('preview-caption').hidden = !showHighlight;
   try {
@@ -199,8 +208,7 @@ function selectSource(source, data) {
   showDocument(source.document_key, source); showTab('pdf');
   if (innerWidth <= 580) document.querySelector('.evidence-panel').scrollIntoView({behavior:'smooth', block:'start'});
 }
-function addCitation(container, ref, data) {
-  const source = data.sources.find(item => item.chunk_id === ref);
+function addCitation(container, ref, data, source = data.sources.find(item => item.chunk_id === ref)) {
   if (!source) return;
   const button = element('button', undefined, 'citation-button'); button.type = 'button';
   button.append(icon('file'), element('span', `${source.title} · p.${source.pages.join(', ')}`));
@@ -213,9 +221,64 @@ function answerHeader(article, label, cls, elapsed) {
     element('span', `${(elapsed / 1000).toFixed(1)}s`, 'answer-time'));
   article.append(heading);
 }
+function appendComparison(article, data) {
+  const result = data.comparison_result;
+  const titles = {comparison_confirmed:'비교 확인', needs_clarification:'추가 확인', unsupported_comparison:'지원 범위 밖',
+    insufficient_evidence:'근거 부족', not_comparable:'비교 불가', comparison_withheld:'원문 검증 보류',
+    partial_calculation:'일부 계산 완료', calculation_not_applicable:'계산 조건 불충족'};
+  const complete = result.outcome === 'comparison_confirmed';
+  answerHeader(article, titles[result.outcome] || '실행 오류', result.status === 'error' ? 'error' : complete ? '' : 'partial', data.elapsed_ms);
+  const clarification = {document:'비교할 PDF 한 개를 지정해 주세요.', metric:'어떤 지표를 비교할까요?',
+    period:'비교할 두 연도를 알려주세요.', baseline_target:'증감률이나 차이의 계산 기준이 되는 연도를 알려주세요.'};
+  const unsupported = {cross_document:'여러 문서 간 비교', multiple_metrics:'여러 지표의 동시 비교',
+    more_than_two_periods:'세 기간 이상의 추이', causal_analysis:'변동 원인 분석', qualitative_comparison:'정성 비교',
+    unsupported_period:'연도 외 기간 비교', unsupported_operation:'지원 범위 밖의 연산'};
+  const reasons = {VALUE_NATURE_UNKNOWN:'두 값이 같은 예산·실적 기준인지 확인하기 어렵습니다.',
+    AGGREGATION_SCOPE_UNKNOWN:'두 값의 집계 범위가 같은지 확인하기 어렵습니다.',
+    VALUE_OR_HEADER_UNCONFIRMED:'값과 연도를 연결할 근거가 부족합니다.',
+    VALUE_NOT_FOUND:'관련 값의 원문 근거를 찾지 못했습니다.', UNIT_UNKNOWN:'정확한 단위를 확인하기 어렵습니다.',
+    UNIT_INCOMPATIBLE:'두 값의 단위 종류가 다릅니다.', CONFLICTING_UNIT:'서로 다른 단위 표기가 확인됐습니다.',
+    VALUE_NATURE_MISMATCH:'두 값의 수치 성격이 다릅니다.', SCOPE_MISMATCH:'두 값의 집계 범위가 다릅니다.',
+    FOOTNOTE_UNRESOLVED:'비교 기준에 영향을 주는 각주를 확인해야 합니다.',
+    CONFLICTING_VALUES:'같은 조건으로 보이는 근거에서 서로 다른 값이 검색됐습니다.',
+    PERIOD_GRANULARITY_UNCONFIRMED:'두 값을 같은 연간 기준으로 연결할 수 없습니다.',
+    VALUE_TOKEN_MISMATCH:'모델이 선택한 값이 원문과 정확히 일치하지 않습니다.',
+    VALUE_NOT_VERIFIED:'값을 원문과 대조해 확인하지 못했습니다.', VALUE_CONTRADICTED:'값 주장이 원문 근거와 충돌합니다.'};
+  result.missing_fields.forEach(field => article.append(element('p', clarification[field] || field, 'verified-claim')));
+  if (result.unsupported_reasons.length) article.append(element('p',
+    result.unsupported_reasons.map(reason => unsupported[reason] || reason).join(' · '), 'unconfirmed-box'));
+  const targets = new Map((result.spec?.targets || []).map(target => [target.target_id, target.period.value]));
+  result.verified_values.forEach(value => {
+    const row = element('div', undefined, 'verified-claim');
+    const raw = value.raw_value_text + (value.raw_unit && !value.raw_value_text.replace(/\)$/, '').endsWith(value.raw_unit) ? ' ' + value.raw_unit : '');
+    row.append(element('p', `${targets.get(value.target_id)}년 ${result.spec.metric} · ${raw}`));
+    const source = data.sources.find(item => item.target_id === value.target_id);
+    if (source) {
+      const citations = element('div', undefined, 'citation-row');
+      addCitation(citations, source.chunk_id, data, source); row.append(citations);
+    }
+    article.append(row);
+  });
+  if (result.formula_display) article.append(element('p', `계산 기준 · ${result.formula_display}`, 'answer-footnote'));
+  result.calculations.forEach(calc => {
+    const name = calc.operation === 'difference' ? '차이' : '증감률';
+    const desc = calc.status === 'computed' ? `${calc.display_value}${calc.unit}`
+      : (calc.reason === 'baseline_zero' ? '기준값이 0이라 계산할 수 없습니다.' : '기준값이 음수라 계산을 보류합니다.');
+    article.append(element('p', `${name} · ${desc}`, 'verified-claim'));
+  });
+  const issues = [...new Set(result.issues.map(issue => reasons[issue.code] || issue.code))];
+  if (issues.length) article.append(element('p', issues.join(' '), 'unconfirmed-box'));
+  if (result.errors.length) {
+    article.append(element('p', '실행 중 오류가 발생했습니다. 모델 상태와 실행 상세를 확인하세요.', 'unconfirmed-box contradicted'),
+      element('p', result.errors.map(error => `${error.node} · ${error.error_code}`).join(' · '), 'answer-footnote'));
+  }
+}
+
 function appendAnswer(data) {
   const article = element('article', undefined, 'assistant-message');
-  if (data.kind === 'workflow') {
+  if (data.kind === 'comparison') {
+    appendComparison(article, data);
+  } else if (data.kind === 'workflow') {
     const result = data.workflow_result;
     const label = result.status === 'error' ? '실행 오류' : result.outcome === 'partial_answer' ? '부분 답변'
       : result.outcome === 'insufficient_evidence' ? '확인 보류' : '근거 지지';
@@ -255,12 +318,12 @@ function appendAnswer(data) {
     });
   }
   const details = element('details', undefined, 'run-details'); details.append(element('summary', '실행 과정과 JSON 보기'));
-  const labels = {n01:'관련 근거 검색',n02:'원문 문맥 연결',n04:'답변 초안',n03:'주장·근거 대조',n04_revision:'모순 주장 1회 보정',n03_recheck:'수정 주장 재검증'};
+  const labels = {n01:'관련 근거 검색',n02:'원문 문맥 연결',n04:'답변 초안',n03:'주장·근거 대조',n04_revision:'모순 주장 1회 보정',n03_recheck:'수정 주장 재검증', n07:'비교 기준 정리', n08:'비교 가능성 검사', n09:'비교 값과 계산'};
   Object.entries(data.trace || {n01:data.retrieval,n02:data.source_context}).forEach(([key,result]) => {
     if (!result) return; const row = element('div', undefined, 'run-step'); row.classList.toggle('failed', result.status === 'error');
     row.append(element('span', labels[key] || key), element('span', result.status)); details.append(row);
   });
-  details.append(element('pre', JSON.stringify(data.kind === 'workflow' ? data.workflow_result : data.retrieval,null,2))); article.append(details);
+  details.append(element('pre', JSON.stringify(data.comparison_result ?? data.workflow_result ?? data.retrieval,null,2))); article.append(details);
   $('chat-log').append(article); $('chat-scroll').scrollTop = $('chat-scroll').scrollHeight;
 }
 async function pollJob(id, update) {
@@ -275,7 +338,10 @@ async function pollJob(id, update) {
 async function ask(query) {
   if (busy || uploadBusy || !query.trim()) return;
   if (!selectedIds.size) { notice('왼쪽에서 검색할 자료를 선택하세요.'); return; }
-  if (mode === 'qa' && !library.generation.enabled) { $('model-settings').open = true; $('model-input').focus(); return; }
+  if (mode !== 'search' && !library.generation.enabled) { $('model-settings').open = true; $('model-input').focus(); return; }
+  if (mode === 'comparison' && (selectedIds.size !== 1 || library.generation.provider !== 'local' || query.length > 1000)) {
+    notice('정량 비교는 로컬 모델과 PDF 한 개, 1,000자 이하 질문을 사용합니다.', true); return;
+  }
   busy = true; syncControls(); notice(''); $('chat-intro').hidden = true;
   $('chat-log').append(element('div', query, 'user-message'));
   const progress = element('div', undefined, 'status-card'); progress.append(element('span',undefined,'spinner'),element('span','선택한 자료에서 근거를 찾고 있어요…'));
@@ -283,8 +349,8 @@ async function ask(query) {
   const ids = [...selectedIds]; const topK = Number($('top-k').value);
   try {
     let data;
-    if (mode === 'qa') {
-      const job = await post('/api/qa', {query,top_k:topK,document_ids:ids,request_ref:'web_' + crypto.randomUUID().replaceAll('-','')});
+    if (mode !== 'search') {
+      const job = await post(mode === 'comparison' ? '/api/compare' : '/api/qa', {query,top_k:topK,document_ids:ids,request_ref:'web_' + crypto.randomUUID().replaceAll('-','')});
       data = await pollJob(job.id, state => { progress.lastElementChild.textContent = state.stage + '…'; });
     } else data = await post('/api/search', {query,top_k:topK,document_ids:ids});
     response = data; $('raw-json').textContent = JSON.stringify(data,null,2); appendAnswer(data);
@@ -314,7 +380,7 @@ $('search-form').addEventListener('submit', event => { event.preventDefault(); a
 $('query').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); ask($('query').value); } });
 document.querySelectorAll('.sample').forEach(button => button.addEventListener('click', () => ask(button.dataset.query)));
 document.querySelectorAll('[data-tab]').forEach(button => button.addEventListener('click', () => showTab(button.dataset.tab)));
-$('mode-qa').addEventListener('click', () => setMode('qa')); $('mode-search').addEventListener('click', () => setMode('search'));
+['qa','comparison','search'].forEach(name => $('mode-' + name).addEventListener('click', () => setMode(name)));
 $('document-filter').addEventListener('input', renderDocuments);
 $('select-all').addEventListener('click', () => { const ids = library.documents.filter(d => d.active).map(d => d.id); selectedIds = selectedIds.size === ids.length ? new Set() : new Set(ids); clearConversation(); renderDocuments(); });
 $('upload-button').addEventListener('click', () => $('upload-input').click());
