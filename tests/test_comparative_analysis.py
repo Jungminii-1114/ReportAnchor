@@ -300,7 +300,8 @@ class ComparisonNodeTests(unittest.TestCase):
         self.assertEqual(run(question, operations=[("difference", "어느 정도 불어났어")]).data.spec.operations, both[:1])
         question = "2024년과 2025년 경상운영비 비교해줘"
         self.assertEqual(run(question, operations=[("difference", "비교해줘")]).data.spec.operations, [])
-        self.assertEqual(run(question, operations=[("difference", "없는 말")]).status, "error")
+        # 질문에 없는 구절을 붙인 연산 제안은 응답 전체를 버리지 않고 그 항목만 버린다.
+        self.assertEqual(run(question, operations=[("difference", "없는 말")]).data.spec.operations, [])
         question = "2024년과 2025년 고용증가율 비교"
         self.assertEqual(run(question, "고용증가율").data.spec.operations, [])
         for metric in ("증가액", "경상운영비 증가액"):
@@ -309,6 +310,54 @@ class ComparisonNodeTests(unittest.TestCase):
         for wording in ("증가 이유", "증가 배경", "증액 사유"):
             result = spec("2024년 대비 2025년 경상운영비 " + wording)
             self.assertIn("causal_analysis", result.data.unsupported_reasons, wording)
+
+    def test_definition_schema_bounds_every_model_string(self):
+        # 로컬 모델이 한 문자열을 끝없이 반복하면 구조화 출력이 끝나지 않는다.
+        from rag.nodes.define_comparison import _schema
+        def strings(node):
+            if isinstance(node, dict):
+                if node.get("type") == "string" and "enum" not in node:
+                    yield node
+                for value in node.values():
+                    yield from strings(value)
+            elif isinstance(node, list):
+                for value in node:
+                    yield from strings(value)
+        found = list(strings(_schema()))
+        self.assertTrue(found)
+        self.assertTrue(all(0 < node.get("maxLength", 0) <= 60 for node in found))
+        def arrays(node):
+            if isinstance(node, dict):
+                if node.get("type") == "array":
+                    yield node
+                for value in node.values():
+                    yield from arrays(value)
+        self.assertTrue(all(node.get("maxItems") for node in arrays(_schema())))
+
+    def test_weak_model_slots_are_cleaned_without_failing_the_request(self):
+        def run(question, **slots):
+            base = {"metric": METRIC, "document_mentions": [], "constraints": [], "operations": [], "unsupported": []}
+            return spec(question, Client(slots={**base, **slots}))
+        question = "2025년도 예산 대비 2024년도 경상운영비 차이"
+        result = run(question, constraints=[
+            {"type": "value_nature", "value": "2024년도", "quote": "2024년도 경상운영비"},
+            {"type": "value_nature", "value": "2025년도", "quote": "2025년도 예산"}])
+        self.assertEqual((result.data.spec.constraints, result.data.spec.baseline_target_id), ([], "target_001"))
+        result = run("2024년 대비 2025년 경상운영비 증가액", constraints=[
+            {"type": "value_nature", "value": "2024년 대비 2025년", "quote": "2024년 대비 2025년"},
+            {"type": "value_nature", "value": "경상운영비", "quote": "경상운영비"}])
+        self.assertEqual(result.data.spec.constraints, [])
+        kept = run("2024년 대비 2025년 경상운영비 본예산 기준 증가액", constraints=[
+            {"type": "value_nature", "value": "본예산", "quote": "본예산 기준"}])
+        self.assertEqual([c.value for c in kept.data.spec.constraints], ["본예산"])
+        result = run("2024년 대비 2025년 경상운영비와 인건비 증가액을 알려줘.", metric="경상운영비, 인건비")
+        self.assertEqual((result.outcome, result.data.unsupported_reasons),
+                         ("unsupported_comparison", ["multiple_metrics"]))
+        self.assertEqual(run(QUESTION, metric="복리후생비").status, "error")
+        conflict = run("2024년 대비 2025년 경상운영비 본예산 결산 증가액", constraints=[
+            {"type": "value_nature", "value": "본예산", "quote": "본예산"},
+            {"type": "value_nature", "value": "결산", "quote": "결산"}])
+        self.assertEqual(conflict.status, "error")
 
     def test_budget_kind_and_scope_axis_are_unknown_not_mismatch(self):
         budget = BASE.replace("본예산", "예산")
