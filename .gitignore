@@ -33,3 +33,7 @@ vlm/experiments/selection_full/*.html
 # Python temporary files
 *.pyc
 .pytest_cache/
+
+# 로컬 가상환경(심볼릭 링크 포함)
+.venv
+.venv-vlm

@@ -45,6 +45,7 @@ def normalized_cells(obj):
     if raw is None and isinstance(obj.get('items'),list):
         raw=[i for i in obj['items'] if isinstance(i,dict) and i.get('type')!='table' and
              ((isinstance(i.get('rows'),list) and isinstance(i.get('columns'),list)) or
+              (isinstance(i.get('row_range'),list) and isinstance(i.get('column_range'),list)) or
               ('row' in i and ('col' in i or 'column' in i)))]
     if not raw and isinstance(obj.get('rows'),list):
         raw=[]
@@ -67,6 +68,8 @@ def normalized_cells(obj):
         text=str(c.get('text',''))
         if 'rows' in c and 'columns' in c:
             rows,cols=c['rows'],c['columns']
+        elif 'row_range' in c and 'column_range' in c:
+            rows,cols=c['row_range'],c['column_range']
         elif 'start_row_offset_idx' in c:
             rows=[c['start_row_offset_idx'],c['end_row_offset_idx']]
             cols=[c['start_col_offset_idx'],c['end_col_offset_idx']]

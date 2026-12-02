@@ -120,6 +120,11 @@ class VerifyGroundingNode:
                 record_failure("prepare_claim_evidence", claim, "EVIDENCE_LOOKUP_FAILED")
                 continue
 
+            if any(item.review_required for item in evidence):
+                checks.append(ClaimVerification(claim.claim_id, Verdict.INSUFFICIENT,
+                    "미검증 추출을 원문 이미지에서 대조해야 합니다.", list(claim.evidence_refs)))
+                continue
+
             total_check = (verify_explicit_table_total(claim.claim_text, evidence[0])
                            if len(evidence) == 1 else None)
             if total_check is not None:
@@ -266,6 +271,8 @@ class VerifyGroundingNode:
                 raise TypeError(f"{prefix}.source_refs의 각 원소는 딕셔너리여야 합니다.")
             if type(item.context_truncated) is not bool:
                 raise TypeError(f"{prefix}.context_truncated는 bool이어야 합니다.")
+            if type(item.review_required) is not bool:
+                raise TypeError(f"{prefix}.review_required는 bool이어야 합니다.")
 
         # 실제 chunk_id 조회는 _prepare_claim_evidence에서 담당한다.
         # 일부 참조 조회 실패가 다른 정상 주장의 검증을 막지 않게 분리한다.
@@ -377,6 +384,8 @@ class VerifyGroundingNode:
         증가량과 증가율, 퍼센트와 퍼센트포인트, 총액과 세부 항목을 구분한다.
         계산값을 인정하거나 반박한다면 reason에 사용한 값과 간단한 계산 근거를 적는다.
         - 수치의 동반 등장만으로 인과관계·성과·기관 전체의 결론을 만들어내지 않는다.
+        - extraction_review_required=true는 OCR·VLM으로 읽은 미검증 추출이라는 표시다.
+        같은 근거 안의 추출 대안끼리 값이 다르면 어느 쪽도 지지하지 않고 insufficient로 판정한다.
         - context_truncated=true는 문맥이 잘렸다는 정보다. 자동으로 insufficient로 처리하지
         않지만, 빠진 조건이 있어 판단할 수 없다면 충분한 근거가 있다고 가정하지 않는다.
 
@@ -418,6 +427,8 @@ class VerifyGroundingNode:
             "numeric_hints": numeric_hints,
         }
         for entry, item in zip(payload["evidence"], evidence_items):
+            if item.review_required:
+                entry["extraction_review_required"] = True
             if rows := table_year_rows(item):
                 entry["table_year_rows"] = rows
         # 보조 숫자 목록을 최종 검증 대상으로 오인하지 않게, 실제 주장을 마지막에 둔다.

@@ -12,7 +12,7 @@
 
 See the [current JM contracts and migration notes](docs/js-contract-migration.md) for the 2026-11-05 schema and API changes.
 
-For a concise overview of the design, implemented tools, validation results, and remaining work, see the [development summary](docs/development-summary.md).
+This integration branch also contains the NW PDF extraction pipeline (PyMuPDF, Docling, optional OCR/VLM). See the [VLM integration guide](docs/vlm-integration.md) for how extracted tables and figures reach retrieval, verification, and the web library.
 
 ## Introduction
 
@@ -67,14 +67,14 @@ Design references: [JS Query Agent MVP](https://github.com/Jungminii-1114/Report
 
 ### 1. Prepare the code and environment
 
-These instructions target the **JM development version containing the RAG demo**. Use a checkout containing `scripts/run_rag_demo.py` and the `rag/` package. An existing local working tree can be used directly.
-
-For a new checkout, select the JM branch. If you already have the development folder, use it instead of cloning again.
+These instructions use a checkout containing `scripts/run_rag_demo.py`, the `rag/` package, and the `vlm/` pipeline.
 
 ```bash
-git clone --branch JM https://github.com/Jungminii-1114/ReportAnchor.git ReportAnchor
+git clone https://github.com/Jungminii-1114/ReportAnchor.git ReportAnchor
 cd ReportAnchor
 ```
+
+To extract tables and figures with Docling, OCR, or a VLM, create the separate environment described in the [VLM integration guide](docs/vlm-integration.md).
 
 Use **Python 3.13.9 or later**. The following installs the demo dependencies explicitly rather than installing the repository as a Python package.
 

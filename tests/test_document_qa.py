@@ -78,6 +78,22 @@ class DocumentQAWorkflowTests(WorkflowFixture):
         self.assertEqual(generation.call_args.args[1], self.task.question)
         self.assertIs(self.workflow.verifier.client, self.generator.client)
 
+    def test_question_copied_as_claim_is_dropped_before_verification(self):
+        self.task = RoutedTask("request", "2025년 사업비가 120백만원이라는 말이 맞아?", self.task.document_scope,
+                               "bm25-baseline-v1", "fixed-context-v1")
+        self.claims[:] = [DraftClaim("c1", "2025년 사업비가 120백만원이라는 말이 맞아?", ["source"])]
+        state, *_, verification = self.execute()
+        result = state["result"]
+        verification.assert_not_called()
+        self.assertEqual((result.outcome, result.verified_claims), ("insufficient_evidence", []))
+        self.assertEqual(state["n04"].diagnostics["drop_request_copies"].count, 1)
+
+    def test_question_copy_mixed_with_answer_keeps_the_answer(self):
+        self.claims[:] = [DraftClaim("c1", "원래 질문: 사업비는?", ["source"]),
+                          DraftClaim("c2", "2025년 사업비는 120백만원이다.", ["source"])]
+        result = self.execute(reports=[self.report(["supported"], claims=self.claims[1:])])[0]["result"]
+        self.assertEqual([c.claim_id for c in result.verified_claims], ["c2"])
+
     def test_conflicting_supported_amounts_are_not_confirmed(self):
         self.claims[:] = [DraftClaim("c1", "경상운영비의 2024년 금액은 2,607백만원이다.", ["source"]),
                           DraftClaim("c2", "경상운영비는 2024년 4,532백만원이다.", ["source"]),

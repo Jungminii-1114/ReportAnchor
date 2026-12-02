@@ -45,6 +45,16 @@ def load_chunks(path: str | Path) -> list[dict]:
     return result
 
 
+def answer_chunks(chunks: list[dict]) -> list[dict]:
+    """답변 근거로 검색할 청크. OCR·VLM 보완 청크(review_required)는 원문 청크가 있으면 뺀다.
+
+    보완 청크는 원문 이미지와 대조해야 하는 미검증 추출이므로 확정 근거로 쓰지 않는다.
+    문서 전체가 보완 청크뿐이면 그대로 두고, 근거 검증 단계에서 확정을 보류한다.
+    """
+    native = [chunk for chunk in chunks if not chunk.get("review_required")]
+    return native or list(chunks)
+
+
 class BM25Retriever:
     """
     토큰화한 청크로 인덱스를 만들고 질문에 관련된 후보를 반환한다.

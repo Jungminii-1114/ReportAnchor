@@ -197,6 +197,7 @@ class Demo:
             pages=chunk["pdf_pages"], text=text,
             matched_tokens=sorted(set(tokens) & set(tokenize(chunk["search_text"]))),
             reconstruction_match=True, verification_status=chunk.get("verification_status", "unverified"),
+            review_required=item.review_required, text_origin=chunk.get("text_origin", "pdf_native_text"),
             source_spans=spans, context_text=item.context_text, context_source_spans=spans,
             evidence_refs=[item.chunk_id], context_chunk_ids=[item.chunk_id],
             context_verification_status=chunk.get("verification_status", "unverified"),
@@ -359,6 +360,11 @@ def main():
     parser.add_argument("--provider", choices=("local", "cloud"), default="local")
     parser.add_argument("--model", help="생략하면 웹의 모델 설정에서 적용할 수 있습니다.")
     parser.add_argument("--timeout", type=float, default=120.0)
+    parser.add_argument("--extractor", choices=("pymupdf", "vlm"), default="pymupdf",
+                        help="업로드 PDF 추출기. vlm은 NW 통합 파이프라인(Docling·OCR·VLM)을 사용")
+    parser.add_argument("--vlm-arg", action="append", default=[],
+                        help="vlm 추출기의 run_pipeline.py 인자. 예: --vlm-arg=--run-ocr")
+    parser.add_argument("--ingest-timeout", type=float, default=180.0, help="업로드 한 건의 추출 제한 시간(초)")
     args = parser.parse_args()
     if bool(args.chunks) != bool(args.blocks):
         parser.error("--chunks와 --blocks는 함께 지정하세요.")
@@ -379,6 +385,7 @@ def main():
     seed = Demo(args.chunks.resolve(), args.blocks.resolve(), args.pdf.resolve() if args.pdf else None,
                 Path(pdf_python) if pdf_python else None, context, generator) if args.chunks and not args.empty else None
     workspace = Workspace(args.library_dir, Demo, seed=seed, pdf_python=pdf_python,
+                          extractor=args.extractor, vlm_args=args.vlm_arg, ingest_timeout=args.ingest_timeout,
                           context_config=context, draft_node=generator)
     server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(workspace))
     server.daemon_threads = True

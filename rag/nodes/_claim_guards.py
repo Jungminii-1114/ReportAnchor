@@ -19,6 +19,25 @@ _PERIOD_AMOUNT = re.compile(
     r"((?:19|20)\d{2}|[’'‘]\d{2})\s*년(?:도)?[^\d]{0,30}?(\d{1,3}(?:,\d{3})+|\d+)\s*(백만원|천원|억원|원)")
 
 
+# 질문·요청 문장은 사실 주장이 아니다. '맞아?', '알려줘', '요약해 줘'처럼 끝나는 문장.
+_QUESTION_END = re.compile(
+    r"(?:[?？]|(?:맞아|맞지|맞나|맞나요|맞습니까|맞는지|사실이야|사실인가요|인가요|일까|는가|나요)\s*[?？]?|"
+    r"(?:알려|적어|요약해|보여|확인해|정리해|찾아|비교해|계산해|설명해|구분해)\s*(?:줘|주세요|줄래|줄래요|봐)\s*[.!]?)\s*$")
+
+
+def is_request_not_statement(claim_text: str, question: str | None = None) -> bool:
+    """모델이 사용자의 질문·요청을 그대로 주장으로 옮겼는지 확인한다."""
+    text = claim_text.strip()
+    if _QUESTION_END.search(text):
+        return True
+    if question:
+        plain = lambda value: re.sub(r"[\s.,!?？·]", "", value)
+        claim, asked = plain(text), plain(question)
+        if claim and (claim == asked or (len(claim) >= 12 and claim in asked)):
+            return True
+    return False
+
+
 def asserted_fact(claim_text: str) -> str:
     """T-02는 기준 원문과 판정을 함께 넘긴다. 원문에 대한 사실 주장 부분만 확인한다."""
     return claim_text.rsplit("판단 근거 사실:", 1)[-1].strip()
@@ -35,6 +54,8 @@ def _years_in(items):
 def withhold_reason(claim_text: str, items: list[EvidenceItem]) -> str | None:
     """지지 판정을 유지할 수 없는 이유. 문제가 없으면 None."""
     fact = asserted_fact(claim_text)
+    if is_request_not_statement(fact):
+        return "질문이나 요청 문장을 주장으로 옮긴 것이라 사실로 확정할 수 없다."
     if _WHOLE_DOCUMENT.search(fact):
         return "검색한 일부 근거로 문서 전체에 대한 주장을 확정할 수 없다."
     available = _years_in(items)

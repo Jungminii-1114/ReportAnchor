@@ -22,12 +22,12 @@ from rag.contracts import (
     StepDiagnostic, UnconfirmedItem, VerificationReport, VerifiedClaim, Verdict, WorkflowError,
     WorkflowResult,
 )
-from rag.nodes._claim_guards import asks_for_whole_document, conflicting_claims
+from rag.nodes._claim_guards import asks_for_whole_document, conflicting_claims, is_request_not_statement
 from rag.nodes.draft_answer import DraftAnswerNode
 from rag.nodes.get_source_context import build_chunk_lookup, get_source_context, load_block_lookup
 from rag.nodes.retrieve_evidence import retrieve_evidence
 from rag.nodes.verify_grounding import VerifyGroundingNode
-from rag.retrieval.bm25 import BM25Retriever, load_chunks
+from rag.retrieval.bm25 import BM25Retriever, answer_chunks, load_chunks
 
 
 class DocumentQAState(TypedDict, total=False):
@@ -198,6 +198,17 @@ class DocumentQAWorkflow:
                     raise ValueError("all unreferenced")
             except (TypeError, ValueError):
                 result = _contract_error()
+        if result.status != "error" and not revision:
+            # 질문을 그대로 옮긴 문장은 답이 아니다. 검증 대상에서 빼고 미응답으로 남긴다.
+            copied = [c for c in result.data.claims if is_request_not_statement(c.claim_text, task.question)]
+            if copied:
+                kept = [c for c in result.data.claims if c not in copied]
+                draft = ReviewDraft(result.data.request_ref, kept, [*result.data.unanswered_items,
+                    "질문에 대한 답을 원문 근거로 된 문장으로 만들지 못했다."])
+                diagnostics = dict(result.diagnostics)
+                diagnostics["drop_request_copies"] = StepDiagnostic("success", count=len(copied),
+                    reason="질문·요청 문장을 주장으로 옮긴 항목을 제외했습니다.")
+                result = NodeResult(result.status, draft, diagnostics, result.outcome)
         return ({"n04_revision": result, "revision_attempted": True} if revision else {"n04": result})
 
     @staticmethod
@@ -289,10 +300,15 @@ class DocumentQAWorkflow:
                     unconfirmed.append(UnconfirmedItem("N-03", "verification_failed",
                         "확보한 자료에 대한 검증 실행을 완료하지 못했다.", claim.claim_id,
                         claim.claim_text, list(claim.evidence_refs)))
+                elif any(sources[ref].review_required for ref in check.evidence_refs):
+                    unconfirmed.append(UnconfirmedItem("N-03", "extraction_review_required",
+                        "미검증 추출을 원문 이미지에서 대조해야 합니다.", claim.claim_id,
+                        None, list(check.evidence_refs)))
                 elif check.verdict == Verdict.SUPPORTED:
                     verified.append(VerifiedClaim(claim.claim_id, claim.claim_text, check.verdict,
                         check.reason, list(check.evidence_refs), [EvidenceSource(item.chunk_id,
-                        item.document_id, item.document_version, deepcopy(item.source_refs), item.context_truncated)
+                        item.document_id, item.document_version, deepcopy(item.source_refs), item.context_truncated,
+                        item.review_required)
                         for item in (sources[ref] for ref in check.evidence_refs)]))
                 else:
                     # 반박된 문장은 출력하지 않는다. 근거 부족 판정은 문장·사유를 보존한다.
@@ -350,7 +366,7 @@ def main(argv: list[str] | None = None) -> int:
             "https://ollama.com" if args.provider == "cloud" else "http://localhost:11434"),
             provider=args.provider, api_key=os.environ.get("OLLAMA_API_KEY") if args.provider == "cloud" else None,
             timeout=args.timeout)
-        workflow = DocumentQAWorkflow(BM25Retriever(chunks), build_chunk_lookup(chunks), blocks,
+        workflow = DocumentQAWorkflow(BM25Retriever(answer_chunks(chunks)), build_chunk_lookup(chunks), blocks,
             generator, top_k=args.top_k,
             context_profiles={"fixed-context-v1": ContextExpansionConfig(max_total_chars=args.max_context_chars)})
         task = RoutedTask(args.request_ref, args.query, [DocumentRef(*pair) for pair in args.scope],

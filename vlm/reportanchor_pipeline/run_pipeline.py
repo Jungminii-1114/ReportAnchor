@@ -241,13 +241,34 @@ def reusable_external_result(previous, region, prompt, model):
             and previous.get('input_bbox')==region['input_bbox']
             and previous.get('target_bbox')==region['target_bbox'])
 
-def call_cloud(image, prompt, key, model, timeout, raw_path, num_predict=32768):
+CLOUD_URL = 'https://ollama.com'
+
+
+def is_local_endpoint(base_url):
+    """로컬 Ollama 주소면 이미지가 이 컴퓨터 밖으로 나가지 않는다."""
+    from urllib.parse import urlsplit
+    url = urlsplit(base_url)
+    return (url.scheme == 'http' and url.hostname in ('localhost', '127.0.0.1', '::1')
+            and url.username is None and url.password is None
+            and url.path in ('', '/') and not url.query and not url.fragment)
+
+
+def call_cloud(image, prompt, key, model, timeout, raw_path, num_predict=32768, base_url=CLOUD_URL,
+               num_ctx=None, think=None):
     payload = {'model': model, 'messages': [{'role': 'user', 'content': prompt,
                'images': [base64.b64encode(image).decode('ascii')]}], 'stream': False,
                'format': 'json', 'options': {'temperature': 0, 'num_predict': num_predict}}
     # Reasoning controls differ across models; do not force an unsupported option.
-    request = urllib.request.Request('https://ollama.com/api/chat', data=json.dumps(payload).encode(),
-                                    headers={'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'})
+    # 로컬 Ollama는 기본 컨텍스트가 작고, 추론 모델은 생각 단계에 생성 예산을 쓸 수 있다.
+    if num_ctx:
+        payload['options']['num_ctx'] = num_ctx
+    if think is not None:
+        payload['think'] = think
+    headers = {'Content-Type': 'application/json'}
+    if key:
+        headers['Authorization'] = 'Bearer ' + key
+    request = urllib.request.Request(base_url.rstrip('/') + '/api/chat', data=json.dumps(payload).encode(),
+                                    headers=headers)
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             body = response.read()
@@ -392,13 +413,21 @@ def main():
     ap.add_argument('--run-ocr',action='store_true')
     ap.add_argument('--max-ocr-calls',type=int,default=10)
     ap.add_argument('--ocr-gpu',action='store_true')
-    ap.add_argument('--run-cloud',action='store_true')
+    ap.add_argument('--run-cloud','--run-vlm',dest='run_cloud',action='store_true',
+                    help='VLM 보완 호출 허용. 주소는 --vlm-base-url (기본 Ollama Cloud)')
+    ap.add_argument('--vlm-num-ctx',type=int,default=32768,help='로컬 Ollama 컨텍스트 토큰 수. 클라우드에는 보내지 않음')
+    ap.add_argument('--vlm-think',choices=['off','on','default'],default='default',
+                    help='로컬 추론 모델의 생각 단계. qwen3-vl:4b는 off에서 JSON 출력이 비므로 기본값은 모델 설정 유지')
+    ap.add_argument('--vlm-base-url',default=CLOUD_URL,
+                    help='로컬 실행: http://localhost:11434 (이미지가 외부로 전송되지 않고 API 키 불필요)')
     ap.add_argument('--model',default='deepseek-v4.1-flash')
     ap.add_argument('--max-vlm-calls',type=int,default=3)
     ap.add_argument('--num-predict',type=int,default=32768,help='Generation budget; may include model reasoning tokens')
     ap.add_argument('--timeout',type=float,default=300)
     ap.add_argument('--retry-failed',action='store_true',help='Explicitly retry failed supplements; no automatic API retries')
     args=ap.parse_args()
+    if not is_local_endpoint(args.vlm_base_url) and args.vlm_base_url.rstrip('/') != CLOUD_URL:
+        ap.error('VLM address must be loopback HTTP or the official Ollama Cloud endpoint')
     if args.docling_threads<1 or args.docling_retries<0:
         ap.error('Docling threads must be positive and retries nonnegative')
     if min(args.max_ocr_calls,args.max_vlm_calls)<0 or args.timeout<=0 or args.docling_timeout<=0 or args.num_predict<=0:
@@ -465,7 +494,7 @@ def main():
         reuse_regions={(e['pdf_page'],r['region_id']):r for e in reuse_doc.get('pages',[])
                        for r in e.get('selection',{}).get('regions',[])}
     key=''
-    if args.run_cloud and args.max_vlm_calls:
+    if args.run_cloud and args.max_vlm_calls and not is_local_endpoint(args.vlm_base_url):
         key=os.environ.get('OLLAMA_API_KEY','').strip() or getpass.getpass('Ollama API key (hidden): ').strip()
         if not key:
             raise SystemExit('API key empty')
@@ -624,12 +653,17 @@ def main():
                             attach_quality_audit(r,context)
                             continue
                         r['vlm']={'status':'not_run','fingerprint':vfp,'model':args.model,'requested_num_predict':args.num_predict}
+                        r['vlm']['endpoint']='local' if is_local_endpoint(args.vlm_base_url) else 'cloud'
                         if not args.run_cloud or calls['vlm']>=args.max_vlm_calls or auth_blocked:
                             continue
                         calls['vlm']+=1; started=time.monotonic(); responses=out/'responses';responses.mkdir(exist_ok=True)
                         rawfile=responses/(name+'_'+vfp[:12]+'_'+str(time.time_ns())+'.json')
                         try:
-                            parsed=call_cloud(image,prompt,key,args.model,args.timeout,rawfile,args.num_predict)
+                            local=is_local_endpoint(args.vlm_base_url)
+                            parsed=call_cloud(image,prompt,key,args.model,args.timeout,rawfile,args.num_predict,
+                                              args.vlm_base_url,
+                                              num_ctx=args.vlm_num_ctx if local else None,
+                                              think={'off':False,'on':True}.get(args.vlm_think) if local else None)
                             r['vlm'].update(vlm_result_fields(r,parsed))
                             attach_quality_audit(r,context)
                         except Exception as exc:

@@ -23,7 +23,7 @@ from rag.nodes.draft_answer import DraftAnswerNode
 from rag.nodes.get_source_context import build_chunk_lookup, get_source_context, load_block_lookup
 from rag.nodes.retrieve_evidence import retrieve_evidence
 from rag.nodes.verify_grounding import _validate_client_config
-from rag.retrieval.bm25 import BM25Retriever
+from rag.retrieval.bm25 import BM25Retriever, answer_chunks
 from rag.retrieval.tokenizer import tokenize
 from rag.workflows.document_qa import DocumentQAWorkflow
 from rag.workflows.comparative_analysis import ComparativeAnalysisWorkflow
@@ -38,11 +38,17 @@ def document_key(doc_id, version):
 
 class Workspace:
     def __init__(self, directory: Path, factory, *, seed=None, seed_paths=None,
-                 pdf_python=None, context_config=None, draft_node=None):
+                 pdf_python=None, context_config=None, draft_node=None,
+                 extractor="pymupdf", vlm_args=None, ingest_timeout=180):
         self.directory = Path(directory).resolve()
         self.directory.mkdir(parents=True, exist_ok=True)
         self.factory = factory
         self.pdf_python = str(pdf_python) if pdf_python else None
+        if extractor not in ("pymupdf", "vlm"):
+            raise ValueError("추출기는 pymupdf 또는 vlm이어야 합니다.")
+        self.extractor = extractor
+        self.vlm_args = list(vlm_args or [])
+        self.ingest_timeout = ingest_timeout
         self.context_config = context_config or ContextExpansionConfig()
         self.draft_node = draft_node
         self.lock = threading.RLock()
@@ -79,6 +85,8 @@ class Workspace:
                 active=old.get("active", True), doc_id=seed.doc_id, version=seed.version,
                 page_count=details["page_count"], chunk_count=details["chunk_count"],
                 block_count=details["block_count"], created_at=old.get("created_at", self._now()))
+            if review_count := sum(bool(chunk.get("review_required")) for chunk in seed.chunks):
+                self.records[key].update(extractor="nw-vlm-pipeline", review_chunks=review_count)
             self.demos[key] = seed
         self._save()
 
@@ -121,7 +129,8 @@ class Workspace:
 
     @staticmethod
     def _public(row):
-        fields = ("id", "kind", "title", "active", "doc_id", "version", "page_count", "chunk_count", "block_count", "created_at", "no_native_text_pages")
+        fields = ("id", "kind", "title", "active", "doc_id", "version", "page_count", "chunk_count", "block_count",
+                  "created_at", "no_native_text_pages", "extractor", "review_chunks")
         return {key: deepcopy(row[key]) for key in fields if key in row}
 
     def _record(self, key, *, active=True):
@@ -169,7 +178,8 @@ class Workspace:
                     context_config=asdict(self.context_config))
             row = self._record(key)
             result = self.demo(key).info()
-            result.update(document_key=key, title=row["title"], pdf_name=row["title"], generation=self.generation_info())
+            result.update(document_key=key, title=row["title"], pdf_name=row["title"], generation=self.generation_info(),
+                          extractor=row.get("extractor", "pymupdf"))
             return result
 
     def preview(self, key, page, chunk_id=None, highlight=True):
@@ -247,13 +257,18 @@ class Workspace:
     def _upload_worker(self, key, filename, content, version):
         temporary = Path(tempfile.mkdtemp(prefix=".upload-", dir=self.directory))
         try:
-            self._update_job(key, status="running", stage="PDF 텍스트 추출·청킹 중")
+            self._update_job(key, status="running", stage=("PDF 레이아웃·표·이미지 추출 중" if self.extractor == "vlm"
+                                                           else "PDF 텍스트 추출·청킹 중"))
             pdf = temporary / "document.pdf"
             pdf.write_bytes(content)
             folder = self.directory / ("pdf_" + version)
-            process = subprocess.run([self.pdf_python, str(ROOT / "scripts/ingest_uploaded_pdf.py"),
-                "--pdf", str(pdf), "--out", str(temporary), "--final-pdf", str(folder / "document.pdf")],
-                capture_output=True, timeout=180)
+            command = [self.pdf_python, str(ROOT / "scripts/ingest_uploaded_pdf.py"),
+                "--pdf", str(pdf), "--out", str(temporary), "--final-pdf", str(folder / "document.pdf"),
+                "--extractor", self.extractor]
+            if self.extractor == "vlm":
+                command += [f"--vlm-arg={value}" for value in self.vlm_args]
+                command += ["--vlm-timeout", str(self.ingest_timeout)]
+            process = subprocess.run(command, capture_output=True, timeout=self.ingest_timeout + 60)
             try:
                 report = json.loads(process.stdout)
             except (ValueError, UnicodeError):
@@ -280,7 +295,8 @@ class Workspace:
                     blocks=str((folder / data["blocks"]).relative_to(self.directory)),
                     created_at=self._now(), doc_id=data["doc_id"], version=version,
                     page_count=data["page_count"], chunk_count=data["chunk_count"], block_count=data["block_count"],
-                    no_native_text_pages=data["no_native_text_pages"])
+                    no_native_text_pages=data["no_native_text_pages"],
+                    extractor=data.get("extractor", "pymupdf"), review_chunks=data.get("review_chunks", 0))
                 self.records[doc_key] = row
                 try:
                     self.demo(doc_key)
@@ -299,23 +315,42 @@ class Workspace:
             if temporary.exists():
                 shutil.rmtree(temporary)
 
-    def _inputs(self, ids):
+    def _inputs(self, ids, source_mode="all"):
         if not isinstance(ids, list) or not ids or len(ids) > 20 or any(not isinstance(key, str) for key in ids):
             raise ValueError("검색할 자료를 1~20개 선택하세요.")
         ids = list(dict.fromkeys(ids))
         with self.lock:
             demos = [(key, self.demo(key)) for key in ids]
-            cache_key = tuple(sorted(ids))
+            cache_key = (source_mode, *sorted(ids))
             if cache_key not in self.indexes:
-                chunks = [chunk for _, demo in demos for chunk in demo.chunks]
-                self.indexes[cache_key] = BM25Retriever(chunks)
+                index_chunks = []
+                for _, demo in demos:
+                    if source_mode == "primary":
+                        index_chunks.extend(answer_chunks(demo.chunks))
+                    elif source_mode == "review":
+                        index_chunks.extend(chunk for chunk in demo.chunks if chunk.get("review_required"))
+                    else:
+                        index_chunks.extend(demo.chunks)
+                self.indexes[cache_key] = BM25Retriever(index_chunks)
                 while len(self.indexes) > 4:
                     self.indexes.popitem(last=False)
             retriever = self.indexes[cache_key]
         chunks = {chunk_id: chunk for _, demo in demos for chunk_id, chunk in demo.lookup.items()}
         blocks = {block_id: block for _, demo in demos for block_id, block in demo.blocks.items()}
-        scope = [DocumentRef(demo.doc_id, demo.version) for _, demo in demos]
+        scope = [DocumentRef(demo.doc_id, demo.version) for _, demo in demos
+                 if source_mode != "review" or any(c.get("review_required") for c in demo.chunks)]
         return demos, retriever, chunks, blocks, scope
+
+    def _review_sources(self, demos, query, top_k, request_ref, tokens):
+        ids = [key for key, demo in demos if any(c.get("review_required") for c in demo.chunks)]
+        if not ids:
+            return []
+        selected, retriever, chunks, blocks, scope = self._inputs(ids, "review")
+        request = RetrievalRequest(request_ref, query, scope, "bm25-review-v1")
+        retrieval = retrieve_evidence(request, retriever, top_k=top_k)
+        context = get_source_context(retrieval.data, chunks, blocks, document_scope=scope,
+                                     config=self.context_config) if retrieval.data else None
+        return self._sources(selected, retrieval, context, tokens)
 
     @staticmethod
     def _validate_query(query, top_k):
@@ -412,7 +447,7 @@ class Workspace:
         try:
             with self.model_lock:
                 self._update_job(key, status="running", stage="선택한 자료 검색 중")
-                demos, retriever, chunks, blocks, scope = self._inputs(ids)
+                demos, retriever, chunks, blocks, scope = self._inputs(ids, "primary")
                 workflow = DocumentQAWorkflow(retriever, chunks, blocks, self.draft_node, top_k=top_k,
                     context_profiles={"fixed-context-v1": self.context_config})
                 task = RoutedTask(request_ref, query, scope, "bm25-baseline-v1", "fixed-context-v1")
@@ -426,6 +461,10 @@ class Workspace:
                             state.update(update)
                         self._update_job(key, stage=labels.get(node, "처리 중"))
                 tokens = tokenize(query)
+                sources = self._sources(demos, state.get("n01"), state.get("n02"), tokens)
+                present = {source["chunk_id"] for source in sources}
+                sources.extend(source for source in self._review_sources(demos, query, top_k, request_ref, tokens)
+                               if source["chunk_id"] not in present)
                 public_result = asdict(state["result"])
                 for item in public_result["unconfirmed_items"]:
                     if item["claim_text"] is not None:
@@ -434,7 +473,7 @@ class Workspace:
                             item["reason"] = "확보한 원문으로는 이 항목을 확인하지 못했습니다."
                 response = dict(kind="workflow", query=query, request_ref=request_ref, document_ids=ids,
                     query_tokens=tokens, workflow_result=public_result,
-                    sources=self._sources(demos, state.get("n01"), state.get("n02"), tokens),
+                    sources=sources,
                     generation=self.generation_info(), elapsed_ms=round((time.monotonic() - started) * 1000),
                     trace={name: asdict(state[name]) for name in
                         ("n01", "n02", "n04", "n03", "n04_revision", "n03_recheck") if name in state})
@@ -449,7 +488,7 @@ class Workspace:
         try:
             with self.model_lock:
                 self._update_job(key, status="running", stage="비교 요청 해석 중")
-                demos, retriever, chunks, blocks, scope = self._inputs(ids)
+                demos, retriever, chunks, blocks, scope = self._inputs(ids, "primary")
                 if self.draft_node is None or self.draft_node.provider != "local":
                     raise ValueError("정량 비교는 로컬 Ollama 모델을 사용합니다.")
                 workflow = ComparativeAnalysisWorkflow(retriever, chunks, blocks, self.draft_node.client,
@@ -487,6 +526,7 @@ class Workspace:
                                 for s in source_chunk["source_spans"]),
                             source_spans=[], context_source_spans=[dict(block_id=anchor.block_id,
                                 start_char=anchor.source_start, end_char=anchor.source_end, text=anchor.text)]))
+                sources.extend(self._review_sources(demos, query, top_k, request_ref, tokenize(query)))
                 response = dict(kind="comparison", query=query, request_ref=request_ref, document_ids=ids,
                     comparison_result=asdict(result), sources=sources,
                     elapsed_ms=round((time.monotonic() - started) * 1000),

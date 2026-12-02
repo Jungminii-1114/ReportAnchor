@@ -31,7 +31,7 @@ from rag.nodes.evaluate_criterion import EvaluateCriterionNode, claim_id_for, gr
 from rag.nodes.get_source_context import build_chunk_lookup, get_source_context, load_block_lookup
 from rag.nodes.retrieve_evidence import retrieve_evidence
 from rag.nodes.verify_grounding import VerifyGroundingNode
-from rag.retrieval.bm25 import BM25Retriever, load_chunks
+from rag.retrieval.bm25 import BM25Retriever, answer_chunks, load_chunks
 from rag.workflows.document_qa import _checked, _error_from
 
 
@@ -247,7 +247,9 @@ class CriteriaReviewWorkflow:
             anchors = all(
                 items[q.chunk_id].context_text[q.context_start:q.context_end] == q.text for q in finding.quotes
             )
-            if not comparison or not anchors or not finding.quotes or comparison.fact != finding.claim_text:
+            if any(item.review_required for item in evidence):
+                verdict, reason = Verdict.INSUFFICIENT, "미검증 추출을 원문 이미지에서 대조해야 합니다."
+            elif not comparison or not anchors or not finding.quotes or comparison.fact != finding.claim_text:
                 verdict, reason = Verdict.INSUFFICIENT, "원문 위치·연도·값을 다시 연결하지 못했습니다."
             elif comparison.verdict == finding.verdict:
                 verdict, reason = Verdict.SUPPORTED, comparison.reason
@@ -262,6 +264,8 @@ class CriteriaReviewWorkflow:
     def _confirm(criterion, condition, proposal, check, items):
         """모델 판정을 확정하기 전에 수치와 사실 문장을 코드로 확인한다. 판정을 바꾸지 않고 보류만 한다."""
         hold = CriterionVerdict.UNDETERMINED
+        if any(item.review_required for item in items):
+            return hold, None, "미검증 추출을 원문 이미지에서 대조해야 합니다."
         restated = restates_requirement(proposal.claim_text, criterion, condition)
         numeric = compare_condition(criterion, condition, items)
         if numeric is None:
@@ -335,7 +339,7 @@ class CriteriaReviewWorkflow:
                     else: reason = "N-03 근거 검증 실행을 완료하지 못해 판정을 보류했다."
                 reviewed.append(ReviewedCondition(condition.condition_id, claim_id, verdict, proposed,
                     reason, verified_text, refs, deepcopy(proposal.quotes) if proposal else [], [EvidenceSource(s.chunk_id, s.document_id, s.document_version,
-                        deepcopy(s.source_refs), s.context_truncated) for s in (sources[ref] for ref in refs)], deepcopy(check)))
+                        deepcopy(s.source_refs), s.context_truncated, s.review_required) for s in (sources[ref] for ref in refs)], deepcopy(check)))
             findings.append(ReviewedCriterion(c.criterion_id, c.input_index, c.original_text, c.operator,
                                               aggregate(c.operator, [v.verdict for v in reviewed]), reviewed))
         status = "error" if errors and not safe else "partial" if errors or partial else "success"
@@ -366,7 +370,7 @@ def main(argv=None):
         base = a.base_url if a.base_url is not None else ("https://ollama.com" if a.provider == "cloud" else "http://localhost:11434")
         client = OllamaClient(a.model, base, provider=a.provider, timeout=a.timeout, num_ctx=a.num_ctx,
                               api_key=os.environ.get("OLLAMA_API_KEY") if a.provider == "cloud" else None)
-        w = CriteriaReviewWorkflow(BM25Retriever(chunks), build_chunk_lookup(chunks), blocks, client, top_k=a.top_k)
+        w = CriteriaReviewWorkflow(BM25Retriever(answer_chunks(chunks)), build_chunk_lookup(chunks), blocks, client, top_k=a.top_k)
         task = CriteriaReviewTask(a.request_ref, a.query, texts, [DocumentRef(*d) for d in a.scope])
         state = w.run_with_state(task); result = state["result"]
         if a.trace_out:

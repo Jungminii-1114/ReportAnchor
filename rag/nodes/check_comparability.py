@@ -342,9 +342,18 @@ def _local_metric(lines, index, metric):
     return None
 
 
+# NW 표 변환 결과의 열 머리: '예산(백만원) / ’25년'
+_PROJECTED_HEADER = re.compile(r"^(?P<caption>[^/:：\n]{0,40}?)\s*(?:\((?P<unit>" + _UNIT_PATTERN + r")\))?\s*/\s*(?P<column>[^/:：\n]{1,30})$")
+_PROJECTED_ROW = re.compile(r"^(?P<label>[^:：\n]{1,80}?)\s*[:：]\s*(?P<value>\S.*)$")
+_ROW_NUMBERING = re.compile(r"^\s*(?:[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+\.|\(\d{1,2}\)|\d{1,2}\.)\s*")
+
+
 def _local_unit(line):
     match = _UNIT_LABEL.search(line.text)
-    return match[1] if match else None
+    if match:
+        return match[1]
+    header = _PROJECTED_HEADER.match(line.text.strip())
+    return header["unit"] if header and header["unit"] else None
 
 
 def _consecutive(first, second):
@@ -477,6 +486,48 @@ def _candidate_windows(item, target, spec):
                              and _local_unit(lines[index - 1]) else None)
                 yield _make_candidate(target, token, row, header, matches[0], row, lines, row_index,
                                       header.text[a:b], unit_line)
+
+    yield from _projected_rows(lines, target, spec, periods, explicit)
+
+
+def _projected_rows(lines, target, spec, periods, explicit):
+    """NW `prepare_search`가 표를 '열 머리' 다음 '행 이름: 값' 줄로 펼친 형태를 읽는다.
+
+    열 머리에 대상 연도가 하나만 있고, 행 이름이 지표명과 정확히 같을 때만 값으로 쓴다.
+    번호(Ⅲ. · (2) · 3.)는 행 이름에서 지운다. 수입·지출처럼 범위가 다른 행은 열 머리의
+    설명(caption)을 성격·범위 판정에 넘겨, 같은 이름의 다른 값은 충돌 검사로 보류된다.
+    """
+    for index, header in enumerate(lines):
+        found = _PROJECTED_HEADER.match(header.text.strip())
+        if not found:
+            continue
+        # 단위가 없는 열 머리(예: '수 입 / 2024년 (A)')는 좌우로 붙은 표에서 행·열이 어긋나기 쉬워
+        # 값으로 쓰지 않는다. 단위는 열 머리에 직접 적힌 경우만 인정한다.
+        if not found["unit"]:
+            continue
+        years = _years(found["column"])
+        if len(years) != 1 or _year(years[0], periods, explicit) != target.period.value:
+            continue
+        if _CHANGE_LABEL.search(found["column"]):
+            continue
+        offset = header.text.find(found["column"])
+        match = next(m for m in _years(header.text) if m.start() >= offset)
+        for row_index in range(index + 1, len(lines)):
+            row = lines[row_index]
+            cell = _PROJECTED_ROW.match(row.text)
+            if not cell or not _consecutive(lines[row_index - 1], row) or _PROJECTED_HEADER.match(row.text.strip()):
+                break
+            label = _ROW_NUMBERING.sub("", cell["label"])
+            if _compact(label) != _compact(spec.metric):
+                continue
+            start = cell.start("value")
+            token = _NUMBER.search(row.text, start)
+            if not token or token.start() != start or row.text[token.end():].strip(" \t*†‡"):
+                continue
+            if not _is_whole_value(row, token):
+                continue
+            yield _make_candidate(target, token, row, header, match, row, lines, row_index,
+                                  header.text, header)
 
 
 def _headings_above(lines, index, limit=2):
