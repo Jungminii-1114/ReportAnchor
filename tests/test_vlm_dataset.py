@@ -1,0 +1,285 @@
+"""NW VLM 출력 → RAG 데이터셋 → 검색·문맥·N-08까지 모델·Docling 없이 연결을 검사한다."""
+import io
+import hashlib
+import json
+from pathlib import Path
+from types import SimpleNamespace
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from rag.contracts import ContextExpansionConfig, DocumentRef, RetrievalRequest
+from rag.ingest.vlm_dataset import DATASET_REPORT, VLMDatasetError, build_vlm_dataset
+from rag.nodes.get_source_context import build_chunk_lookup, get_source_context, load_block_lookup
+from rag.nodes.retrieve_evidence import retrieve_evidence
+from rag.retrieval.bm25 import BM25Retriever, load_chunks
+
+SHA = "a" * 64
+DOC = "doc_" + SHA[:16]
+TABLE = {"kind": "table", "items": [{"type": "table", "header_rows": [["구분", "금액(백만원)"]], "rows": [
+    ["’24년 경상운영비(A)", "4,532"], ["합 계(B)", "+34"], ["’25년 경상운영비(A+B)", "4,566"]]}],
+    "relationships": [], "issues": []}
+
+
+def pipeline_result(root, *, vlm_status="schema_valid_content_unverified", audit="no_disagreement_flagged",
+                    sha=SHA, doc_id=DOC):
+    """run_pipeline.py가 저장하는 document_result.json의 최소 형태."""
+    native = {"blocks": [
+        {"bbox": [60, 80, 540, 110], "text": "경상운영비\n❍’24년 4,532백만원 ➡ ’25년 4,566백만원(+34백만원, +0.8% 증)"},
+        {"bbox": [60, 120, 540, 140], "text": "신규인력(5명) 증원에 따른 복리후생비 및 공공요금 등 증액"},
+    ]}
+    vlm = {"status": vlm_status, "quality_audit": {"status": audit, "flags": []}}
+    if vlm_status == "schema_valid_content_unverified":
+        vlm["extraction"] = TABLE
+    page = {"pdf_page": 1, "page_size": [595, 842], "status": "selected", "native": native,
+            "docling": {"texts": [], "tables": []},
+            "selection": {"regions": [{"region_id": "region_1", "kind": "table", "decision": "vlm_candidate",
+                                       "target_bbox": [60, 200, 540, 400], "input_bbox": [50, 190, 550, 410],
+                                       "source_refs": [], "vlm": vlm}]}}
+    blank = {"pdf_page": 2, "page_size": [595, 842], "status": "selected", "native": {"blocks": []},
+             "docling": {"texts": [], "tables": []}, "selection": {"regions": []}}
+    result = {"document": {"doc_id": doc_id, "sha256": sha, "file_name": "plan.pdf", "page_count": 2},
+              "pages": [page, blank]}
+    folder = Path(root) / "vlm_run"
+    folder.mkdir()
+    (folder / "document_result.json").write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+    return folder
+
+
+class VLMDatasetTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+
+    def build(self, **kwargs):
+        return build_vlm_dataset(pipeline_result(self.root, **kwargs), self.root / "dataset")
+
+    def test_vlm_table_becomes_searchable_readable_chunk(self):
+        summary = self.build()
+        self.assertEqual((summary["doc_id"], summary["version"], summary["page_count"]), (DOC, SHA, 2))
+        self.assertEqual(summary["no_native_text_pages"], [2])
+        self.assertEqual(summary["model_calls"], 0)
+        dataset = self.root / "dataset"
+        self.assertEqual(json.loads((dataset / DATASET_REPORT).read_text(encoding="utf-8")), summary)
+        chunks = load_chunks(dataset / summary["chunks"])
+        blocks = load_block_lookup(dataset / summary["blocks"])
+        texts = [chunk["text"] for chunk in chunks]
+        # VLM JSON은 검색 가능한 문장으로 펼쳐지고 원래 JSON 문자열은 남지 않는다.
+        self.assertTrue(any("’25년 경상운영비(A+B): 4,566" in text for text in texts))
+        self.assertFalse(any('"items"' in text for text in texts))
+
+        scope = [DocumentRef(DOC, SHA)]
+        request = RetrievalRequest("r", "2025년 경상운영비 A+B 금액", scope, "bm25-baseline-v1")
+        retrieval = retrieve_evidence(request, BM25Retriever(chunks), top_k=3)
+        context = get_source_context(retrieval.data, build_chunk_lookup(chunks), blocks, document_scope=scope,
+                                     config=ContextExpansionConfig(0, 0, 12000), context_profile_ref="p")
+        self.assertEqual(context.status, "success")
+        self.assertTrue(any("4,566" in item.context_text for item in context.data.evidence_items))
+        pages = {ref["source_locator"]["pdf_page"] for item in context.data.evidence_items for ref in item.source_refs}
+        self.assertEqual(pages, {1})
+
+    def test_unverified_supplement_keeps_review_flag_until_evidence(self):
+        summary = self.build()
+        self.assertGreater(summary["review_chunks"], 0)
+        chunks = load_chunks(self.root / "dataset" / summary["chunks"])
+        flagged = [chunk for chunk in chunks if chunk.get("review_required")]
+        self.assertTrue(flagged)
+        blocks = load_block_lookup(self.root / "dataset" / summary["blocks"])
+        scope = [DocumentRef(DOC, SHA)]
+        retrieval = retrieve_evidence(RetrievalRequest("r", "경상운영비 A+B", scope, "bm25-baseline-v1"),
+                                      BM25Retriever(chunks), top_k=10)
+        context = get_source_context(retrieval.data, build_chunk_lookup(chunks), blocks, document_scope=scope,
+                                     config=ContextExpansionConfig(0, 0, 12000), context_profile_ref="p")
+        by_id = {chunk["chunk_id"]: chunk for chunk in chunks}
+        for item in context.data.evidence_items:
+            self.assertEqual(item.review_required, bool(by_id[item.chunk_id].get("review_required")))
+        self.assertTrue(any(item.review_required for item in context.data.evidence_items))
+
+        from rag.contracts import DraftClaim, ReviewDraft, Verdict
+        from rag.llm.ollama_client import OllamaClient
+        from rag.nodes.verify_grounding import VerifyGroundingNode
+        item = next(item for item in context.data.evidence_items if item.review_required)
+        client = OllamaClient("unused", "http://127.0.0.1:11434")
+        draft = ReviewDraft("r", [DraftClaim("claim", "2025년 경상운영비는 4,566백만원이다.",
+                                             [item.chunk_id])], [])
+        with patch.object(client, "chat", side_effect=AssertionError("검증 모델 호출 없이 보류해야 합니다.")):
+            verified = VerifyGroundingNode(client).run("r", draft, context.data)
+        self.assertEqual(verified.data.checks[0].verdict, Verdict.INSUFFICIENT)
+
+    def test_failed_supplement_falls_back_to_native_text_with_review(self):
+        summary = self.build(vlm_status="failed")
+        chunks = load_chunks(self.root / "dataset" / summary["chunks"])
+        self.assertTrue(any("4,566백만원" in chunk["text"] for chunk in chunks))
+
+    def test_missing_or_reused_output_is_rejected(self):
+        with self.assertRaises(VLMDatasetError):
+            build_vlm_dataset(self.root / "missing", self.root / "out")
+        source = pipeline_result(self.root)
+        occupied = self.root / "occupied"
+        occupied.mkdir()
+        (occupied / "keep.txt").write_text("x")
+        with self.assertRaises(VLMDatasetError):
+            build_vlm_dataset(source, occupied)
+        self.assertEqual((occupied / "keep.txt").read_text(), "x")
+
+
+class ProjectedTableComparisonTests(unittest.TestCase):
+    """prepare_search가 펼친 표 문장을 N-08이 같은 기준으로 읽는다."""
+
+    def check(self, text):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        try:
+            import test_comparative_analysis as comparison
+        finally:
+            sys.path.pop(0)
+        return comparison.check(text, text)[1]
+
+    def test_year_column_rows_are_read_with_header_unit_and_nature(self):
+        text = ("예산(백만원) / ’24년\n경상운영비: 4,532\n합 계: 4,532\n"
+                "예산(백만원) / ’25년\n경상운영비: 4,566\n합 계: 4,566\n예산(백만원) / 증감\n경상운영비: 34")
+        result = self.check(text)
+        values = [(x.raw_value_text, x.raw_unit, x.value_nature) for x in result.data.target_extractions]
+        self.assertEqual(values, [("4,532", "백만원", "예산"), ("4,566", "백만원", "예산")])
+        # 집계 범위가 적혀 있지 않으므로 계산은 보류한다.
+        self.assertEqual([r.code for r in result.data.insufficiency_reasons], ["AGGREGATION_SCOPE_UNKNOWN"])
+
+    def test_same_label_in_different_tables_is_held_as_conflict(self):
+        result = self.check("수입(백만원) / 2024년\n경상운영비: 2,607\n지출(백만원) / 2024년\n경상운영비: 4,532\n"
+                            "수입(백만원) / 2025년\n경상운영비: 2,638\n지출(백만원) / 2025년\n경상운영비: 4,566")
+        self.assertIn("CONFLICTING_VALUES", [r.code for r in result.data.insufficiency_reasons])
+        self.assertEqual(result.data.conversion_plan, None)
+
+    def test_header_without_unit_is_not_used(self):
+        # 114쪽처럼 좌우 표가 붙은 열 머리에는 단위가 없고 행·열이 어긋날 수 있다.
+        result = self.check("수 입 / 2024년 (A)\n(2) 경상운영비: 2,607\n수 입 / 2025년 (B)\n(2) 경상운영비: 2,638")
+        self.assertTrue(all(x.extraction_status == "unresolved" for x in result.data.target_extractions))
+
+    def test_change_column_and_annotated_values_are_not_values(self):
+        result = self.check("예산(백만원) / 증감\n경상운영비: 34\n예산(백만원) / ’25년\n경상운영비: 4,566 증액")
+        self.assertTrue(all(x.extraction_status == "unresolved" for x in result.data.target_extractions))
+
+
+class AnswerIndexTests(unittest.TestCase):
+    def test_cli_answer_index_keeps_native_chunks_only_when_present(self):
+        from rag.retrieval.bm25 import answer_chunks
+        native, review = {"chunk_id": "n"}, {"chunk_id": "r", "review_required": True}
+        self.assertEqual(answer_chunks([native, review]), [native])
+        self.assertEqual(answer_chunks([review]), [review])
+        for module in ("rag.workflows.document_qa", "rag.workflows.criteria_review", "rag.workflows.comparative_analysis"):
+            source = Path(__file__).resolve().parents[1].joinpath(*module.split(".")).with_suffix(".py").read_text(encoding="utf-8")
+            self.assertIn("BM25Retriever(answer_chunks(chunks))", source, module)
+
+
+class VLMPipelineIntegrationTests(unittest.TestCase):
+    def test_local_vlm_endpoint_sends_no_key_and_stays_on_this_machine(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vlm/reportanchor_pipeline"))
+        try:
+            import run_pipeline
+        finally:
+            sys.path.pop(0)
+        answer = {"message": {"content": json.dumps({"kind": "table", "items": [{"text": "4,566"}],
+                                                     "relationships": [], "issues": []})}}
+        seen = []
+
+        def fake_urlopen(request, timeout):
+            seen.append(request)
+            return io.BytesIO(json.dumps(answer).encode())
+
+        with tempfile.TemporaryDirectory() as temp, patch.object(run_pipeline.urllib.request, "urlopen", fake_urlopen):
+            parsed = run_pipeline.call_cloud(b"png", "prompt", "", "qwen3-vl:4b", 5, Path(temp) / "raw.json",
+                                             base_url="http://localhost:11434", num_ctx=32768, think=False)
+        self.assertEqual(parsed["items"][0]["text"], "4,566")
+        self.assertEqual(seen[0].full_url, "http://localhost:11434/api/chat")
+        self.assertNotIn("Authorization", seen[0].headers)
+        sent = json.loads(seen[0].data)
+        self.assertEqual((sent["options"]["num_ctx"], sent["think"]), (32768, False))
+        self.assertTrue(run_pipeline.is_local_endpoint("http://127.0.0.1:11434"))
+        self.assertFalse(run_pipeline.is_local_endpoint("https://ollama.com"))
+
+    def test_upload_ingestion_runs_pipeline_then_returns_dataset_contract(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+        try:
+            import ingest_uploaded_pdf
+        finally:
+            sys.path.pop(0)
+        calls = []
+
+        def fake_run(command, **kwargs):
+            calls.append(command)
+            output = Path(command[command.index("--output") + 1])
+            output.parent.mkdir(parents=True, exist_ok=True)
+            digest = hashlib.sha256(Path(command[command.index("--pdf") + 1]).read_bytes()).hexdigest()
+            folder = pipeline_result(output.parent, sha=digest, doc_id="doc_" + digest[:16])
+            folder.rename(output)
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        import pymupdf
+        with tempfile.TemporaryDirectory() as temp, \
+                patch.object(ingest_uploaded_pdf.subprocess, "run", fake_run):
+            out = Path(temp) / "upload"
+            out.mkdir()
+            pdf = Path(temp) / "document.pdf"
+            with pymupdf.open() as document:
+                document.new_page().insert_text((60, 70), "Primary source at the first page.")
+                document.new_page()
+                document.save(pdf)
+            digest = hashlib.sha256(pdf.read_bytes()).hexdigest()
+            data = ingest_uploaded_pdf.ingest_vlm(pdf, out,
+                                                  ["--run-vlm", "--vlm-base-url", "http://localhost:11434"], 60)
+            self.assertTrue((out / data["chunks"]).is_file() and (out / data["blocks"]).is_file())
+            chunks = load_chunks(out / data["chunks"])
+            self.assertTrue(any("Primary source" in chunk["text"] and not chunk.get("review_required") for chunk in chunks))
+            self.assertTrue(any("4,566" in chunk["text"] and chunk.get("review_required") for chunk in chunks))
+            blocks = load_block_lookup(out / data["blocks"])
+            scope = [DocumentRef(data["doc_id"], data["version"])]
+            request = RetrievalRequest("r", "Primary source", scope, "bm25-baseline-v1")
+            hits = retrieve_evidence(request, BM25Retriever(chunks), top_k=3)
+            context = get_source_context(hits.data, build_chunk_lookup(chunks), blocks, document_scope=scope,
+                                         config=ContextExpansionConfig(200, 200, 12000))
+            native = next(item for item in context.data.evidence_items if "Primary source" in item.context_text)
+            self.assertFalse(native.review_required)
+            self.assertNotIn("4,566", native.context_text)
+            from rag.web.workspace import Workspace
+            manager = Workspace(Path(temp) / "library", None)
+            self.addCleanup(manager.close)
+            demo = SimpleNamespace(chunks=chunks, lookup=build_chunk_lookup(chunks), blocks=blocks,
+                                   doc_id=data["doc_id"], version=data["version"])
+            with patch.object(manager, "demo", return_value=demo):
+                _, primary, *_ = manager._inputs(["upload"], "primary")
+                self.assertTrue(all(not c.get("review_required") for c in primary.chunks))
+                _, review, *_ = manager._inputs(["upload"], "review")
+                self.assertTrue(review.chunks and all(c.get("review_required") for c in review.chunks))
+        self.assertEqual(calls[0][-3:], ["--run-vlm", "--vlm-base-url", "http://localhost:11434"])
+        self.assertEqual((data["doc_id"], data["version"], data["extractor"]),
+                         ("doc_" + digest[:16], digest, "nw-vlm-pipeline"))
+        self.assertEqual(data["no_native_text_pages"], [2])
+
+    def test_workspace_passes_vlm_options_to_upload_ingestion(self):
+        from rag.web.workspace import Workspace
+        with tempfile.TemporaryDirectory() as temp:
+            workspace = Workspace(Path(temp), None, pdf_python=sys.executable, extractor="vlm",
+                                  vlm_args=["--run-ocr", "--max-ocr-calls", "2"], ingest_timeout=900)
+            captured = {}
+
+            def fake_run(command, **kwargs):
+                captured.update(command=command, timeout=kwargs["timeout"])
+                return subprocess.CompletedProcess(command, 2, json.dumps({"status": "error", "error": "stop"}), "")
+
+            with patch("rag.web.workspace.subprocess.run", fake_run):
+                key = workspace._new_job("upload")
+                workspace._upload_worker(key, "plan.pdf", b"%PDF-1.4", "f" * 64)
+            workspace.close()
+        command = captured["command"]
+        self.assertEqual(command[command.index("--extractor") + 1], "vlm")
+        self.assertEqual([c for c in command if c.startswith("--vlm-arg=")],
+                         ["--vlm-arg=--run-ocr", "--vlm-arg=--max-ocr-calls", "--vlm-arg=2"])
+        self.assertEqual(captured["timeout"], 960)
+        with self.assertRaises(ValueError):
+            Workspace(Path(tempfile.mkdtemp()), None, extractor="docling")
+
+
+if __name__ == "__main__":
+    unittest.main()

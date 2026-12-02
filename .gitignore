@@ -20,3 +20,20 @@ outputs/*
 *.pt
 *.pth
 *.bin
+
+# 업로드 PDF와 로컬 자료함 메타데이터
+data/local_workspace/
+
+# VLM experiment generated files
+vlm/experiments/selection_full/images/
+vlm/experiments/selection_full/results/
+vlm/experiments/selection_full/*_p[0-9][0-9][0-9].json
+vlm/experiments/selection_full/*.html
+
+# Python temporary files
+*.pyc
+.pytest_cache/
+
+# 로컬 가상환경(심볼릭 링크 포함)
+.venv
+.venv-vlm

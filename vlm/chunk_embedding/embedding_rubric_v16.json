@@ -1,0 +1,642 @@
+{
+  "version": "reference-groups/2-additional-validation",
+  "basis": "Original PDF visual check on 2026-11-29 before additional model runs; rule matches do not prove semantic correctness. Search preprocessing does not read this rubric.",
+  "questions": [
+    {
+      "query_id": "new-etri-startup",
+      "doc_id": "doc_c5371b7dfc62016a",
+      "pdf_pages": [
+        10
+      ],
+      "query": "ETRI 동문기업 수와 기업공개 기업 수는 각각 얼마인가?",
+      "answer_reference": "동문기업 865개, 기업공개 27개.",
+      "criteria": [
+        {
+          "label": "동문기업 865개",
+          "pdf_pages": [
+            10
+          ],
+          "terms": [
+            [
+              "동문기업"
+            ],
+            [
+              "865"
+            ]
+          ]
+        },
+        {
+          "label": "기업공개 27개",
+          "pdf_pages": [
+            10
+          ],
+          "terms": [
+            [
+              "기업공개"
+            ],
+            [
+              "27"
+            ]
+          ]
+        }
+      ],
+      "reference_status": "visually_checked_original_pdf_before_new_model_run"
+    },
+    {
+      "query_id": "new-etri-labenterprise",
+      "doc_id": "doc_c5371b7dfc62016a",
+      "pdf_pages": [
+        10
+      ],
+      "query": "ETRI 연구소기업의 등록 수와 운영 중인 기업 수는 각각 얼마인가?",
+      "answer_reference": "등록 100개, 운영 59개.",
+      "criteria": [
+        {
+          "label": "연구소기업 등록 100개",
+          "pdf_pages": [
+            10
+          ],
+          "terms": [
+            [
+              "기업등록",
+              "연구소기업"
+            ],
+            [
+              "100"
+            ]
+          ]
+        },
+        {
+          "label": "운영 중 59개",
+          "pdf_pages": [
+            10
+          ],
+          "terms": [
+            [
+              "기업운영",
+              "운영"
+            ],
+            [
+              "59"
+            ]
+          ]
+        }
+      ],
+      "reference_status": "visually_checked_original_pdf_before_new_model_run"
+    },
+    {
+      "query_id": "new-etri-neuromorphic",
+      "doc_id": "doc_c5371b7dfc62016a",
+      "pdf_pages": [
+        17
+      ],
+      "query": "아날로그 뉴로모픽 반도체의 에너지 효율과 초저전력 동작 수치는?",
+      "answer_reference": "12TOPS/W, 500μW.",
+      "criteria": [
+        {
+          "label": "에너지 효율 12TOPS/W",
+          "pdf_pages": [
+            17
+          ],
+          "terms": [
+            [
+              "12"
+            ],
+            [
+              "TOPS/W"
+            ]
+          ]
+        },
+        {
+          "label": "초저전력 500μW",
+          "pdf_pages": [
+            17
+          ],
+          "terms": [
+            [
+              "500"
+            ],
+            [
+              "μW",
+              "µW",
+              "uW"
+            ]
+          ]
+        }
+      ],
+      "reference_status": "visually_checked_original_pdf_before_new_model_run"
+    },
+    {
+      "query_id": "new-etri-network",
+      "doc_id": "doc_c5371b7dfc62016a",
+      "pdf_pages": [
+        24
+      ],
+      "query": "원격 초실감 콘퍼런스 시연의 대전·부산 간 거리는 얼마이며 초저지연 성능은 어느 수준인가?",
+      "answer_reference": "대전·부산 458km, 10만 분의 1초(10μs).",
+      "criteria": [
+        {
+          "label": "시연 거리 458km",
+          "pdf_pages": [
+            24
+          ],
+          "terms": [
+            [
+              "458"
+            ],
+            [
+              "km"
+            ]
+          ]
+        },
+        {
+          "label": "지연 10μs",
+          "pdf_pages": [
+            24
+          ],
+          "terms": [
+            [
+              "10μs",
+              "10µs",
+              "10us",
+              "10만 분의 1초"
+            ]
+          ]
+        }
+      ],
+      "reference_status": "visually_checked_original_pdf_before_new_model_run"
+    },
+    {
+      "query_id": "new-etri-3d",
+      "doc_id": "doc_c5371b7dfc62016a",
+      "pdf_pages": [
+        25
+      ],
+      "query": "안경 없이 보는 입체 영상 기술이 제공하는 해상도와 재생 속도는?",
+      "answer_reference": "8K 해상도, 30fps.",
+      "criteria": [
+        {
+          "label": "해상도 8K",
+          "pdf_pages": [
+            25
+          ],
+          "terms": [
+            [
+              "8K"
+            ]
+          ]
+        },
+        {
+          "label": "속도 30fps",
+          "pdf_pages": [
+            25
+          ],
+          "terms": [
+            [
+              "30fps"
+            ]
+          ]
+        }
+      ],
+      "reference_status": "visually_checked_original_pdf_before_new_model_run"
+    },
+    {
+      "query_id": "new-kbiz-dispute",
+      "doc_id": "doc_d7af126f19969f72",
+      "pdf_pages": [
+        9
+      ],
+      "query": "덤핑·불공정 무역행위 관련 대리인 선임비용의 지원 비율과 최대 한도는?",
+      "answer_reference": "50%, 최대 5,000만원.",
+      "criteria": [
+        {
+          "label": "덤핑 관련 지원 50%",
+          "pdf_pages": [
+            9
+          ],
+          "terms": [
+            [
+              "덤핑",
+              "불공정"
+            ],
+            [
+              "50%"
+            ]
+          ]
+        },
+        {
+          "label": "대리인 비용 최대 5,000만원",
+          "pdf_pages": [
+            9
+          ],
+          "terms": [
+            [
+              "대리인"
+            ],
+            [
+              "5,000만원"
+            ]
+          ]
+        }
+      ],
+      "reference_status": "visually_checked_original_pdf_before_new_model_run"
+    },
+    {
+      "query_id": "new-kbiz-smart-survey",
+      "doc_id": "doc_d7af126f19969f72",
+      "pdf_pages": [
+        13
+      ],
+      "query": "스마트공장 구축기업 대상 만족도 조사에서는 무엇을 파악하며 결과는 어디에 사용하는가?",
+      "answer_reference": "구축성과·만족도·건의사항을 파악해 향후 구축지원계획 수립 기초자료로 사용.",
+      "criteria": [
+        {
+          "label": "조사 항목",
+          "pdf_pages": [
+            13
+          ],
+          "terms": [
+            [
+              "구축성과"
+            ],
+            [
+              "만족도"
+            ],
+            [
+              "건의사항"
+            ]
+          ]
+        },
+        {
+          "label": "활용 목적",
+          "pdf_pages": [
+            13
+          ],
+          "terms": [
+            [
+              "구축지원계획"
+            ],
+            [
+              "기초자료"
+            ]
+          ]
+        }
+      ],
+      "reference_status": "visually_checked_original_pdf_before_new_model_run"
+    },
+    {
+      "query_id": "new-kbiz-portal",
+      "doc_id": "doc_d7af126f19969f72",
+      "pdf_pages": [
+        20
+      ],
+      "query": "협동조합 종합관리시스템 개선에서 포털에 적용하려는 주요 조치는?",
+      "answer_reference": "포털 안정화, 시스템 유지보수, 편의성 제고, 기능 고도화.",
+      "criteria": [
+        {
+          "label": "포털 안정화 및 유지보수",
+          "pdf_pages": [
+            20
+          ],
+          "terms": [
+            [
+              "포털"
+            ],
+            [
+              "안정화"
+            ],
+            [
+              "유지보수"
+            ]
+          ]
+        },
+        {
+          "label": "편의성과 기능 개선",
+          "pdf_pages": [
+            20
+          ],
+          "terms": [
+            [
+              "편의성"
+            ],
+            [
+              "고도화"
+            ]
+          ]
+        }
+      ],
+      "reference_status": "visually_checked_original_pdf_before_new_model_run"
+    },
+    {
+      "query_id": "new-kbiz-staff",
+      "doc_id": "doc_d7af126f19969f72",
+      "pdf_pages": [
+        23
+      ],
+      "query": "협동조합이 신규 채용한 공동사업 전문인력의 월 인건비는 몇 퍼센트 지원하는가?",
+      "answer_reference": "월 인건비 70%.",
+      "criteria": [
+        {
+          "label": "신규 전문인력 월 인건비 70%",
+          "pdf_pages": [
+            23
+          ],
+          "terms": [
+            [
+              "전문인력"
+            ],
+            [
+              "인건비"
+            ],
+            [
+              "70%"
+            ]
+          ]
+        }
+      ],
+      "reference_status": "visually_checked_original_pdf_before_new_model_run"
+    },
+    {
+      "query_id": "new-kbiz-jointfund",
+      "doc_id": "doc_d7af126f19969f72",
+      "pdf_pages": [
+        23
+      ],
+      "query": "공동사업지원자금 활용 직접사업비 지원에서 조합당 최대 지원액과 별도 자부담은?",
+      "answer_reference": "최대 2천만원, 자부담금 20% 별도.",
+      "criteria": [
+        {
+          "label": "조합당 최대 2천만원",
+          "pdf_pages": [
+            23
+          ],
+          "terms": [
+            [
+              "조합당"
+            ],
+            [
+              "2천만원"
+            ]
+          ]
+        },
+        {
+          "label": "별도 자부담금 20%",
+          "pdf_pages": [
+            23
+          ],
+          "terms": [
+            [
+              "자부담금"
+            ],
+            [
+              "20%"
+            ],
+            [
+              "별도"
+            ]
+          ]
+        }
+      ],
+      "reference_status": "visually_checked_original_pdf_before_new_model_run"
+    },
+    {
+      "query_id": "new-kistep-rdbudget",
+      "doc_id": "doc_0530d100e08517b6",
+      "pdf_pages": [
+        20
+      ],
+      "query": "2025년도 정부 주요 R&D 예산배분·조정 규모와 대상 부처·사업 수는?",
+      "answer_reference": "24.8조원, 29개 부처, 1,184개 사업.",
+      "criteria": [
+        {
+          "label": "주요 R&D 예산 24.8조원",
+          "pdf_pages": [
+            20
+          ],
+          "terms": [
+            [
+              "24.8조원"
+            ]
+          ]
+        },
+        {
+          "label": "대상 29개 부처와 1,184개 사업",
+          "pdf_pages": [
+            20
+          ],
+          "terms": [
+            [
+              "29"
+            ],
+            [
+              "부처"
+            ],
+            [
+              "1,184"
+            ],
+            [
+              "사업"
+            ]
+          ]
+        }
+      ],
+      "reference_status": "visually_checked_original_pdf_before_new_model_run"
+    },
+    {
+      "query_id": "new-kistep-ethicsoutputs",
+      "doc_id": "doc_0530d100e08517b6",
+      "pdf_pages": [
+        50
+      ],
+      "query": "국가연구개발 연구윤리 길잡이 개정본을 포함하는 과제의 정량 예상 성과는?",
+      "answer_reference": "연구보고서 6건, 논문발표 및 게재 2건, 길잡이 개정본 1건.",
+      "criteria": [
+        {
+          "label": "연구보고서 6건",
+          "pdf_pages": [
+            50
+          ],
+          "terms": [
+            [
+              "연구보고서"
+            ],
+            [
+              "6건"
+            ]
+          ]
+        },
+        {
+          "label": "논문발표 및 게재 2건",
+          "pdf_pages": [
+            50
+          ],
+          "terms": [
+            [
+              "논문"
+            ],
+            [
+              "2건"
+            ]
+          ]
+        },
+        {
+          "label": "연구윤리 길잡이 개정본 1건",
+          "pdf_pages": [
+            50
+          ],
+          "terms": [
+            [
+              "연구윤리 길잡이"
+            ],
+            [
+              "개정본"
+            ],
+            [
+              "1건"
+            ]
+          ]
+        }
+      ],
+      "reference_status": "visually_checked_original_pdf_before_new_model_run"
+    },
+    {
+      "query_id": "new-kistep-securitybudget",
+      "doc_id": "doc_0530d100e08517b6",
+      "pdf_pages": [
+        80
+      ],
+      "query": "연구보안 체계 내실화 연구의 2024년과 2025년 연구비는 각각 얼마인가?",
+      "answer_reference": "2024년 751백만원, 2025년 688백만원.",
+      "criteria": [
+        {
+          "label": "2024년 751백만원",
+          "pdf_pages": [
+            80
+          ],
+          "terms": [
+            [
+              "24년",
+              "2024"
+            ],
+            [
+              "751"
+            ],
+            [
+              "백만원"
+            ]
+          ]
+        },
+        {
+          "label": "2025년 688백만원",
+          "pdf_pages": [
+            80
+          ],
+          "terms": [
+            [
+              "25년",
+              "2025"
+            ],
+            [
+              "688"
+            ],
+            [
+              "백만원"
+            ]
+          ]
+        }
+      ],
+      "reference_status": "visually_checked_original_pdf_before_new_model_run"
+    },
+    {
+      "query_id": "new-kistep-securityconsult",
+      "doc_id": "doc_0530d100e08517b6",
+      "pdf_pages": [
+        80
+      ],
+      "query": "연구보안 현장·온라인 컨설팅과 관련해 마련하려는 콘텐츠와 평가 도구는?",
+      "answer_reference": "온라인 콘텐츠 및 카드뉴스, 연구보안 자가진단과 연구책임자의 보안 위험성 평가도구.",
+      "criteria": [
+        {
+          "label": "온라인 콘텐츠 및 카드뉴스",
+          "pdf_pages": [
+            80
+          ],
+          "terms": [
+            [
+              "온라인"
+            ],
+            [
+              "카드뉴스"
+            ]
+          ]
+        },
+        {
+          "label": "자가진단 및 보안 위험성 평가",
+          "pdf_pages": [
+            80
+          ],
+          "terms": [
+            [
+              "자가진단"
+            ],
+            [
+              "위험성"
+            ],
+            [
+              "평가도구"
+            ]
+          ]
+        }
+      ],
+      "reference_status": "visually_checked_original_pdf_before_new_model_run"
+    },
+    {
+      "query_id": "new-kistep-budgetplanning",
+      "doc_id": "doc_0530d100e08517b6",
+      "pdf_pages": [
+        90
+      ],
+      "query": "연구개발예산편성지원 사업의 2024년과 2025년 연구비는 각각 얼마인가?",
+      "answer_reference": "2024년 618백만원, 2025년 750백만원.",
+      "criteria": [
+        {
+          "label": "2024년 618백만원",
+          "pdf_pages": [
+            90
+          ],
+          "terms": [
+            [
+              "24년",
+              "2024"
+            ],
+            [
+              "618"
+            ],
+            [
+              "백만원"
+            ]
+          ]
+        },
+        {
+          "label": "2025년 750백만원",
+          "pdf_pages": [
+            90
+          ],
+          "terms": [
+            [
+              "25년",
+              "2025"
+            ],
+            [
+              "750"
+            ],
+            [
+              "백만원"
+            ]
+          ]
+        }
+      ],
+      "reference_status": "visually_checked_original_pdf_before_new_model_run"
+    }
+  ]
+}
