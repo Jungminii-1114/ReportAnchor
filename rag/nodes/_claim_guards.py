@@ -6,8 +6,8 @@ import re
 from rag.contracts import EvidenceItem
 from rag.nodes._table_evidence import table_year_rows, two_digit_century
 
-_FOUR_DIGIT = re.compile(r"(?<![\d,.])((?:19|20)\d{2})(?!\d|,\d|\.\d)")
-_TWO_DIGIT = re.compile(r"[’'‘](\d{2})(?!\d)")
+_FOUR_DIGIT = re.compile(r"(?<![\d,.])((?:19|20)\d{2})\s*년")
+_TWO_DIGIT = re.compile(r"[’'‘](\d{2})(?=\s*(?:년|예산|실적))")
 _CLAIM_YEAR = re.compile(r"(?<![\d,.])((?:19|20)\d{2})\s*년|[’'‘](\d{2})\s*년?")
 _AMOUNT = re.compile(r"(?<![\d,.])(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?=\s*(?:조|억|백만|천)?원)")
 _WHOLE_DOCUMENT = re.compile(

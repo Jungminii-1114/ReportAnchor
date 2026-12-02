@@ -1,4 +1,4 @@
-"""서버가 지정한 PDF의 한 페이지를 메모리에서 PNG로 렌더링한다."""
+"""PDF 페이지의 표시 좌표를 읽거나 요청한 페이지를 PNG로 렌더링한다."""
 import json
 import sys
 import pymupdf
@@ -7,6 +7,13 @@ import pymupdf
 def main():
     request = json.load(sys.stdin)
     with pymupdf.open(request['pdf']) as document:
+        if request.get('page_layouts'):
+            json.dump([
+                dict(width=page.rect.width, height=page.rect.height,
+                     transform=list(page.rotation_matrix))
+                for page in document
+            ], sys.stdout)
+            return
         page = document[request['page'] - 1]
         for locator in request['locators']:
             if (locator.get('coordinate_space') != 'pymupdf_unrotated_page'

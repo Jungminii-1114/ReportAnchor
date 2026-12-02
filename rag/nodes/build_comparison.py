@@ -115,7 +115,7 @@ def _terminating(value: Fraction):
     return _fixed_int(value.numerator * (10 ** scale) // value.denominator, scale)
 
 
-def _claim(record):
+def claim_for_extraction(record):
     raw, unit = record.raw_value_text, record.raw_unit
     if unit and not raw.rstrip(")").endswith(unit):
         raw += unit
@@ -191,7 +191,7 @@ class BuildComparisonNode:
         target_values, claims = [], []
         for target in spec.targets:
             record = records[target.target_id]
-            claim = _claim(record) if record.extraction_status == "extracted" else None
+            claim = claim_for_extraction(record) if record.extraction_status == "extracted" else None
             if claim:
                 claims.append(claim)
             target_values.append(ComparisonValue(target.target_id, record.raw_value_text, record.parsed_decimal_str,

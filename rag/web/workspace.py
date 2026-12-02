@@ -426,8 +426,14 @@ class Workspace:
                             state.update(update)
                         self._update_job(key, stage=labels.get(node, "처리 중"))
                 tokens = tokenize(query)
+                public_result = asdict(state["result"])
+                for item in public_result["unconfirmed_items"]:
+                    if item["claim_text"] is not None:
+                        item["claim_text"] = None
+                        if item["reason_code"] == "insufficient":
+                            item["reason"] = "확보한 원문으로는 이 항목을 확인하지 못했습니다."
                 response = dict(kind="workflow", query=query, request_ref=request_ref, document_ids=ids,
-                    query_tokens=tokens, workflow_result=asdict(state["result"]),
+                    query_tokens=tokens, workflow_result=public_result,
                     sources=self._sources(demos, state.get("n01"), state.get("n02"), tokens),
                     generation=self.generation_info(), elapsed_ms=round((time.monotonic() - started) * 1000),
                     trace={name: asdict(state[name]) for name in
@@ -446,7 +452,8 @@ class Workspace:
                 demos, retriever, chunks, blocks, scope = self._inputs(ids)
                 if self.draft_node is None or self.draft_node.provider != "local":
                     raise ValueError("정량 비교는 로컬 Ollama 모델을 사용합니다.")
-                workflow = ComparativeAnalysisWorkflow(retriever, chunks, blocks, self.draft_node.client, top_k=top_k)
+                workflow = ComparativeAnalysisWorkflow(retriever, chunks, blocks, self.draft_node.client,
+                                                       top_k=top_k, prefer_source_evidence=True)
                 task = ComparisonTask(request_ref, query, scope)
                 state = dict(task=task, index=0, target_bundles=[], errors=[])
                 labels = {"N-07": "비교 기준 정리 완료", "N-01": "관련 근거 검색 완료",

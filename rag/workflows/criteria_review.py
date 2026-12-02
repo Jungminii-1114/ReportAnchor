@@ -19,7 +19,7 @@ from rag.contracts import (
     ClaimVerification, ContextExpansionConfig, CriteriaReviewResult, CriteriaReviewTask,
     CriteriaSet, CriterionExecutionError, CriterionFinding, CriterionVerdict, DocumentRef,
     EvidenceBundle, EvidenceSource, NodeResult, RetrievalCandidate, RetrievalCandidates, RetrievalRequest,
-    ReviewDraft, ReviewedCondition, ReviewedCriterion, VerificationReport, Verdict, UnprocessedCriterion,
+    ReviewDraft, ReviewedCondition, ReviewedCriterion, StepDiagnostic, VerificationReport, Verdict, UnprocessedCriterion,
 )
 from rag.llm.ollama_client import OllamaClient
 from rag.nodes._criteria_support import (
@@ -59,8 +59,10 @@ class CriteriaReviewWorkflow:
         if type(top_k) is not int or not 1 <= top_k <= 20:
             raise ValueError("top_k는 1~20 정수여야 합니다.")
         self.retriever, self.chunk_lookup, self.block_lookup = retriever, chunk_lookup, block_lookup
-        self.structure_node = structure_node if structure_node is not None else StructureCriteriaNode(client)
-        self.evaluation_node = evaluation_node if evaluation_node is not None else EvaluateCriterionNode(client)
+        self.structure_node = (structure_node if structure_node is not None
+                               else StructureCriteriaNode(client, prefer_explicit_numeric=True))
+        self.evaluation_node = (evaluation_node if evaluation_node is not None
+                                else EvaluateCriterionNode(client, prefer_explicit_numeric=True))
         self.verifier = verifier if verifier is not None else VerifyGroundingNode(client)
         self.top_k, self.retrieval_profile = top_k, retrieval_profile
         self.context_profiles = (dict(context_profiles) if context_profiles is not None else
@@ -204,7 +206,11 @@ class CriteriaReviewWorkflow:
                       if f.verdict != CriterionVerdict.UNDETERMINED]
             if not claims: continue
             draft = ReviewDraft(state["task"].request_ref, claims, [])
-            r = _checked(self.verifier.run(draft.request_ref, draft, record["n02"].data), VerificationReport, draft.request_ref)
+            if "evaluate_numeric_criteria" in evaluation.diagnostics:
+                r = self._verify_numeric(draft.request_ref, record)
+            else:
+                r = _checked(self.verifier.run(draft.request_ref, draft, record["n02"].data),
+                             VerificationReport, draft.request_ref)
             if r.status != "error":
                 try:
                     if not isinstance(r.data.checks, list): raise ValueError("검증 목록 오류")
@@ -224,6 +230,33 @@ class CriteriaReviewWorkflow:
                 except (TypeError, ValueError, AttributeError): r = _contract_failure()
             record["n03"] = r
         return {"records": records}
+
+    @staticmethod
+    def _verify_numeric(request_ref, record):
+        """Recheck the exact criterion against the original cited chunks and stored quote offsets."""
+        criterion = record["criterion"]
+        findings = record["n06"].data.conditions
+        items = {item.chunk_id: item for item in record["n02"].data.evidence_items}
+        conditions = {condition.condition_id: condition for condition in criterion.conditions}
+        checks = []
+        for finding in findings:
+            if finding.verdict == CriterionVerdict.UNDETERMINED:
+                continue
+            evidence = [items[ref] for ref in finding.evidence_refs]
+            comparison = compare_condition(criterion, conditions[finding.condition_id], evidence)
+            anchors = all(
+                items[q.chunk_id].context_text[q.context_start:q.context_end] == q.text for q in finding.quotes
+            )
+            if not comparison or not anchors or not finding.quotes or comparison.fact != finding.claim_text:
+                verdict, reason = Verdict.INSUFFICIENT, "원문 위치·연도·값을 다시 연결하지 못했습니다."
+            elif comparison.verdict == finding.verdict:
+                verdict, reason = Verdict.SUPPORTED, comparison.reason
+            else:
+                verdict, reason = Verdict.CONTRADICTED, "원문값을 같은 기준과 비교한 결과가 판정과 다릅니다."
+            checks.append(ClaimVerification(finding.claim_id, verdict, reason, list(finding.evidence_refs)))
+        return NodeResult("success", VerificationReport(request_ref, checks), {
+            "verify_numeric_criteria": StepDiagnostic("success", count=len(checks)),
+        }, None)
 
     @staticmethod
     def _confirm(criterion, condition, proposal, check, items):

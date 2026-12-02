@@ -20,6 +20,12 @@ _UNIT_AT = re.compile(r"(" + _UNIT_PATTERN + r")(?![A-Za-z%])")
 _LOOSE_NUMERIC = re.compile(
     r"\d[\d,.]*\s*(?:[십백천만억조]*\s*(?:원|달러)|[억조%]|명|건)|"
     r"\d[\d,.]*\s*[가-힣A-Za-z%]{0,6}\s*(?:이상|이하|초과|미만)")
+_EXPLICIT_LIMIT = re.compile(
+    rf"(?:19|20)\d{{2}}\s*년(?:도)?\s+[가-힣A-Za-z·][가-힣A-Za-z· ]{{0,80}}?"
+    rf"\s+(?:\d{{1,3}}(?:,\d{{3}})+|\d+)(?:\.\d+)?\s*(?:{_UNIT_PATTERN})"
+    r"\s*(?:을|를)?\s*(?:이상|이하|초과|미만)(?:이어야\s*한다|이여야\s*한다|이다|해야\s*한다)?[.]?"
+)
+_FLAT_CONNECTOR = re.compile(r"(?:(?<=이상)|(?<=이하)|(?<=초과)|(?<=미만))((?:이)?고|(?:이)?거나)\s+")
 _OBLIGATION = re.compile(r"(?:여야|어야|아야|해야|돼야|되어야)\s*(?:한다|합니다|함|하며|하고)?[.]?\s*$")
 
 
@@ -29,6 +35,19 @@ class NumericComparison:
     verdict: CriterionVerdict | None
     fact: str | None
     reason: str
+    source_value: str | None = None
+
+
+def explicit_numeric_limits(original: str) -> tuple[str, list[str]] | None:
+    """Return exact input substrings for a flat set of unambiguous numeric conditions."""
+    segments = _FLAT_CONNECTOR.split(original.strip())
+    limits, connectors = segments[::2], segments[1::2]
+    if len(limits) > 8 or any(not _EXPLICIT_LIMIT.fullmatch(limit) for limit in limits):
+        return None
+    operators = {"all" if connector.endswith("고") else "any" for connector in connectors}
+    if len(operators) > 1:
+        return None
+    return next(iter(operators), "all"), limits
 
 
 def restates_requirement(claim_text: str, criterion: Criterion, condition: CriterionCondition) -> bool:
@@ -123,4 +142,4 @@ def compare_condition(criterion: Criterion, condition: CriterionCondition,
     subject = f"{year}년 {metric}" if year is not None else metric
     particle = "은" if (ord(metric[-1]) - 0xAC00) % 28 and "가" <= metric[-1] <= "힣" else "는"
     return NumericComparison(CriterionVerdict.MET if met else CriterionVerdict.NOT_MET,
-                             f"{subject}{particle} {shown}이다.", f"원문 값 {shown}을 기준과 코드로 비교했다.")
+                             f"{subject}{particle} {shown}이다.", f"원문 값 {shown}을 기준과 코드로 비교했다.", shown)

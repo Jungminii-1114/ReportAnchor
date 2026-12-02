@@ -4,3 +4,53 @@
 @media(max-width:1150px){:root{--sidebar:220px;--chat:350px}.workspace{grid-template-columns:var(--sidebar) minmax(300px,1fr) var(--chat)}.sidebar{padding:20px 13px}.chat-scroll{padding:0 18px 24px}.chat-heading{padding:22px 18px}.composer{padding:12px 16px}.pdf-canvas{padding:24px 18px}.topbar-caption{display:none}.viewer-toolbar{padding:0 16px}.viewer-footer{padding:8px 12px;gap:6px}.highlight-toggle{font-size:8px}.chat-intro h2{font-size:29px}.document-copy strong{font-size:11px}}
 @media(max-width:900px){:root{--sidebar:240px}.mobile-only{display:grid}.topbar{height:60px;padding:0 17px;gap:10px}.workspace{height:auto;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.sidebar{display:none;position:fixed;top:60px;left:0;bottom:0;width:290px;max-width:88vw;z-index:20;box-shadow:15px 0 40px #31462a22}.library-open .sidebar{display:flex}.sidebar-heading .subtle-count{margin-left:0}.sidebar-heading #close-library{margin-left:auto}.evidence-panel{height:calc(100dvh - 60px);min-width:0}.chat-panel{height:calc(100dvh - 60px);min-width:0}.runtime{font-size:8px}.brand{font-size:17px}.viewer-footer .highlight-toggle{display:none}.viewer-toolbar{padding:0 10px}.tabs{gap:16px}.viewer-toolbar>.quiet-button{font-size:9px}.pdf-canvas{padding:20px 12px}.document-tabbar{padding:0 13px}.padded-pane{padding:17px}.viewer-empty{padding:20px;min-height:360px}.viewer-empty h2{font-size:23px}.viewer-empty p{font-size:10px}.chat-intro h2{font-size:26px}.chat-intro>p{font-size:11px}.chat-intro{min-height:430px}.chat-scroll{padding:0 16px 20px}.chat-heading{padding:18px 16px}}
 @media(max-width:580px){.workspace{display:flex;flex-direction:column}.evidence-panel{height:48dvh;min-height:300px;border-right:0;border-bottom:1px solid #daddcd}.chat-panel{height:78dvh;min-height:530px}.viewer-toolbar{min-height:37px}.document-tabbar{height:43px}.viewer-footer{min-height:37px;padding:4px 13px}.pdf-canvas{padding:17px 34px}.viewer-empty{min-height:200px;padding:20px;justify-content:center}.viewer-empty .empty-anchor{display:none}.viewer-empty h2{font-size:20px;margin:9px 0}.viewer-empty p{font-size:10px;margin:0}.viewer-empty .eyebrow{font-size:7px}.chat-intro{min-height:330px;padding:25px 10px}.chat-intro h2{font-size:28px}.chat-intro .intro-icon{margin-bottom:15px}.chat-intro>p{margin-bottom:15px}.suggestions{gap:5px}.sample{padding:10px 12px}.runtime{font-size:7px;letter-spacing:.7px}.brand small{font-size:8px}.brand-icon{width:29px;height:31px}.topbar{padding:0 12px}.brand{font-size:16px}.chat-heading{padding:17px 20px}.chat-scroll{padding:0 20px 20px}.composer{padding:12px 18px 17px}.source-context-header{padding:10px 20px 0}.caption{padding:0 20px 15px;font-size:9px}}
+
+.pdf-pages {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.pdf-sheet {
+  position: relative;
+  overflow: hidden;
+}
+.pdf-pages .pdf-sheet {
+  width: 100%;
+  background: white;
+  box-shadow: 0 3px 16px #333b2518;
+}
+.pdf-pages .pdf-sheet > img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  box-shadow: none;
+}
+.pdf-placeholder {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  color: #778673;
+}
+.pdf-highlights {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.pdf-highlight {
+  position: absolute;
+  border: 1px solid #17745c;
+  border-radius: 2px;
+  background: #35af8328;
+}
+.source-context-header {
+  flex: none;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.viewer-footer .highlight-toggle {
+  display: flex;
+}

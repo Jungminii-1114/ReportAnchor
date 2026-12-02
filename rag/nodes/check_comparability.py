@@ -54,9 +54,9 @@ _SOURCE_YEAR = re.compile(
     r"(?<![\w\d])(?P<fiscal>FY\s*)?(?P<year>(?:19|20)\d{2}|[’'‘]?\d{2})\s*년?"
     r"(?=[)\s:：|/]|$)", re.I
 )
-_NATURE_WORDS = re.compile(r"추가경정(?:예산)?|추경(?:예산)?|수정예산|본예산|당초예산|정부안|요구안|결산|실적|전망|잠정|추정|계획|예산")
+_NATURE_WORDS = re.compile(r"추가경정(?:예산)?|추경(?:예산)?|수정예산|본예산|당초예산|정부안|요구안|결산|집행\s*실적|실적|전망|잠정|추정|계획|예산")
 _NATURE_CANON = {"추가경정": "추경", "추가경정예산": "추경", "추경예산": "추경",
-                 "수정예산": "추경", "당초예산": "본예산"}
+                 "수정예산": "추경", "당초예산": "본예산", "집행실적": "실적"}
 _SCOPE = re.compile(
     r"(?:집계\s*범위|포함\s*범위)\s*[:：]\s*([^;|\n()]+)|"
     r"기관\s*전체(?:\s*합계)?|연결(?:\s*기준)?|별도(?:\s*기준)?|"
@@ -150,7 +150,7 @@ def _note_number(line):
 
 
 def _nature(s):
-    values = {_NATURE_CANON.get(m[0], m[0]) for m in _NATURE_WORDS.finditer(s)}
+    values = {_NATURE_CANON.get(_compact(m[0]), _compact(m[0])) for m in _NATURE_WORDS.finditer(s)}
     return next(iter(values)) if len(values) == 1 else "unconfirmed"
 
 
@@ -711,9 +711,31 @@ def _judge(spec, records, uncertain):
     return ComparabilityReport(spec.request_ref, outcome, records, plan, mismatch, uncertain)
 
 
+def _same_candidate_value(value):
+    return (value.parsed_decimal_str, value.raw_unit, value.value_nature,
+            value.aggregation_scope, value.period_basis)
+
+
+def anchored_picks(candidates):
+    """A value can be selected without a model when all viable source tokens agree."""
+    picks = {}
+    for target, choices in candidates.items():
+        if not choices:
+            picks[target] = (None, None)
+            continue
+        if len({_same_candidate_value(c.extraction) for c in choices.values()}) != 1:
+            return None
+        key, candidate = min(choices.items(), key=lambda pair: len(pair[1].issue_codes))
+        if not candidate.extraction.anchors["value"].block_id:
+            return None
+        picks[target] = key, candidate.extraction.raw_value_text
+    return picks
+
+
 class CheckComparabilityNode:
-    def __init__(self, client):
+    def __init__(self, client, *, prefer_anchored_values: bool = False):
         self.client = client
+        self.prefer_anchored_values = prefer_anchored_values
 
     def run(self, request_ref: str, spec: ComparisonSpec,
             target_bundles: list[TargetBundle]) -> NodeResult[ComparabilityReport]:
@@ -728,7 +750,12 @@ class CheckComparabilityNode:
                                             for index, candidate in enumerate(options, 1)}
         picks = {t.target_id: (None, None) for t in spec.targets}
         diagnostics = {"validate_input": StepDiagnostic("success")}
-        if any(bundles.values()):
+        direct = anchored_picks(candidates) if self.prefer_anchored_values and any(bundles.values()) else None
+        if direct is not None:
+            picks = direct
+            diagnostics["extract_candidates"] = StepDiagnostic("skipped", reason="같은 대상의 원문 후보 값과 범위가 일치합니다.")
+            diagnostics["select_anchored_values"] = StepDiagnostic("success", count=sum(key is not None for key, _ in picks.values()))
+        elif any(bundles.values()):
             prompt = [{"target_id": target.target_id, "year": target.period.value,
                        "candidates": [{"candidate_id": key, "raw_value_text": c.extraction.raw_value_text,
                            "value_context": c.extraction.anchors["value"].text,

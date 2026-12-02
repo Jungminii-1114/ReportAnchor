@@ -104,7 +104,7 @@ class ExplicitTableTotal:
 
 def two_digit_century(text: str) -> int:
     """’25 같은 표기의 세기. 요청한 연도가 아니라 원문에 적힌 네 자리 연도로 정한다."""
-    centuries = set(re.findall(r"(?<![\d,.])(19|20)\d{2}(?!\d|,\d|\.\d)", text))
+    centuries = set(re.findall(r"(?<![\d,.])(19|20)\d{2}\s*년", text))
     return 19 if centuries == {"19"} else 20
 
 
@@ -180,12 +180,75 @@ def find_row_value(year: int, topic: str, items: list[EvidenceItem]) -> list[tup
     return found
 
 
+_ANNUAL_VALUE = rf"({_TOTAL_TABLE_YEAR})년\s+({_AMOUNT})\s*({_CURRENCY_UNIT})"
+_ANNUAL_SUMMARY = re.compile(rf"[❍○◦]?\s*{_ANNUAL_VALUE}\s*(?:→|➡️?)\s*{_ANNUAL_VALUE}(?:\s*\([^()\n]*\))?")
+_TOTAL_LOOKUP = re.compile(rf"({_TOTAL_TABLE_YEAR})년\s+([가-힣A-Za-z0-9· ]{{1,70}}?)\s+총액")
+
+
+def find_annual_summary_total(year: str, topic: str, items: list[EvidenceItem]) -> ExplicitTableTotal | None:
+    """Bind a standalone section label to the adjacent, complete annual summary."""
+    matches = {}
+    for item in items:
+        previous = None
+        century = str(two_digit_century(item.context_text))
+        requested = year.lstrip("’'‘")
+        if len(requested) == 2:
+            requested = century + requested
+        for span in item.context_spans:
+            page = span.source_locator.get("pdf_page")
+            start, end = span.context_start, span.context_end
+            if (type(page) is not int or span.source_start != 0 or not 0 <= start < end <= len(item.context_text)
+                    or span.block_length != end - start):
+                previous = None
+                continue
+            block = item.context_text[start:end].strip()
+            if previous and previous[0] == page and previous[1] <= start and not item.context_text[previous[1]:start].strip():
+                heading = previous[2]
+                summary = _ANNUAL_SUMMARY.fullmatch(block)
+                if summary and heading == topic and summary[3] == summary[6]:
+                    for label, amount, unit in (summary.groups()[:3], summary.groups()[3:]):
+                        digits = label.lstrip("’'‘")
+                        if (digits if len(digits) == 4 else century + digits) == requested:
+                            key = (item.document_id, item.document_version, _integer(amount), unit)
+                            matches.setdefault(key, ExplicitTableTotal(item.chunk_id, page, amount, unit))
+            previous = page, end, block
+    return next(iter(matches.values())) if len(matches) == 1 else None
+
+
+def direct_total_lookups(question: str, items: list[EvidenceItem]) -> tuple[list[tuple[str, str]], list[str]] | None:
+    """Use exact period-and-item evidence for compound total questions."""
+    main = re.fullmatch(r"(.+?)\s+각각\s+(?:알려줘|알려주세요|보여줘)[.?!]?", question.strip())
+    if not main:
+        return None
+    request = re.sub(r"(?<=총액)(?:을|를)$", "", main[1])
+    parts = re.split(r"(?<=총액)(?:과|와|,)\s+", request)
+    if len(parts) < 2:
+        return None
+    parsed = [_TOTAL_LOOKUP.fullmatch(part.strip()) for part in parts]
+    if any(match is None for match in parsed):
+        return None
+    claims, missing = [], []
+    for match in parsed:
+        year, topic = match.groups()
+        total = find_explicit_total(year, topic, items) or find_annual_summary_total(year, topic, items)
+        label = f"{year}년 {topic} 총액"
+        if total is None:
+            missing.append(f"{label}은 확보한 근거에서 확인할 수 없습니다.")
+        else:
+            claims.append((f"{label}은 {total.amount}{total.unit}입니다.", total.chunk_id))
+    return (claims, missing) if claims else None
+
+
 def verify_explicit_table_total(claim: str, item: EvidenceItem) -> tuple[bool, str] | None:
     match = _TOTAL_CLAIM.fullmatch(claim.strip())
     if not match:
         return None
     year, topic = match.group(1, 2)
     total = find_explicit_total(year, topic, [item])
+    location = f"{topic}(A+B) 행"
+    if total is None:
+        total = find_annual_summary_total(year, topic, [item])
+        location = f"{topic} 증감 요약"
     if total is None or total.unit != match["unit"]:
         return None
     correct = _integer(match["amount"]) == _integer(total.amount)
@@ -193,7 +256,7 @@ def verify_explicit_table_total(claim: str, item: EvidenceItem) -> tuple[bool, s
         if match["rejected_unit"] != total.unit:
             return None
         correct = correct and _integer(match["rejected"]) != _integer(total.amount)
-    return correct, f"PDF {total.pdf_page}쪽 표의 {year}년 {topic}(A+B) 행은 {total.amount}{total.unit}이다."
+    return correct, f"PDF {total.pdf_page}쪽 원문의 {year}년 {location} 값은 {total.amount}{total.unit}이다."
 
 
 def direct_table_values(question: str, items: list[EvidenceItem]) -> list[tuple[str, str]]:

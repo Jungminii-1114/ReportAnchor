@@ -2,7 +2,15 @@ const $ = id => document.getElementById(id);
 const SVG = 'http://www.w3.org/2000/svg';
 let library, info, activeDocument, response, selectedSource, currentTab = 'pdf';
 let selectedIds = new Set(), mode = 'search', busy = false, uploadBusy = false, editingDocument;
-let imageVersion = 0, documentVersion = 0, imageUrl;
+let documentVersion = 0, currentPage = 1, pageSheets = [], highlightPages = new Map();
+let pendingScrollFrame;
+const pageObserver = new IntersectionObserver(entries => {
+  for (const {target, isIntersecting} of entries) {
+    if (!isIntersecting || !target.isConnected) continue;
+    target.querySelector('img').src = target.dataset.preview;
+    pageObserver.unobserve(target);
+  }
+}, {root:$('viewer-scroll'), rootMargin:'450px 0px'});
 
 function element(tag, text, cls) {
   const node = document.createElement(tag);
@@ -61,6 +69,10 @@ function setMode(value) {
 }
 function clearConversation() {
   response = undefined; $('chat-log').replaceChildren(); $('chat-intro').hidden = false;
+  selectedSource = undefined; $('source-context-header').hidden = true; setHighlights([]);
+  $('source-text').textContent = '오른쪽에서 질문을 실행하고 근거를 선택하세요.';
+  $('source-blocks').replaceChildren();
+  if (info) renderMetadata(null);
   $('raw-json').textContent = '질문을 실행하면 표시됩니다.'; notice(''); syncControls();
 }
 function renderDocuments() {
@@ -131,26 +143,26 @@ async function refreshLibrary(selectNew) {
   renderDocuments(); renderModel();
   if (next) await showDocument(next);
   else {
-    activeDocument = undefined; info = undefined; selectedSource = undefined; imageVersion++; documentVersion++;
+    activeDocument = undefined; info = undefined; selectedSource = undefined; documentVersion++;
+    resetPdfPages();
     $('active-document-title').textContent = '자료를 선택하세요'; $('viewer-empty').hidden = false;
-    $('pdf-image').hidden = true; $('pdf-status').hidden = true; $('source-context-header').hidden = true;
-    $('page-caption').textContent = '자료 미선택'; $('page-select').disabled = true;
-    $('previous-page').disabled = true; $('next-page').disabled = true; $('zoom').disabled = true;
+    $('pdf-status').hidden = true; $('source-context-header').hidden = true;
+    syncPageControls(1);
   }
 }
-async function showDocument(id, source = null) {
+async function showDocument(id, source = null, highlights = []) {
   const version = ++documentVersion;
-  imageVersion++; $('pdf-image').hidden = true; $('zoom').disabled = true;
   try {
     const data = await jsonFetch('/api/info?' + new URLSearchParams({document_id:id}));
     if (version !== documentVersion) return;
+    const sameDocument = id === activeDocument && info?.version === data.version;
     activeDocument = id; info = data; selectedSource = source;
     $('active-document-title').textContent = data.title;
-    $('viewer-empty').hidden = true; $('source-context-header').hidden = !source;
+    $('viewer-empty').hidden = true; $('source-context-header').hidden = !source || currentTab !== 'pdf';
     $('source-title').textContent = source?.title || data.title;
     $('source-page').textContent = source ? '근거 · p.' + source.pages.join(', ') : '';
-    $('page-select').max = data.page_count; $('page-select').value = source?.pages[0] || 1;
-    $('page-select').disabled = !data.pdf_available;
+    if (!sameDocument) buildPdfPages();
+    setHighlights(highlights);
     $('source-text').textContent = source?.context_text || '오른쪽에서 질문을 실행하고 근거를 선택하세요.';
     $('source-blocks').replaceChildren();
     (source?.context_source_spans || []).forEach((span, i) => {
@@ -158,7 +170,11 @@ async function showDocument(id, source = null) {
       detail.append(element('summary', `${i + 1}. ${span.block_id} · 문자 ${span.start_char}–${span.end_char}`), element('pre', span.text));
       $('source-blocks').append(detail);
     });
-    renderMetadata(source); renderDocuments(); loadPreview();
+    renderMetadata(source); renderDocuments();
+    const best = highlights[0]?.locator;
+    const targetPage = best?.pdf_page || source?.pages[0] || (sameDocument ? currentPage : 1);
+    if (!sameDocument || source) navigatePage(targetPage, best ? boxPosition(best)?.top : undefined);
+    else syncPageControls(targetPage);
   } catch (error) { notice(error.message, true); }
 }
 function renderMetadata(source) {
@@ -173,46 +189,181 @@ function renderMetadata(source) {
   }
   fields.forEach(([key,value]) => $('metadata').append(element('dt', key), element('dd', String(value))));
 }
-async function loadPreview() {
-  const version = ++imageVersion;
-  $('pdf-image').hidden = true; $('zoom').disabled = true; $('pdf-status').hidden = false;
-  $('previous-page').disabled = !info?.pdf_available || Number($('page-select').value) <= 1;
-  $('next-page').disabled = !info?.pdf_available || Number($('page-select').value) >= info?.page_count;
-  $('page-caption').textContent = info ? `p.${$('page-select').value} / ${info.page_count}` : '자료 미선택';
-  if (!info?.pdf_available) { $('pdf-status').textContent = 'PDF 미연결 · 추출 텍스트에서 원문을 확인하세요.'; return; }
-  $('pdf-status').textContent = '원문을 불러오고 있어요…';
-  const args = {document_id:activeDocument, page:$('page-select').value};
-  const showHighlight = selectedSource?.highlight_chunk !== false && selectedSource?.pages.includes(Number(args.page));
-  if (showHighlight) { args.chunk_id = selectedSource.chunk_id; args.highlight = $('highlight').checked ? '1' : '0'; }
-  $('preview-caption').hidden = !showHighlight;
-  try {
-    const result = await fetch('/api/preview?' + new URLSearchParams(args));
-    if (!result.ok) throw new Error('PDF를 표시하지 못했어요. 추출 텍스트를 확인하세요.');
-    const blob = await result.blob();
-    if (version !== imageVersion) return;
-    const next = URL.createObjectURL(blob);
-    if (imageUrl) URL.revokeObjectURL(imageUrl);
-    imageUrl = next; $('pdf-image').src = next; $('pdf-image').hidden = false;
-    $('pdf-status').hidden = true; $('zoom').disabled = false;
-  } catch (error) { if (version === imageVersion) $('pdf-status').textContent = error.message; }
+function resetPdfPages() {
+  pageObserver.disconnect();
+  pageSheets = []; highlightPages = new Map();
+  $('pdf-pages').replaceChildren();
+}
+function buildPdfPages() {
+  resetPdfPages();
+  const layouts = info.page_layouts || [];
+  $('pdf-status').hidden = layouts.length > 0;
+  $('pdf-status').textContent = info.pdf_available ? '새 PDF 뷰어를 사용하려면 데모 서버를 다시 시작하세요.'
+    : 'PDF 미연결 · 추출 텍스트에서 원문을 확인하세요.';
+  pageSheets = layouts.map(({width, height}, i) => {
+    const page = i + 1;
+    const sheet = element('div', undefined, 'pdf-sheet');
+    sheet.dataset.page = page;
+    sheet.dataset.preview = '/api/preview?' + new URLSearchParams({document_id:activeDocument, page});
+    sheet.style.aspectRatio = width + ' / ' + height;
+    const image = element('img');
+    image.alt = 'PDF ' + page + '쪽'; image.decoding = 'async'; image.hidden = true;
+    const placeholder = element('span', page + '쪽 불러오는 중…', 'pdf-placeholder');
+    const layer = element('div', undefined, 'pdf-highlights');
+    layer.setAttribute('aria-hidden', 'true');
+    image.addEventListener('load', () => {
+      image.hidden = false; placeholder.hidden = true;
+      if (sheet.isConnected && page === currentPage) syncPageControls(page);
+    });
+    image.addEventListener('error', () => { placeholder.textContent = page + '쪽을 표시하지 못했어요.'; });
+    sheet.append(image, placeholder, layer);
+    pageObserver.observe(sheet);
+    return sheet;
+  });
+  $('pdf-pages').replaceChildren(...pageSheets);
+}
+function syncPageControls(page) {
+  currentPage = page;
+  const available = Boolean(pageSheets.length);
+  $('page-select').max = pageSheets.length || 1;
+  if (document.activeElement !== $('page-select')) $('page-select').value = page;
+  $('page-select').disabled = !available;
+  $('previous-page').disabled = !available || page <= 1;
+  $('next-page').disabled = !available || page >= pageSheets.length;
+  $('page-caption').textContent = info ? 'p.' + page + ' / ' + info.page_count : '자료 미선택';
+  $('zoom').disabled = currentTab !== 'pdf' || pageSheets[page - 1]?.querySelector('img').hidden !== false;
+}
+function syncScrolledPage() {
+  pendingScrollFrame = undefined;
+  if (currentTab !== 'pdf' || !pageSheets.length) return;
+  const scroller = $('viewer-scroll');
+  const reference = scroller.scrollTop + Math.min(100, scroller.clientHeight / 4);
+  let low = 0, high = pageSheets.length - 1;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    const sheet = pageSheets[middle];
+    if (sheet.offsetTop + sheet.offsetHeight < reference) low = middle + 1;
+    else high = middle;
+  }
+  if (scroller.scrollTop > 0 && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2) {
+    low = pageSheets.length - 1;
+  }
+  syncPageControls(low + 1);
+}
+function boxPosition(locator) {
+  const layout = info?.page_layouts?.[locator.pdf_page - 1];
+  if (!layout || locator.coordinate_space !== 'pymupdf_unrotated_page' || locator.units !== 'pt') return;
+  const [x0,y0,x1,y1] = locator.bbox;
+  const [a,b,c,d,e,f] = layout.transform;
+  const xs = [x0*a+y0*c+e, x0*a+y1*c+e, x1*a+y0*c+e, x1*a+y1*c+e];
+  const ys = [x0*b+y0*d+f, x0*b+y1*d+f, x1*b+y0*d+f, x1*b+y1*d+f];
+  const left = Math.max(0, Math.min(...xs) / layout.width);
+  const right = Math.min(1, Math.max(...xs) / layout.width);
+  const top = Math.max(0, Math.min(...ys) / layout.height);
+  const bottom = Math.min(1, Math.max(...ys) / layout.height);
+  if (right > left && bottom > top) return {left, top, width:right-left, height:bottom-top};
+}
+function renderHighlights(layer, page) {
+  layer.replaceChildren();
+  if (!$('highlight').checked) return;
+  for (const {locator, blockId} of highlightPages.get(page) || []) {
+    const rect = boxPosition(locator);
+    if (!rect) continue;
+    const box = element('span', undefined, 'pdf-highlight');
+    box.dataset.blockId = blockId;
+    for (const [property, value] of Object.entries(rect)) box.style[property] = value * 100 + '%';
+    layer.append(box);
+  }
+}
+function setHighlights(highlights) {
+  const affected = new Set(highlightPages.keys());
+  highlightPages = new Map();
+  for (const item of highlights) {
+    const page = item.locator.pdf_page;
+    if (!highlightPages.has(page)) highlightPages.set(page, []);
+    highlightPages.get(page).push(item);
+    affected.add(page);
+  }
+  for (const page of affected) {
+    const layer = pageSheets[page - 1]?.querySelector('.pdf-highlights');
+    if (layer) renderHighlights(layer, page);
+  }
+}
+
+function normalized(text) {
+  return text.normalize('NFKC').toLowerCase();
+}
+function evidenceFeatures(text) {
+  const years = new Set();
+  const withoutYears = normalized(text).replace(/(?:['’‘]\s*)?\b(\d{4}|\d{2})\s*년(?:도)?/g, (_, year) => {
+    years.add(year.length === 2 ? '20' + year : year);
+    return ' ';
+  });
+  const amounts = new Set((withoutYears.match(/\d+(?:,\d{3})*(?:\.\d+)?/g) || []).map(value => value.replaceAll(',', '')));
+  const words = (withoutYears.match(/\p{L}{2,}/gu) || []).map(word =>
+    word.length > 2 ? word.replace(/(?:입니다|이다|에서|으로|은|는|이|가|을|를|의)$/u, '') : word);
+  return {years, amounts, words};
+}
+function focusedHighlights(source, data, claim) {
+  if (data.kind === 'comparison') {
+    const anchor = data.comparison_result.verified_values.find(value => value.target_id === source.target_id)?.anchors?.value;
+    return anchor?.source_locator ? [{blockId:anchor.block_id, locator:anchor.source_locator}] : [];
+  }
+  const text = claim?.claim_text || (data.kind === 'search' ? data.query : '');
+  if (!text) return [];
+  const {years, amounts, words} = evidenceFeatures(text);
+  const terms = [...new Set([...words, ...(source.matched_tokens || [])])].filter(word => /^\p{L}{2,}$/u.test(word));
+  const candidates = [];
+  for (const span of source.source_spans || []) {
+    const locator = span.source_locator;
+    if (locator?.type !== 'pdf_page_bbox' || !source.pages.includes(locator.pdf_page)) continue;
+    const features = evidenceFeatures(span.text);
+    const compact = normalized(span.text).replace(/\s/g, '');
+    const termScore = terms.reduce((score, word) => score + (compact.includes(word) ? Math.min(word.length, 6) : 0), 0);
+    const yearMatches = [...years].filter(year => features.years.has(year)).length;
+    if (years.size && features.years.size && !yearMatches) continue;
+    const matching = [...amounts].filter(amount => features.amounts.has(amount));
+    if (amounts.size ? matching.length : termScore) {
+      candidates.push({blockId:span.block_id, locator, matching, score:termScore + 3 * yearMatches});
+    }
+  }
+  candidates.sort((a,b) => b.matching.length - a.matching.length || b.score - a.score);
+  if (!amounts.size) return candidates.slice(0, 1);
+  const covered = new Set();
+  const highlights = [];
+  for (const candidate of candidates) {
+    if (!candidate.matching.some(amount => !covered.has(amount))) continue;
+    candidate.matching.forEach(amount => covered.add(amount));
+    highlights.push(candidate);
+    if (highlights.length === 3) break;
+  }
+  return highlights;
 }
 function showTab(name) {
+  if (name === currentTab) return;
   currentTab = name;
   document.querySelectorAll('[data-tab]').forEach(button => {
     const active = button.dataset.tab === name; button.classList.toggle('active', active); button.setAttribute('aria-selected', String(active));
   });
   ['pdf','text','metadata'].forEach(tab => $(tab + '-pane').hidden = tab !== name);
+  $('source-context-header').hidden = !selectedSource || name !== 'pdf';
+  if (name === 'pdf') navigatePage(currentPage);
+  else {
+    $('viewer-scroll').scrollTop = 0;
+    $('zoom').disabled = true;
+  }
 }
-function selectSource(source, data) {
+function selectSource(source, data, claim = null) {
   response = data; $('raw-json').textContent = JSON.stringify(data, null, 2); syncControls();
-  showDocument(source.document_key, source); showTab('pdf');
+  showTab('pdf');
+  showDocument(source.document_key, source, focusedHighlights(source, data, claim));
   if (innerWidth <= 580) document.querySelector('.evidence-panel').scrollIntoView({behavior:'smooth', block:'start'});
 }
-function addCitation(container, ref, data, source = data.sources.find(item => item.chunk_id === ref)) {
+function addCitation(container, ref, data, source = data.sources.find(item => item.chunk_id === ref), claim = null) {
   if (!source) return;
   const button = element('button', undefined, 'citation-button'); button.type = 'button';
   button.append(icon('file'), element('span', `${source.title} · p.${source.pages.join(', ')}`));
-  button.title = '원문 근거 보기'; button.addEventListener('click', () => selectSource(source, data)); container.append(button);
+  button.title = '원문 근거 보기'; button.addEventListener('click', () => selectSource(source, data, claim)); container.append(button);
 }
 function answerHeader(article, label, cls, elapsed) {
   const heading = element('div', undefined, 'assistant-heading');
@@ -291,20 +442,19 @@ function appendAnswer(data) {
     }
     result.verified_claims.forEach(claim => {
       const row = element('div', undefined, 'verified-claim'); row.append(element('p', claim.claim_text));
-      const citations = element('div', undefined, 'citation-row'); claim.evidence_refs.forEach(ref => addCitation(citations, ref, data)); row.append(citations); article.append(row);
+      const citations = element('div', undefined, 'citation-row'); claim.evidence_refs.forEach(ref => addCitation(citations, ref, data, undefined, claim)); row.append(citations); article.append(row);
     });
     if (!result.verified_claims.length && result.status !== 'error') article.append(element('p', '확보한 자료에서는 질문에 답할 내용을 충분히 확인하지 못했어요.', 'verified-claim'));
     result.unconfirmed_items.forEach(item => {
       const red = ['contradicted','revision_failed','revision_unavailable'].includes(item.reason_code);
       const box = element('div', undefined, 'unconfirmed-box' + (red ? ' contradicted' : ''));
       box.append(element('strong', red ? '원문과 충돌 · 확인되지 않은 항목' : '추가 확인이 필요한 항목'));
-      if (item.claim_text) box.append(element('p', item.claim_text));
       box.append(element('p', item.reason));
       const citations = element('div', undefined, 'citation-row'); item.evidence_refs.forEach(ref => addCitation(citations, ref, data)); box.append(citations); article.append(box);
     });
     if (result.evidence_incomplete) article.append(element('p', '일부 자료 수집이 누락되었어요. 확보한 근거 범위에서만 검토한 결과입니다.', 'evidence-warning'));
     article.append(element('p', data.generation.test_response ? '화면 검사에 사용한 모의 모델 응답입니다. 실제 사실 검증 결과가 아닙니다.'
-      : '추출 원문을 기준으로 한 모델 판정입니다. 중요한 판단은 원문 근거를 함께 확인하세요.', 'answer-footnote'));
+      : '추출 원문과 대조한 결과입니다. 중요한 판단은 원문 근거를 함께 확인하세요.', 'answer-footnote'));
   } else {
     const failed = data.retrieval.status === 'error' || data.source_context?.status === 'error';
     answerHeader(article, failed ? '실행 오류' : '검색 결과', failed ? 'error' : '', data.elapsed_ms);
@@ -354,7 +504,11 @@ async function ask(query) {
       data = await pollJob(job.id, state => { progress.lastElementChild.textContent = state.stage + '…'; });
     } else data = await post('/api/search', {query,top_k:topK,document_ids:ids});
     response = data; $('raw-json').textContent = JSON.stringify(data,null,2); appendAnswer(data);
-    if (data.sources.length) selectSource(data.sources[0], data);
+    const firstClaim = data.workflow_result?.verified_claims[0];
+    const firstCitation = firstClaim?.evidence_refs[0];
+    const firstSource = data.sources.find(source => source.chunk_id === firstCitation) || data.sources[0];
+    if (firstSource) selectSource(firstSource, data, firstCitation === firstSource.chunk_id ? firstClaim : null);
+    else setHighlights([]);
   } catch (error) { notice(error.message, true); }
   finally { progress.remove(); busy = false; syncControls(); $('query').focus(); }
 }
@@ -405,12 +559,38 @@ $('model-form').addEventListener('submit', async event => {
   catch (error) { $('model-state').textContent = error.message; }
   finally { busy = false; syncControls(); }
 });
-function navigatePage(value) { if (!info) return; $('page-select').value = Math.max(1,Math.min(info.page_count,value)); loadPreview(); }
-$('page-select').addEventListener('change', () => navigatePage(Number($('page-select').value) || 1));
-$('previous-page').addEventListener('click', () => navigatePage(Number($('page-select').value)-1));
-$('next-page').addEventListener('click', () => navigatePage(Number($('page-select').value)+1));
-$('highlight').addEventListener('change', loadPreview);
-$('zoom').addEventListener('click', () => { $('large-image').src = $('pdf-image').src; $('pdf-dialog').showModal(); });
+function navigatePage(value, highlightTop) {
+  if (!pageSheets.length) { syncPageControls(1); return; }
+  const page = Math.max(1, Math.min(pageSheets.length, Math.trunc(value)));
+  syncPageControls(page);
+  $('page-select').value = page;
+  if (currentTab !== 'pdf') return;
+  const sheet = pageSheets[page - 1];
+  const scroller = $('viewer-scroll');
+  const focus = (highlightTop ?? 0) * sheet.offsetHeight;
+  scroller.scrollTop = sheet.offsetTop + Math.max(-8, focus - scroller.clientHeight * 0.25);
+}
+$('viewer-scroll').addEventListener('scroll', () => {
+  if (pendingScrollFrame === undefined) pendingScrollFrame = requestAnimationFrame(syncScrolledPage);
+}, {passive:true});
+function goToPage(value) {
+  showTab('pdf');
+  navigatePage(value);
+}
+$('page-select').addEventListener('change', () => goToPage(Number($('page-select').value) || 1));
+$('previous-page').addEventListener('click', () => goToPage(currentPage - 1));
+$('next-page').addEventListener('click', () => goToPage(currentPage + 1));
+$('highlight').addEventListener('change', () => {
+  for (const page of highlightPages.keys()) {
+    const layer = pageSheets[page - 1]?.lastElementChild;
+    if (layer) renderHighlights(layer, page);
+  }
+});
+$('zoom').addEventListener('click', () => {
+  $('large-image').src = pageSheets[currentPage - 1].querySelector('img').src;
+  renderHighlights($('large-highlights'), currentPage);
+  $('pdf-dialog').showModal();
+});
 $('close-dialog').addEventListener('click', () => $('pdf-dialog').close());
 $('reset').addEventListener('click', clearConversation);
 $('export').addEventListener('click', () => {

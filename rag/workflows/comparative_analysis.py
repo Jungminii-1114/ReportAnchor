@@ -13,12 +13,12 @@ from langgraph.graph import END, START, StateGraph
 from rag.contracts import (
     ClaimVerification, ComparabilityReport, ComparisonDefinition, ComparisonFinding, ComparisonIssue,
     ComparisonResult, ComparisonTask, ContextExpansionConfig, DocumentRef, EvidenceBundle, EvidenceItem,
-    NodeResult, RetrievalCandidates, RetrievalRequest, ReviewDraft, TargetBundle, Verdict,
+    NodeResult, RetrievalCandidates, RetrievalRequest, ReviewDraft, StepDiagnostic, TargetBundle, Verdict,
     VerificationReport, WorkflowError,
 )
 from rag.llm.ollama_client import OllamaClient
-from rag.nodes.build_comparison import BuildComparisonNode
-from rag.nodes.check_comparability import CheckComparabilityNode
+from rag.nodes.build_comparison import BuildComparisonNode, claim_for_extraction
+from rag.nodes.check_comparability import CheckComparabilityNode, _collect_candidates
 from rag.nodes.define_comparison import DefineComparisonNode, validate_spec
 from rag.nodes.get_source_context import build_chunk_lookup, get_source_context, load_block_lookup
 from rag.nodes.retrieve_evidence import retrieve_evidence
@@ -48,14 +48,16 @@ def _failed(state, node, code):
 class ComparativeAnalysisWorkflow:
     def __init__(self, retriever, chunk_lookup, block_lookup, client, *, top_k=5,
                  definition_node=None, comparability_node=None, builder=None, verifier=None,
-                 context_config=None):
+                 context_config=None, prefer_source_evidence: bool = False):
         if type(top_k) is not int or not 1 <= top_k <= 20:
             raise ValueError("top_k는 1~20 정수여야 합니다.")
         self.retriever, self.chunk_lookup, self.block_lookup = retriever, chunk_lookup, block_lookup
         self.top_k = top_k
         self.context_config = context_config if context_config is not None else ContextExpansionConfig(1500, 400, 12000)
         self.definition_node = definition_node if definition_node is not None else DefineComparisonNode(client)
-        self.comparability_node = comparability_node if comparability_node is not None else CheckComparabilityNode(client)
+        self.comparability_node = (comparability_node if comparability_node is not None else
+                                   CheckComparabilityNode(client, prefer_anchored_values=prefer_source_evidence))
+        self.prefer_source_evidence = prefer_source_evidence and verifier is None
         self.builder = builder if builder is not None else BuildComparisonNode()
         self.verifier = verifier if verifier is not None else VerifyGroundingNode(client)
         graph = StateGraph(ComparisonState)
@@ -178,13 +180,56 @@ class ComparativeAnalysisWorkflow:
                 if source is None or (ref in items and replace(source, retrieval_rank=items[ref].retrieval_rank) != items[ref]):
                     return _failed(state, "N-03", "VERIFICATION_SOURCE_CONFLICT")
                 items[ref] = source
-        result = _checked(self.verifier.run(task.request_ref, ReviewDraft(task.request_ref, claims, []),
-            EvidenceBundle(task.request_ref, list(items.values()), task.context_profile)),
-            VerificationReport, task.request_ref)
+        if self.prefer_source_evidence:
+            result = self._verify_source_values(state, target_items)
+        else:
+            result = _checked(self.verifier.run(task.request_ref, ReviewDraft(task.request_ref, claims, []),
+                EvidenceBundle(task.request_ref, list(items.values()), task.context_profile)),
+                VerificationReport, task.request_ref)
         update = {"n03": result}
         if result.status != "success":
             update["errors"] = [*state["errors"], _error_from("N-03", result)]
         return update
+
+    def _anchor_matches_raw_source(self, anchor, item):
+        if anchor.chunk_id != item.chunk_id or not 0 <= anchor.context_start < anchor.context_end <= len(item.context_text):
+            return False
+        if item.context_text[anchor.context_start:anchor.context_end] != anchor.text:
+            return False
+        block = self.block_lookup.get(anchor.block_id)
+        if (block is None or block.get("doc_id") != item.document_id
+                or block.get("version_sha256") != item.document_version or anchor.source_locator is None
+                or block.get("pdf_page") != anchor.source_locator.get("pdf_page")
+                or type(anchor.source_start) is not int or type(anchor.source_end) is not int):
+            return False
+        raw = block.get("text", "")
+        return (0 <= anchor.source_start < anchor.source_end <= len(raw)
+                and raw[anchor.source_start:anchor.source_end] == anchor.text)
+
+    def _verify_source_values(self, state, target_items):
+        spec, finding = state["n07"].data.spec, state["n09"].data
+        targets = {t.target_id: t for t in spec.targets}
+        values = {v.target_id: v for v in finding.target_values}
+        checks = []
+        for claim in finding.claims_for_verification:
+            target = targets[claim.target_id]
+            value = values[claim.target_id]
+            items = target_items[claim.target_id]
+            supported = False
+            for candidate in _collect_candidates(target, spec, [items[ref] for ref in claim.evidence_refs]):
+                raw = candidate.extraction
+                if (claim_for_extraction(raw) == claim and raw.anchors == value.anchors
+                        and (raw.parsed_decimal_str, raw.raw_unit) == (value.parsed_decimal_str, value.raw_unit)
+                        and all(self._anchor_matches_raw_source(a, items[a.chunk_id])
+                                for a in [*raw.anchors.values(), *raw.footnotes_applied] if a.chunk_id in items)
+                        and all(a.chunk_id in items for a in [*raw.anchors.values(), *raw.footnotes_applied])):
+                    supported = True
+                    break
+            checks.append(ClaimVerification(claim.claim_id, Verdict.SUPPORTED if supported else Verdict.INSUFFICIENT,
+                "대상·연도·값과 인용 위치를 원본 블록에서 다시 확인했습니다." if supported
+                else "대상·연도·값과 인용 위치를 원본 블록에서 다시 확인하지 못했습니다.", list(claim.evidence_refs)))
+        return NodeResult("success", VerificationReport(spec.request_ref, checks),
+                          {"verify_source_values": StepDiagnostic("success", count=len(checks))}, None)
 
     def _assemble(self, state):
         ref = getattr(state["task"], "request_ref", "")
@@ -256,7 +301,7 @@ def main(argv=None):
         chunks, blocks = load_chunks(args.chunks), load_block_lookup(args.blocks)
         client = OllamaClient(args.model, args.base_url, num_ctx=args.num_ctx, timeout=args.timeout, think=False)
         workflow = ComparativeAnalysisWorkflow(BM25Retriever(chunks), build_chunk_lookup(chunks), blocks,
-                                                client, top_k=args.top_k)
+                                                client, top_k=args.top_k, prefer_source_evidence=True)
         result = workflow.run(ComparisonTask(args.request_ref, args.query, [DocumentRef(*d) for d in args.scope],
                                              reference_period=args.reference_period))
     except (OSError, TypeError, KeyError, ValueError):

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import asdict
 import json
+import re
 
 from rag.contracts import (ConditionFinding, CriterionFinding, CriterionVerdict, EvidenceQuote,
                            NodeResult, StepDiagnostic)
@@ -17,6 +18,9 @@ from rag.nodes._criteria_support import (
     MODEL_ERRORS, aggregate, exact_keys, failure, model_failure, strict_json, text,
     validate_bundle, validate_criterion, _validate_client_config,
 )
+
+
+from rag.nodes._numeric_criteria import compare_condition, explicit_numeric_limits
 
 
 def quote_options(bundle):
@@ -59,8 +63,9 @@ def grounding_draft_claim(criterion, finding):
 
 
 class EvaluateCriterionNode:
-    def __init__(self, client):
+    def __init__(self, client, *, prefer_explicit_numeric: bool = False):
         self.client = client
+        self.prefer_explicit_numeric = prefer_explicit_numeric
 
     def run(self, request_ref, criterion, evidence_bundle):
         try:
@@ -84,6 +89,12 @@ class EvaluateCriterionNode:
         except (TypeError, ValueError, AttributeError):
             return failure("validate_model_config", "INVALID_MODEL_CONFIG", "모델 접속 설정을 확인하세요.")
         options = quote_options(evidence_bundle)
+        if self.prefer_explicit_numeric and all(explicit_numeric_limits(c.text) for c in criterion.conditions):
+            finding = self._numeric_finding(request_ref, criterion, evidence_bundle, options)
+            outcome = "insufficient_evidence" if finding.verdict == CriterionVerdict.UNDETERMINED else None
+            return NodeResult("success", finding, {
+                "evaluate_numeric_criteria": StepDiagnostic("success", count=len(finding.conditions)),
+            }, outcome)
         schema = criterion_response_schema([c.condition_id for c in criterion.conditions], [q.quote_id for q in options])
         messages = self._build_messages(criterion, evidence_bundle, schema)
         try:
@@ -99,6 +110,33 @@ class EvaluateCriterionNode:
         outcome = "insufficient_evidence" if finding.verdict == CriterionVerdict.UNDETERMINED else None
         return NodeResult("success", finding, {"evaluate_criterion": StepDiagnostic(
             "success", count=len(finding.conditions))}, outcome)
+
+    @classmethod
+    def _numeric_finding(cls, request_ref, criterion, bundle, options):
+        rows = []
+        for condition in criterion.conditions:
+            comparison = compare_condition(criterion, condition, bundle.evidence_items)
+            quotes = []
+            if comparison and comparison.verdict is not None and comparison.source_value:
+                # 각 후보 전체를 다시 읽어 해당 값이 확인된 청크에서만 수치가 있는 인용을 선택한다.
+                amount = re.match(r"[-+−]?[0-9,.]+", comparison.source_value)
+                if amount:
+                    raw_value = re.compile(r"(?<![\d,.])" + re.escape(amount[0]) + r"(?!\d|[,.]\d)")
+                    for item in bundle.evidence_items:
+                        local = compare_condition(criterion, condition, [item])
+                        if local and local.fact == comparison.fact and local.verdict == comparison.verdict:
+                            quotes = [q.quote_id for q in options if q.chunk_id == item.chunk_id and raw_value.search(q.text)]
+                            if quotes:
+                                break
+            if quotes:
+                row = dict(verdict=comparison.verdict.value, claim_text=comparison.fact, reason=comparison.reason,
+                           quote_ids=quotes)
+            else:
+                row = dict(verdict="undetermined", claim_text="이 조건의 원문 값을 확인하지 못했습니다.",
+                           reason=comparison.reason if comparison and comparison.verdict is None
+                           else "대상과 연도가 이어지는 원문 위치를 확인하지 못했습니다.", quote_ids=[])
+            rows.append(dict(condition_id=condition.condition_id, **row))
+        return cls._parse(json.dumps({"conditions": rows}, ensure_ascii=False), request_ref, criterion, bundle)
 
     @staticmethod
     def _build_messages(criterion, bundle, schema):

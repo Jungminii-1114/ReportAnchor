@@ -7,7 +7,7 @@ from __future__ import annotations
 import argparse
 from collections import OrderedDict
 from dataclasses import asdict
-from functools import lru_cache
+from functools import cached_property, lru_cache
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
@@ -88,6 +88,17 @@ class Demo:
                     capabilities=['BM25', 'N-01', 'N-02'] + (['N-04', 'N-03', 'T-01'] if self.draft_node else []),
                     context_config=asdict(self.context_config), generation=self.generation_info(),
                     limitations=['모델의 근거 지지 판정이며 실제 정확도는 별도 평가가 필요함', '추출 정확도와 검색 성능은 별도 평가가 필요함'])
+
+    @cached_property
+    def page_layouts(self):
+        """페이지 크기와 회전을 한 번 읽어 스크롤 영역의 높이를 예약한다."""
+        if not self.pdf:
+            return []
+        completed = subprocess.run(
+            [self.pdf_python, str(ROOT / 'scripts/render_rag_preview.py')],
+            input=json.dumps(dict(pdf=str(self.pdf), page_layouts=True)).encode(),
+            capture_output=True, timeout=30, check=True)
+        return json.loads(completed.stdout)
 
     def generation_info(self):
         node = self.draft_node
@@ -194,7 +205,7 @@ class Demo:
     @lru_cache(maxsize=24)
     def page(self, page: int):
         """검색 전에도 원본 PDF의 물리 페이지를 볼 수 있다."""
-        if not self.pdf or type(page) is not int or not 1 <= page <= self.info()["page_count"]:
+        if type(page) is not int or not 1 <= page <= len(self.page_layouts):
             raise ValueError("표시할 PDF 페이지를 확인하세요.")
         completed = subprocess.run([self.pdf_python, str(ROOT / "scripts/render_rag_preview.py")],
             input=json.dumps(dict(pdf=str(self.pdf), page=page, locators=[])).encode(),
@@ -232,7 +243,13 @@ def make_handler(demo):
             args = parse_qs(parsed.query)
             try:
                 if parsed.path == "/api/info":
-                    self.send_json(manager.info(args.get("document_id", [None])[0]) if manager else demo.info())
+                    key = args.get("document_id", [None])[0]
+                    info = manager.info(key) if manager else demo.info()
+                    if info["pdf_available"]:
+                        source = manager.demo(info["document_key"]) if manager else demo
+                        info["page_layouts"] = source.page_layouts
+                        info["page_count"] = len(source.page_layouts)
+                    self.send_json(info)
                 elif parsed.path == "/api/documents" and manager:
                     self.send_json(manager.list_documents())
                 elif parsed.path == "/api/jobs" and manager:
@@ -241,9 +258,11 @@ def make_handler(demo):
                     if manager:
                         image = manager.preview(args["document_id"][0], int(args["page"][0]),
                             args.get("chunk_id", [None])[0], args.get("highlight", ["1"])[0] == "1")
-                    else:
+                    elif "chunk_id" in args:
                         image = demo.preview(args["chunk_id"][0], int(args["page"][0]),
                             args.get("highlight", ["1"])[0] == "1")
+                    else:
+                        image = demo.page(int(args["page"][0]))
                     self.reply(image, "image/png")
                 elif parsed.path in {"/", "/app.js", "/style.css"}:
                     name = {"/": "index.html", "/app.js": "app.js", "/style.css": "style.css"}[parsed.path]

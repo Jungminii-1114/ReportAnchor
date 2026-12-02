@@ -116,9 +116,26 @@ class TableEvidenceTests(unittest.TestCase):
             self.assertEqual(direct_table_values(question.format(1925), [item]), [])
             self.assertEqual(len(direct_table_values(question.format(2025), [item])), 1)
         self.assertIsNone(verify_explicit_table_total("1925년 경상운영비 총액은 4,566백만원입니다.", item))
+        amount_only = evidence(("기타 항목은 1925백만원이다.", 112), *blocks)
+        self.assertEqual(direct_table_values("1925년 경상운영비 총액은 얼마야?", [amount_only]), [])
+        self.assertEqual(len(direct_table_values("2025년 경상운영비 총액은 얼마야?", [amount_only])), 1)
         old = evidence(("1925년도 예산서", 112), *blocks)
         self.assertEqual(len(direct_table_values("1925년 경상운영비 총액은 얼마야?", [old])), 1)
         self.assertEqual(direct_table_values("2025년 경상운영비 총액은 얼마야?", [old]), [])
+
+    def test_compound_totals_keep_supported_and_missing_subjects_separate(self):
+        item = evidence(("연구직접비\n", 112), ("❍’24년 32,750백만원 ➡ ’25년 35,997백만원(+3,247백만원, +9.9% 증)\n", 112))
+        item.source_refs = [{"block_id": "1", "source_locator": {"pdf_page": 112}}]
+        draft = DraftAnswerNode("mock", "http://localhost:11434")
+        bundle = EvidenceBundle("r", [item], "p")
+        question = "2025년 연구직접비 총액과 2035년 경상운영비 총액을 각각 알려줘."
+        with patch.object(draft.client, "chat", side_effect=AssertionError("No model call")):
+            result = draft.run("r", question, bundle)
+            checks = VerifyGroundingNode(draft.client).run("r", result.data, bundle).data.checks
+        self.assertEqual([c.claim_text for c in result.data.claims], ["2025년 연구직접비 총액은 35,997백만원입니다."])
+        self.assertEqual(result.data.unanswered_items, ["2035년 경상운영비 총액은 확보한 근거에서 확인할 수 없습니다."])
+        self.assertEqual([(c.verdict, c.evidence_refs) for c in checks], [(Verdict.SUPPORTED, ["chunk"])])
+        self.assertIsNone(verify_explicit_table_total("2035년 연구직접비 총액은 35,997백만원입니다.", item))
 
     def judge(self, claim, item):
         draft = DraftAnswerNode("mock", "http://localhost:11434")

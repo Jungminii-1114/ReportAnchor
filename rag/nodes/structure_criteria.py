@@ -20,6 +20,7 @@ from rag.nodes._criteria_support import (
     MAX_CRITERIA, MAX_CRITERION_CHARS, MODEL_ERRORS, exact_keys, explicit_unsupported_logic,
     failure, model_failure, strict_json, text, validate_criterion, _validate_client_config,
 )
+from rag.nodes._numeric_criteria import explicit_numeric_limits
 
 
 # 측정 척도 없이 좋고 나쁨만 요구하는 기준. '우수 등급'처럼 척도가 적힌 기준은 제외한다.
@@ -28,8 +29,9 @@ _NO_SCALE = re.compile(r"(?:우수|양호|적절|적정|충분|효과적|탁월|
 
 
 class StructureCriteriaNode:
-    def __init__(self, client: OllamaClient):
+    def __init__(self, client: OllamaClient, *, prefer_explicit_numeric: bool = False):
         self.client = client
+        self.prefer_explicit_numeric = prefer_explicit_numeric
 
     def run(self, request_ref: str, criteria_texts: list[str]) -> NodeResult[CriteriaSet]:
         if (not text(request_ref) or not isinstance(criteria_texts, list)
@@ -45,13 +47,17 @@ class StructureCriteriaNode:
             _validate_client_config(self.client)
         except (TypeError, ValueError, AttributeError):
             return failure("validate_model_config", "INVALID_MODEL_CONFIG", "모델 접속 설정을 확인하세요.")
-        schema = criteria_response_schema(len(criteria_texts))
-        messages = self._build_messages(criteria_texts, schema)
-        try:
-            raw = self.client.chat(messages=messages, response_format=schema)
-        except MODEL_ERRORS as exc:
-            code, retryable = model_failure(exc)
-            return failure("structure_criteria", code, "기준 구조화 모델 호출에 실패했습니다.", retryable)
+        rows = self._explicit_rows(criteria_texts) if self.prefer_explicit_numeric else None
+        if rows is not None:
+            raw = json.dumps({"items": rows}, ensure_ascii=False)
+        else:
+            schema = criteria_response_schema(len(criteria_texts))
+            messages = self._build_messages(criteria_texts, schema)
+            try:
+                raw = self.client.chat(messages=messages, response_format=schema)
+            except MODEL_ERRORS as exc:
+                code, retryable = model_failure(exc)
+                return failure("structure_criteria", code, "기준 구조화 모델 호출에 실패했습니다.", retryable)
         try:
             data = self._parse(raw, request_ref, criteria_texts)
         except (ValueError, TypeError, KeyError, AttributeError):
@@ -63,9 +69,25 @@ class StructureCriteriaNode:
             outcome = ("unsupported_structure" if all(item.reason_code == "unsupported_structure"
                        for item in data.unprocessed_criteria) else "needs_clarification")
         return NodeResult("success", data, {
-            "structure_criteria": StepDiagnostic("success", count=len(data.criteria)),
+            "structure_criteria": StepDiagnostic("success", count=len(data.criteria),
+                                                 reason="원문에서 명시적인 수치 조건을 구조화했습니다." if rows is not None else None),
             "unprocessed_criteria": StepDiagnostic("success", count=len(data.unprocessed_criteria)),
         }, outcome)
+
+    @staticmethod
+    def _explicit_rows(criteria_texts):
+        rows = []
+        for index, original in enumerate(criteria_texts):
+            if limits := explicit_numeric_limits(original):
+                operator, parts = limits
+                rows.append(dict(input_index=index, status="structured", operator=operator,
+                                 conditions=[dict(text=part, source_quote=part) for part in parts], reason=None))
+            elif _NO_SCALE.search(original.strip()):
+                rows.append(dict(input_index=index, status="needs_clarification", operator=None, conditions=[],
+                                 reason="판단할 척도나 기준값이 없어 충족 여부를 정할 수 없습니다."))
+            else:
+                return None
+        return rows
 
     @staticmethod
     def _build_messages(criteria_texts, schema):

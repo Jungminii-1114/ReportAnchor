@@ -54,7 +54,7 @@ from urllib.parse import urlsplit
 
 from dataclasses import asdict
 from pathlib import Path
-from rag.nodes._table_evidence import direct_table_values, table_year_rows
+from rag.nodes._table_evidence import direct_table_values, direct_total_lookups, table_year_rows
 from rag.contracts import (
     EvidenceBundle, EvidenceItem, DraftClaim, ReviewDraft, RevisionTarget, NodeResult, StepDiagnostic,
 )
@@ -186,6 +186,17 @@ class DraftAnswerNode:
             return failed("validate_model_config", "MISSING_API_KEY",
                           "클라우드 모드에는 API 키가 필요합니다.")
         diagnostics["validate_model_config"] = StepDiagnostic(status="success")
+
+        if revision_targets is None:
+            direct = direct_total_lookups(question, evidence_bundle.evidence_items)
+            if direct is not None:
+                values, missing = direct
+                claims = [DraftClaim(f"claim_{i:04d}", sentence, [ref])
+                          for i, (sentence, ref) in enumerate(values, 1)]
+                diagnostics["read_period_totals"] = StepDiagnostic("success", count=len(claims))
+                diagnostics["call_ollama"] = StepDiagnostic("skipped", reason="원문의 항목과 연도를 직접 대조했습니다.")
+                return NodeResult("success", ReviewDraft(request_ref, claims, missing), diagnostics,
+                                  "partial_answer" if missing else None)
 
         if revision_targets is None and (values := direct_table_values(question, evidence_bundle.evidence_items)):
             claims = [DraftClaim(f"claim_{i:04d}", sentence, [ref])
