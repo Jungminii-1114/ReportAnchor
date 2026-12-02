@@ -23,7 +23,7 @@ from rag.nodes.define_comparison import DefineComparisonNode, validate_spec
 from rag.nodes.get_source_context import build_chunk_lookup, get_source_context, load_block_lookup
 from rag.nodes.retrieve_evidence import retrieve_evidence
 from rag.nodes.verify_grounding import VerifyGroundingNode
-from rag.retrieval.bm25 import BM25Retriever, load_chunks
+from rag.retrieval.bm25 import BM25Retriever, answer_chunks, load_chunks
 from rag.workflows.document_qa import _checked, _error_from
 
 
@@ -215,6 +215,10 @@ class ComparativeAnalysisWorkflow:
             target = targets[claim.target_id]
             value = values[claim.target_id]
             items = target_items[claim.target_id]
+            if any(items[ref].review_required for ref in claim.evidence_refs):
+                checks.append(ClaimVerification(claim.claim_id, Verdict.INSUFFICIENT,
+                    "미검증 추출을 원문 이미지에서 대조해야 합니다.", list(claim.evidence_refs)))
+                continue
             supported = False
             for candidate in _collect_candidates(target, spec, [items[ref] for ref in claim.evidence_refs]):
                 raw = candidate.extraction
@@ -300,7 +304,7 @@ def main(argv=None):
     try:
         chunks, blocks = load_chunks(args.chunks), load_block_lookup(args.blocks)
         client = OllamaClient(args.model, args.base_url, num_ctx=args.num_ctx, timeout=args.timeout, think=False)
-        workflow = ComparativeAnalysisWorkflow(BM25Retriever(chunks), build_chunk_lookup(chunks), blocks,
+        workflow = ComparativeAnalysisWorkflow(BM25Retriever(answer_chunks(chunks)), build_chunk_lookup(chunks), blocks,
                                                 client, top_k=args.top_k, prefer_source_evidence=True)
         result = workflow.run(ComparisonTask(args.request_ref, args.query, [DocumentRef(*d) for d in args.scope],
                                              reference_period=args.reference_period))

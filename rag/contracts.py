@@ -167,6 +167,8 @@ class EvidenceItem:
     context_spans: list[ContextSpan] = field(default_factory=list)
     expanded_source_refs: list[dict] = field(default_factory=list)
     table_context: dict | None = None
+    # OCR·VLM으로 읽은 미검증 추출이 섞인 근거. 값은 인용할 수 있지만 원문 확인이 필요하다.
+    review_required: bool = False
 
 
 @dataclass
@@ -302,6 +304,7 @@ class EvidenceSource:
     document_version: str
     source_refs: list[dict]
     context_truncated: bool
+    review_required: bool = False
 
 
 @dataclass

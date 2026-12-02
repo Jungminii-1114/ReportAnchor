@@ -12,7 +12,7 @@
 
 2026-11-05 변경된 자료구조와 API는 [현재 JM 계약 및 실행 방법](../../docs/js-contract-migration.md)에 정리한다.
 
-설계·구현한 Tool·검증 결과·남은 작업의 핵심은 [개발 현황 요약](../../docs/development-summary.md)에 정리한다.
+이 통합 브랜치에는 NW의 PDF 추출 파이프라인(PyMuPDF·Docling·선택적 OCR/VLM)도 포함된다. 추출한 표·그림이 검색·검증·웹 자료함으로 이어지는 방식은 [VLM 통합 가이드](../../docs/vlm-integration.md)를 참고한다.
 
 ## Introduction
 
@@ -67,14 +67,14 @@ Agent는 사전 정의된 순서와 분기 안에서 동작하며, T-01은 재�
 
 ### 1. 코드와 실행 환경 준비
 
-아래는 **현재 RAG 데모를 포함한 JM 개발 버전**을 위한 절차이다. `scripts/run_rag_demo.py`와 `rag/` 패키지를 포함한 체크아웃을 사용한다. 기존 로컬 작업 트리에서도 그대로 진행할 수 있다.
-
-새로 코드를 내려받는 경우 다음과 같이 JM 브랜치를 선택한다. 기존 개발 폴더가 있다면 clone을 반복하지 않고 그 폴더에서 진행한다.
+아래 절차는 `scripts/run_rag_demo.py`, `rag/` 패키지, `vlm/` 파이프라인을 포함한 체크아웃을 기준으로 한다.
 
 ```bash
-git clone --branch JM https://github.com/Jungminii-1114/ReportAnchor.git ReportAnchor
+git clone https://github.com/Jungminii-1114/ReportAnchor.git ReportAnchor
 cd ReportAnchor
 ```
+
+Docling·OCR·VLM으로 표와 그림까지 추출하려면 [VLM 통합 가이드](../../docs/vlm-integration.md)의 별도 환경을 만든다.
 
 **Python 3.13.9 이상**을 사용한다. 다음 설치는 프로젝트를 패키지로 설치하는 대신 현재 데모에 필요한 의존성을 명시적으로 설치하는 방식이다.
 

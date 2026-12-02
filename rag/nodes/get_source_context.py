@@ -283,15 +283,23 @@ def get_source_context(
             spans = _anchor_spans(chunk, block_lookup)
             if '\n'.join(s.text for s in spans) != chunk.get('text'):
                 raise SourceContextError('RECONSTRUCTION_MISMATCH', '청크와 원본 블록 구간이 다릅니다.', fatal=True)
+            review_required = chunk.get("review_required", False)
+            if type(review_required) is not bool:
+                raise ValueError("검토 필요 표시는 bool이어야 합니다.")
+            review_required |= any(block_lookup[s.block_id].get("review_required", False) for s in spans)
             by_page = {}
             for span in spans:
                 by_page.setdefault(span.pdf_page, []).append(span)
             expanded, expansions, truncated = [], [], False
             for page_number, anchors in by_page.items():
                 key = candidate.document_id, candidate.document_version, page_number
-                if key not in pages:
-                    pages[key] = _Page.build(key, grouped.get(key, []))
-                page = pages[key]
+                cache_key = (*key, review_required)
+                if cache_key not in pages:
+                    page_blocks = grouped.get(key, [])
+                    if not review_required:
+                        page_blocks = [b for b in page_blocks if not b.get("review_required", False)]
+                    pages[cache_key] = _Page.build(key, page_blocks)
+                page = pages[cache_key]
                 start = page.offsets[anchors[0].block_id][0] + anchors[0].start_char
                 end = page.offsets[anchors[-1].block_id][0] + anchors[-1].end_char
                 anchor = '\n'.join(s.text for s in anchors)
@@ -317,7 +325,7 @@ def get_source_context(
             items.append(EvidenceItem(candidate.chunk_id, candidate.document_id,
                 candidate.document_version, candidate.rank, context_text,
                 [_source_ref(span) for span in spans], truncated, context_spans,
-                [_source_ref(span) for span in expansions], deepcopy(table_context)))
+                [_source_ref(span) for span in expansions], deepcopy(table_context), review_required))
             used_chars += len(context_text)
         except SourceContextError as error:
             if error.fatal:

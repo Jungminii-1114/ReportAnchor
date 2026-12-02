@@ -1,10 +1,15 @@
-"""PyMuPDF 환경에서 업로드 PDF를 기존 추출·청킹 계약으로 변환한다."""
+"""업로드 PDF를 자료함의 추출·청킹 계약으로 변환한다.
+
+기본 추출기는 PyMuPDF다. `--extractor vlm`은 NW 통합 파이프라인
+(PyMuPDF·Docling·선택적 OCR/VLM)을 실행한 뒤 같은 계약의 데이터셋으로 바꾼다.
+"""
 from __future__ import annotations
 
 import argparse
 from dataclasses import replace
 import json
 from pathlib import Path
+import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,14 +53,49 @@ def ingest(pdf: Path, output: Path, final_pdf: Path | None = None) -> dict:
                 no_native_text_pages=[page.pdf_page for page in result.pages if not page.char_count])
 
 
+def ingest_vlm(pdf: Path, output: Path, pipeline_args: list[str], timeout: float) -> dict:
+    """NW 파이프라인 실행 → 데이터셋 변환. 모델 호출 여부는 pipeline_args가 정한다."""
+    from rag.ingest.vlm_dataset import build_vlm_dataset
+
+    with pymupdf.open(pdf) as document:
+        if not document.is_pdf or document.needs_pass:
+            raise ValueError("암호가 없는 PDF 파일을 사용하세요.")
+        if not 1 <= document.page_count <= 300:
+            raise ValueError("PDF는 1~300페이지까지 업로드할 수 있습니다.")
+    run = output / "vlm_run"
+    command = [sys.executable, str(ROOT / "vlm/reportanchor_pipeline/run_pipeline.py"),
+               "--pdf", str(pdf), "--output", str(run), "--vlm-base-url", "http://127.0.0.1:11434",
+               *pipeline_args]
+    try:
+        process = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise ValueError("VLM 추출 시간이 초과되었습니다. --ingest-timeout을 늘리거나 범위를 줄이세요.") from None
+    if process.returncode:
+        raise ValueError("VLM 추출 파이프라인이 실패했습니다: " + (process.stderr or process.stdout)[-400:].strip())
+    native = save_result(extract_pdf(pdf), output / "extracted")
+    summary = build_vlm_dataset(run, output / "vlm_dataset", native_dir=native)
+    return dict(chunks="vlm_dataset/" + summary["chunks"], blocks="vlm_dataset/" + summary["blocks"],
+                page_count=summary["page_count"], chunk_count=summary["chunk_count"],
+                block_count=summary["block_count"], doc_id=summary["doc_id"], version=summary["version"],
+                no_native_text_pages=summary["no_native_text_pages"], extractor=summary["extractor"],
+                review_chunks=summary["review_chunks"])
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pdf", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--final-pdf", type=Path, help="추출 후 저장될 원본 PDF의 최종 로컬 경로")
+    parser.add_argument("--extractor", choices=("pymupdf", "vlm"), default="pymupdf")
+    parser.add_argument("--vlm-arg", action="append", default=[],
+                        help="run_pipeline.py에 그대로 넘길 인자. 예: --vlm-arg=--run-ocr")
+    parser.add_argument("--vlm-timeout", type=float, default=3600)
     args = parser.parse_args()
     try:
-        result = ingest(args.pdf, args.out, args.final_pdf)
+        if args.extractor == "vlm":
+            result = ingest_vlm(args.pdf, args.out, args.vlm_arg, args.vlm_timeout)
+        else:
+            result = ingest(args.pdf, args.out, args.final_pdf)
     except ValueError as error:
         print(json.dumps(dict(status="error", error=str(error)), ensure_ascii=False))
         return 2

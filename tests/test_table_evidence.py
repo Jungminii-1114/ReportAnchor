@@ -169,3 +169,18 @@ class TableEvidenceTests(unittest.TestCase):
                                              0, last.source_locator, last.block_length + 3)
         for item in (bad_delta, other_page, clipped):
             self.assertEqual(table_year_rows(item), [])
+
+
+class RequestCopyTests(unittest.TestCase):
+    def test_questions_and_requests_are_not_statements(self):
+        from rag.nodes._claim_guards import is_request_not_statement
+        question = "사업 계획과 예산을 구분해 요약하고, 경상운영비 표의 2024·2025 금액을 따로 적어줘."
+        for claim in (question, "2025년 경상운영비가 4,566백만원이라는 말이 맞아?",
+                      "경상운영비는 2025년에 총 4,566백만원으로 잡혀 있어?", "2025년 경상운영비를 알려줘.",
+                      "2025년 경상운영비는 5,000백만원이 맞지"):
+            with self.subTest(claim):
+                self.assertTrue(is_request_not_statement(claim, question))
+        for claim in ("2025년 경상운영비 총액은 4,566백만원이 맞습니다.", "2025년 경상운영비는 4,566백만원이다.",
+                      "경상운영비는 2024년 4,532백만원에서 2025년 4,566백만원으로 증가한다."):
+            with self.subTest(claim):
+                self.assertFalse(is_request_not_statement(claim, question))

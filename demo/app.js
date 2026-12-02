@@ -181,9 +181,11 @@ function renderMetadata(source) {
   $('metadata').replaceChildren();
   const fields = [['자료', info.title], ['문서 ID', info.document_id], ['문서 버전 · SHA-256', info.version],
     ['페이지 / 청크 / 블록', `${info.page_count} / ${info.chunk_count} / ${info.block_count}`],
-    ['추출 상태', 'PyMuPDF native text · 표 구조·OCR 정확도 미검증']];
+    ['추출 상태', info.extractor === 'nw-vlm-pipeline'
+      ? 'PyMuPDF·Docling·OCR/VLM 통합 추출 · OCR·VLM 결과는 미검증' : 'PyMuPDF native text · 표 구조·OCR 정확도 미검증']];
   if (source) {
     fields.push(['검색 청크', source.chunk_id], ['추출 검증 상태', source.verification_status]);
+    if (source.review_required) fields.push(['추출 검토', 'OCR·VLM으로 읽은 값이 포함됨 · 원문 이미지와 대조 필요']);
     if (typeof source.score === 'number') fields.push(['검색 점수', `${source.score.toFixed(4)} · 관련성 점수이며 확률이 아님`],
       ['원문 연결', `참조 블록 ${source.source_spans.length}개 · 복원 일치`]);
   }
@@ -305,11 +307,15 @@ function evidenceFeatures(text) {
   return {years, amounts, words};
 }
 function focusedHighlights(source, data, claim) {
-  if (data.kind === 'comparison') {
+  if (data.kind === 'comparison' && source.target_id) {
     const anchor = data.comparison_result.verified_values.find(value => value.target_id === source.target_id)?.anchors?.value;
     return anchor?.source_locator ? [{blockId:anchor.block_id, locator:anchor.source_locator}] : [];
   }
   const text = claim?.claim_text || (data.kind === 'search' ? data.query : '');
+  if (!text && source.review_required) {
+    const span = source.source_spans.find(item => item.source_locator?.type === 'pdf_page_bbox');
+    return span ? [{blockId:span.block_id, locator:span.source_locator}] : [];
+  }
   if (!text) return [];
   const {years, amounts, words} = evidenceFeatures(text);
   const terms = [...new Set([...words, ...(source.matched_tokens || [])])].filter(word => /^\p{L}{2,}$/u.test(word));
@@ -362,8 +368,19 @@ function selectSource(source, data, claim = null) {
 function addCitation(container, ref, data, source = data.sources.find(item => item.chunk_id === ref), claim = null) {
   if (!source) return;
   const button = element('button', undefined, 'citation-button'); button.type = 'button';
-  button.append(icon('file'), element('span', `${source.title} · p.${source.pages.join(', ')}`));
-  button.title = '원문 근거 보기'; button.addEventListener('click', () => selectSource(source, data, claim)); container.append(button);
+  button.append(icon('file'), element('span', `${source.title} · p.${source.pages.join(', ')}`
+    + (source.review_required ? ' · 추출 검토 필요' : '')));
+  button.title = source.review_required ? 'OCR·VLM으로 읽은 미검증 추출입니다. 원문 이미지와 대조하세요.' : '원문 근거 보기'; button.addEventListener('click', () => selectSource(source, data, claim)); container.append(button);
+}
+function appendReviewSources(article, data, cited = new Set()) {
+  const sources = data.sources.filter(source => source.review_required && !cited.has(source.chunk_id));
+  if (!sources.length) return;
+  const review = element('div', undefined, 'unconfirmed-box');
+  review.append(element('strong', '검토할 추출 근거'));
+  const citations = element('div', undefined, 'citation-row');
+  sources.forEach(source => addCitation(citations, source.chunk_id, data, source));
+  review.append(citations);
+  article.append(review);
 }
 function answerHeader(article, label, cls, elapsed) {
   const heading = element('div', undefined, 'assistant-heading');
@@ -429,6 +446,7 @@ function appendAnswer(data) {
   const article = element('article', undefined, 'assistant-message');
   if (data.kind === 'comparison') {
     appendComparison(article, data);
+    appendReviewSources(article, data);
   } else if (data.kind === 'workflow') {
     const result = data.workflow_result;
     const label = result.status === 'error' ? '실행 오류' : result.outcome === 'partial_answer' ? '부분 답변'
@@ -452,6 +470,7 @@ function appendAnswer(data) {
       box.append(element('p', item.reason));
       const citations = element('div', undefined, 'citation-row'); item.evidence_refs.forEach(ref => addCitation(citations, ref, data)); box.append(citations); article.append(box);
     });
+    appendReviewSources(article, data, new Set(result.unconfirmed_items.flatMap(item => item.evidence_refs)));
     if (result.evidence_incomplete) article.append(element('p', '일부 자료 수집이 누락되었어요. 확보한 근거 범위에서만 검토한 결과입니다.', 'evidence-warning'));
     article.append(element('p', data.generation.test_response ? '화면 검사에 사용한 모의 모델 응답입니다. 실제 사실 검증 결과가 아닙니다.'
       : '추출 원문과 대조한 결과입니다. 중요한 판단은 원문 근거를 함께 확인하세요.', 'answer-footnote'));
@@ -463,7 +482,7 @@ function appendAnswer(data) {
       : '이번 검색에서는 관련 근거를 찾지 못했어요. 문서 전체에 정보가 없다는 뜻은 아닙니다.', 'verified-claim'));
     data.sources.forEach(source => {
       const button = element('button', undefined, 'search-source');
-      button.append(element('strong', `${source.title} · p.${source.pages.join(', ')}`), element('p', source.text.slice(0,200)));
+      button.append(element('strong', `${source.title} · p.${source.pages.join(', ')}`), element('p', (source.review_required ? '추출 검토 필요 · ' : '') + source.text.slice(0,200)));
       button.addEventListener('click', () => selectSource(source, data)); article.append(button);
     });
   }
