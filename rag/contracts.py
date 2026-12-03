@@ -169,6 +169,7 @@ class EvidenceItem:
     table_context: dict | None = None
     # OCR·VLM으로 읽은 미검증 추출이 섞인 근거. 값은 인용할 수 있지만 원문 확인이 필요하다.
     review_required: bool = False
+    human_review: dict | None = None
 
 
 @dataclass
@@ -252,6 +253,7 @@ class ClaimVerification:
     verdict: Verdict
     reason: str
     evidence_refs: list[str]
+    source_refs: dict[str, list[dict]] = field(default_factory=dict)
 
 @dataclass
 class VerificationReport:

@@ -94,6 +94,15 @@ class DocumentQAWorkflowTests(WorkflowFixture):
         result = self.execute(reports=[self.report(["supported"], claims=self.claims[1:])])[0]["result"]
         self.assertEqual([c.claim_id for c in result.verified_claims], ["c2"])
 
+    def test_declarative_claim_quoted_in_question_is_still_verified(self):
+        statement = "2025년 사업비는 120백만원이다."
+        self.task = RoutedTask("request", f"보고서에 ‘{statement}’라고 적혀 있어?",
+                               self.task.document_scope, "bm25-baseline-v1", "fixed-context-v1")
+        self.claims[:] = [DraftClaim("c1", statement, ["source"])]
+        state, *_, verification = self.execute(reports=[self.report(["supported"])])
+        verification.assert_called_once()
+        self.assertEqual([claim.claim_text for claim in state["result"].verified_claims], [statement])
+
     def test_conflicting_supported_amounts_are_not_confirmed(self):
         self.claims[:] = [DraftClaim("c1", "경상운영비의 2024년 금액은 2,607백만원이다.", ["source"]),
                           DraftClaim("c2", "경상운영비는 2024년 4,532백만원이다.", ["source"]),

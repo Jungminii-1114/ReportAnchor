@@ -25,17 +25,9 @@ _QUESTION_END = re.compile(
     r"(?:알려|적어|요약해|보여|확인해|정리해|찾아|비교해|계산해|설명해|구분해)\s*(?:줘|주세요|줄래|줄래요|봐)\s*[.!]?)\s*$")
 
 
-def is_request_not_statement(claim_text: str, question: str | None = None) -> bool:
-    """모델이 사용자의 질문·요청을 그대로 주장으로 옮겼는지 확인한다."""
-    text = claim_text.strip()
-    if _QUESTION_END.search(text):
-        return True
-    if question:
-        plain = lambda value: re.sub(r"[\s.,!?？·]", "", value)
-        claim, asked = plain(text), plain(question)
-        if claim and (claim == asked or (len(claim) >= 12 and claim in asked)):
-            return True
-    return False
+def is_request_not_statement(claim_text: str) -> bool:
+    """질문·요청 어미를 검사한다. 질문 속에 인용된 평서문은 허용한다."""
+    return bool(_QUESTION_END.search(claim_text.strip()))
 
 
 def asserted_fact(claim_text: str) -> str:

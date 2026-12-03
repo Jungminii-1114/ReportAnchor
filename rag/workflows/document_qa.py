@@ -81,14 +81,15 @@ class DocumentQAWorkflow:
     def __init__(self, retriever: BM25Retriever, chunk_lookup: dict, block_lookup: dict,
                  draft_node: DraftAnswerNode, *, verifier: VerifyGroundingNode | None = None,
                  top_k: int = 3, retrieval_profile: str = "bm25-baseline-v1",
-                 context_profiles: dict[str, ContextExpansionConfig] | None = None):
+                 context_profiles: dict[str, ContextExpansionConfig] | None = None, human_approvals=None):
         if type(top_k) is not int or top_k < 1:
             raise ValueError("top_k는 양의 정수여야 합니다.")
         self.retriever = retriever
         self.chunk_lookup = chunk_lookup
         self.block_lookup = block_lookup
+        self.human_approvals = human_approvals or {}
         self.draft_node = draft_node
-        self.verifier = verifier if verifier is not None else VerifyGroundingNode(draft_node.client)
+        self.verifier = verifier if verifier is not None else VerifyGroundingNode(draft_node.client, source_blocks=block_lookup)
         self.top_k = top_k
         self.retrieval_profile = retrieval_profile
         self.context_profiles = (dict(context_profiles) if context_profiles is not None
@@ -160,7 +161,7 @@ class DocumentQAWorkflow:
         task = state["task"]
         result = get_source_context(state["n01"].data, self.chunk_lookup, self.block_lookup,
             document_scope=task.document_scope, config=self.context_profiles[task.context_profile],
-            context_profile_ref=task.context_profile)
+            context_profile_ref=task.context_profile, human_approvals=self.human_approvals)
         result = _checked(result, EvidenceBundle, task.request_ref)
         if result.status != "error":
             allowed = {(ref.document_id, ref.document_version) for ref in task.document_scope}
@@ -200,7 +201,7 @@ class DocumentQAWorkflow:
                 result = _contract_error()
         if result.status != "error" and not revision:
             # 질문을 그대로 옮긴 문장은 답이 아니다. 검증 대상에서 빼고 미응답으로 남긴다.
-            copied = [c for c in result.data.claims if is_request_not_statement(c.claim_text, task.question)]
+            copied = [c for c in result.data.claims if is_request_not_statement(c.claim_text)]
             if copied:
                 kept = [c for c in result.data.claims if c not in copied]
                 draft = ReviewDraft(result.data.request_ref, kept, [*result.data.unanswered_items,
@@ -307,7 +308,8 @@ class DocumentQAWorkflow:
                 elif check.verdict == Verdict.SUPPORTED:
                     verified.append(VerifiedClaim(claim.claim_id, claim.claim_text, check.verdict,
                         check.reason, list(check.evidence_refs), [EvidenceSource(item.chunk_id,
-                        item.document_id, item.document_version, deepcopy(item.source_refs), item.context_truncated,
+                        item.document_id, item.document_version, deepcopy(check.source_refs.get(item.chunk_id, item.source_refs)),
+                        item.context_truncated,
                         item.review_required)
                         for item in (sources[ref] for ref in check.evidence_refs)]))
                 else:

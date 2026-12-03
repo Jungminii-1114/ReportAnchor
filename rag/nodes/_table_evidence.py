@@ -2,6 +2,7 @@
 import re
 from collections import deque
 from dataclasses import dataclass
+from fractions import Fraction
 
 from rag.contracts import EvidenceItem
 
@@ -15,7 +16,11 @@ _ROW = re.compile(r"([가-힣A-Za-z][가-힣A-Za-z0-9 ()·/\-]{0,45})\n(" + _AMO
 
 
 def table_year_rows(item: EvidenceItem) -> list[dict]:
-    """Expose cells only for whole blocks following a unit, row header and year pair.
+    return [row for row, *_ in source_table_year_rows(item)]
+
+
+def source_table_year_rows(item: EvidenceItem):
+    """Expose cells and their original blocks for complete two-year rows.
 
     Both original year labels and amounts are retained. The printed difference checks
     column order. Page breaks, partial blocks and unexplained text end the table.
@@ -42,37 +47,39 @@ def table_year_rows(item: EvidenceItem) -> list[dict]:
                           if line.strip())
         header = _HEADER.fullmatch(block)
         if header:
-            units = [_UNIT.fullmatch(line) for line in preceding]
-            units = [candidate[1] for candidate in units if candidate is not None]
-            section = next((m[1] for line in reversed(preceding) if (m := _SECTION.fullmatch(line))), None)
+            units = [(match[1], source) for line, source in preceding if (match := _UNIT.fullmatch(line))]
+            section = next(((match[1], source) for line, source in reversed(preceding)
+                            if (match := _SECTION.fullmatch(line))), None)
             years = header.groups()
             if (section and len(units) == 1 and len(set(years)) == 2
-                    and any("".join(line.split()) == "구분" for line in preceding)):
-                active = (section, units[0], years)
+                    and any("".join(line.split()) == "구분" for line, _ in preceding)):
+                active = section, units[0], years, span
             else:
                 active = None
         elif active and (row := _ROW.fullmatch(block)):
             label, before, after, change = row.groups()
             difference = int(change.replace(",", "").replace("−", "-").replace("△", "-"))
             if int(after.replace(",", "")) - int(before.replace(",", "")) == difference:
-                section, unit, years = active
-                rows.append(dict(pdf_page=page, table_section=section,
-                    row_label="".join(label.split()) if all(len(part) == 1 for part in label.split()) else label,
-                    unit=unit, year_values=dict(zip(years, (before, after)))))
+                (section, section_span), (unit, unit_span), years, header_span = active
+                row = dict(pdf_page=page, table_section=section,
+                           row_label="".join(label.split()) if all(len(part) == 1 for part in label.split()) else label,
+                           unit=unit, year_values=dict(zip(years, (before, after))))
+                rows.append((row, section_span, unit_span, header_span, span))
                 if len(rows) >= 24:
                     break
             else:
                 active = None
         else:
             active = None
-        preceding.append(block)
+        preceding.append((block, span))
     return rows
 
 
 _CITATION_REQUEST = re.compile(
     r"(?:몇\s*페이지[, ]*\s*)?(?:어디에\s*있는지\s*)?(?:원문\s*)?근거(?:\s*페이지)?(?:와\s*함께|도|를|까지)?\s*(?:알려줘|보여줘|알려주세요)[.!?]?"
 )
-_LOOKUP_END = re.compile(r"(?:는|은|이|가)?\s*(?:얼마(?:인가요|인가|야|인지)?|몇\s*백만원|알려줘|알려주세요)?\s*[?？.]?$")
+_QUERY_PREFIX = re.compile(r"^(?:문서에\s+(?:나온|적힌)\s+|원문에\s+(?:나온|적힌)\s+)")
+_LOOKUP_END = re.compile(r"(?:는|은|이|가|을|를)?\s*(?:얼마(?:인가요|인가|야|인지)?|몇\s*백만원|알려\s*(?:줘|주세요))?\s*[?？.]?$")
 _QUERY_YEAR = re.compile(r"^((?:19|20)\d{2}|[’'‘]\d{2})\s*년(?:도)?\s*")
 _LOOKUP_TOPIC = re.compile(r"[가-힣A-Za-z0-9· ]{1,80}")
 
@@ -82,14 +89,17 @@ _TOTAL_ROW = re.compile(r"(" + _TOTAL_TABLE_YEAR + r")년\s+(.+?)\s*\(A\+B\)\n("
 _BASE_ROW = re.compile(r"(" + _TOTAL_TABLE_YEAR + r")년\s+(.+?)\s*\(A\)\n(" + _AMOUNT + r")")
 _CHANGE_ROW = re.compile(r"합\s*계\s*\(B\)\n([+−\-△]?" + _AMOUNT + r")")
 _CURRENCY_UNIT = r"(?:백만원|천원|억원|원)"
+_CURRENCY_SCALE = {"원": 1, "천원": 1000, "백만원": 10**6, "억원": 10**8}
+_DECIMAL_AMOUNT = rf"{_AMOUNT}(?:\.\d+)?"
 _TOTAL_CLAIM = re.compile(
     rf"({_TOTAL_TABLE_YEAR})년\s+(.+?)\s+총액(?:은|이)\s*"
-    rf"(?:(?P<rejected>{_AMOUNT})\s*(?P<rejected_unit>{_CURRENCY_UNIT})이 아니라\s*)?"
-    rf"(?P<amount>{_AMOUNT})\s*(?P<unit>{_CURRENCY_UNIT})(?:입니다|이다|이 맞습니다)[.]?"
+    rf"(?:(?P<rejected>{_DECIMAL_AMOUNT})\s*(?P<rejected_unit>{_CURRENCY_UNIT})이 아니라\s*)?"
+    rf"(?P<amount>{_DECIMAL_AMOUNT})\s*(?P<unit>{_CURRENCY_UNIT})(?:입니다|이다|이 맞습니다)[.]?"
 )
 _TOTAL_CHECK_QUESTION = re.compile(
-    rf"([가-힣A-Za-z0-9· ]{{1,80}}?)(?:은|는|이|가)\s*({_AMOUNT})\s*({_CURRENCY_UNIT})"
-    r"(?:이라는|라는)\s*(?:말이\s*맞(?:아|나요|습니까)|게\s*맞(?:아|나요|습니까)|사실이(?:야|에요|맞나요))[?？]?"
+    rf"([가-힣A-Za-z0-9· ]{{1,80}}?)(?:은|는|이|가)\s*({_DECIMAL_AMOUNT})\s*({_CURRENCY_UNIT})"
+    r"(?:(?:이라는|라는)\s*(?:말이\s*맞(?:아|나요|습니까)|게\s*맞(?:아|나요|습니까)|사실이(?:야|에요|맞나요))"
+    r"|(?:이|가)?\s*맞(?:아|지|나요|습니까))[?？]?"
 )
 _SOURCE_CHECK_REQUEST = re.compile(r"원문(?:으로|에서)\s*확인(?:해\s*줘|해\s*주세요)[.!?]?")
 
@@ -159,25 +169,29 @@ def find_explicit_total(year: str, topic: str, items: list[EvidenceItem]) -> Exp
 
 def find_row_value(year: int, topic: str, items: list[EvidenceItem]) -> list[tuple[str, str]]:
     """표 구역과 행 이름까지 적은 항목의 해당 연도 (금액, 단위)."""
+    return [(amount, row["unit"]) for item, row in _matching_rows(topic, items)
+            for label, amount in row["year_values"].items() if _full_year(label, item) == year]
+
+
+def _full_year(label: str, item: EvidenceItem) -> int:
+    digits = label.strip("’'‘년")
+    return int(digits) if len(digits) == 4 else two_digit_century(item.context_text) * 100 + int(digits)
+
+
+def _matching_rows(topic: str, items: list[EvidenceItem]):
     compact = "".join(topic.split())
-    found = []
     for item in items:
-        century = two_digit_century(item.context_text)
         for row in table_year_rows(item):
             phrase = "".join((row["table_section"] + row["row_label"]).split())
             if not compact.endswith(phrase):
                 continue
             prefix = compact[:-len(phrase)]
-            page_text = " ".join(item.context_text[s.context_start:s.context_end] for s in item.context_spans
-                                 if s.source_locator.get("pdf_page") == row["pdf_page"])
-            if prefix and (len(prefix) < 2
-                           or prefix not in "".join(page_text.split()).partition(row["table_section"])[0]):
-                continue
-            for label, amount in row["year_values"].items():
-                digits = label.strip("’'‘년")
-                if int(digits if len(digits) == 4 else f"{century}{digits}") == year:
-                    found.append((amount, row["unit"]))
-    return found
+            page_text = "".join(item.context_text[span.context_start:span.context_end]
+                                for span in item.context_spans
+                                if span.source_locator.get("pdf_page") == row["pdf_page"])
+            scope = "".join(page_text.split()).partition(row["table_section"])[0]
+            if not prefix or (len(prefix) >= 2 and prefix in scope):
+                yield item, row
 
 
 _ANNUAL_VALUE = rf"({_TOTAL_TABLE_YEAR})년\s+({_AMOUNT})\s*({_CURRENCY_UNIT})"
@@ -215,8 +229,56 @@ def find_annual_summary_total(year: str, topic: str, items: list[EvidenceItem]) 
     return next(iter(matches.values())) if len(matches) == 1 else None
 
 
+def _disbursement_total(year: str, topic: str, items: list[EvidenceItem]) -> ExplicitTableTotal | None:
+    """Use only a complete disbursement table with an explicit matching sum row."""
+    matches = {}
+    for item in items:
+        rows = list(source_table_year_rows(item))
+        totals = {(section.block_id, row["unit"], tuple(row["year_values"].items()))
+                  for row, section, *_ in rows if row["row_label"] == "합계"}
+        for row, section, *_ in rows:
+            if (re.sub(r"\s+", "", row["table_section"]) != "지출계획"
+                    or row["row_label"].replace(" ", "") != topic.replace(" ", "")
+                    or (section.block_id, row["unit"], tuple(row["year_values"].items())) not in totals):
+                continue
+            for label, value in row["year_values"].items():
+                if _full_year(label, item) == _full_year(year, item):
+                    key = (item.document_id, item.document_version, _integer(value), row["unit"])
+                    matches.setdefault(key, ExplicitTableTotal(item.chunk_id, row["pdf_page"], value, row["unit"]))
+    return next(iter(matches.values())) if len(matches) == 1 else None
+
+
+def _known_total(year, topic, items):
+    return (find_explicit_total(year, topic, items) or find_annual_summary_total(year, topic, items)
+            or _disbursement_total(year, topic, items))
+
+
+_SUMMARY_AND_AMOUNTS = re.compile(
+    rf"(.{{1,140}}?(?:요약|정리)하고)\s*,?\s*([가-힣A-Za-z· ]{{1,65}}?)\s+표의\s+"
+    rf"({_TOTAL_TABLE_YEAR})(?:년)?\s*(?:[·,]|와|과|및)\s*({_TOTAL_TABLE_YEAR})(?:년)?\s*"
+    r"금액(?:을|도)?\s*(?:따로|각각)\s*(?:적어|알려|보여)\s*(?:줘|주세요)[.!?]?"
+)
+
+
+def _summary_with_amounts(question, items):
+    match = _SUMMARY_AND_AMOUNTS.fullmatch(question.strip())
+    if not match or match[3] == match[4]:
+        return None
+    summary, metric, *years = match.groups()
+    claims, missing = [], [summary.removesuffix("하고") + " 범위는 별도 확인이 필요합니다."]
+    for year in years:
+        total = _known_total(year, metric, items)
+        if total:
+            claims.append((f"{year}년 {metric} 총액은 {total.amount}{total.unit}입니다.", total.chunk_id))
+        else:
+            missing.append(f"{year}년 {metric} 총액은 확보한 근거에서 확인할 수 없습니다.")
+    return (claims, missing) if claims else None
+
+
 def direct_total_lookups(question: str, items: list[EvidenceItem]) -> tuple[list[tuple[str, str]], list[str]] | None:
     """Use exact period-and-item evidence for compound total questions."""
+    if partial := _summary_with_amounts(question, items):
+        return partial
     main = re.fullmatch(r"(.+?)\s+각각\s+(?:알려줘|알려주세요|보여줘)[.?!]?", question.strip())
     if not main:
         return None
@@ -230,7 +292,7 @@ def direct_total_lookups(question: str, items: list[EvidenceItem]) -> tuple[list
     claims, missing = [], []
     for match in parsed:
         year, topic = match.groups()
-        total = find_explicit_total(year, topic, items) or find_annual_summary_total(year, topic, items)
+        total = _known_total(year, topic, items)
         label = f"{year}년 {topic} 총액"
         if total is None:
             missing.append(f"{label}은 확보한 근거에서 확인할 수 없습니다.")
@@ -249,14 +311,71 @@ def verify_explicit_table_total(claim: str, item: EvidenceItem) -> tuple[bool, s
     if total is None:
         total = find_annual_summary_total(year, topic, [item])
         location = f"{topic} 증감 요약"
-    if total is None or total.unit != match["unit"]:
+    if total is None:
+        total = _disbursement_total(year, topic, [item])
+        location = f"지출계획의 {topic} 합계"
+    if total is None:
         return None
-    correct = _integer(match["amount"]) == _integer(total.amount)
+    actual = _won(total.amount, total.unit)
+    correct = _won(match["amount"], match["unit"]) == actual
     if match["rejected"] is not None:
-        if match["rejected_unit"] != total.unit:
-            return None
-        correct = correct and _integer(match["rejected"]) != _integer(total.amount)
+        correct = correct and _won(match["rejected"], match["rejected_unit"]) != actual
     return correct, f"PDF {total.pdf_page}쪽 원문의 {year}년 {location} 값은 {total.amount}{total.unit}이다."
+
+
+def _won(amount: str, unit: str) -> Fraction:
+    return Fraction(amount.replace(",", "")) * _CURRENCY_SCALE[unit]
+
+
+_ROW_CLAIM = re.compile(
+    rf"({_TOTAL_TABLE_YEAR})년\s+(.+?)\s+금액은\s+({_AMOUNT})\s*({_CURRENCY_UNIT})이다[.]?"
+)
+
+
+def verify_explicit_table_row(claim: str, item: EvidenceItem) -> tuple[bool, str] | None:
+    match = _ROW_CLAIM.fullmatch(claim.strip())
+    if not match:
+        return _verify_row_change(claim, item)
+    year, topic, amount, unit = match.groups()
+    actual = {(_won(value, source_unit), value, source_unit)
+              for value, source_unit in find_row_value(_full_year(year, item), topic, [item])}
+    if len(actual) != 1:
+        return None
+    actual_won, actual_value, actual_unit = next(iter(actual))
+    return _won(amount, unit) == actual_won, f"원문의 {year}년 {topic} 행 값은 {actual_value}{actual_unit}이다."
+
+
+_ROW_CHANGE_QUESTION = re.compile(
+    rf"(?P<topic>[가-힣A-Za-z· ]{{1,75}}?)(?:은|는|이|가)\s*"
+    rf"(?P<earlier>{_TOTAL_TABLE_YEAR})년(?:과|와|에서)\s+(?P<later>{_TOTAL_TABLE_YEAR})년에?\s+"
+    r"각각\s+얼마(?:이고|였고|고)[, ]+\s*얼마나\s*(?:줄었어|늘었어|변했어|증가했어|감소했어)[?？]?"
+)
+_ROW_CHANGE = re.compile(
+    rf"({_TOTAL_TABLE_YEAR})년 대비 ({_TOTAL_TABLE_YEAR})년 (.+?) 증감액은 "
+    rf"(-?{_AMOUNT})({_CURRENCY_UNIT})이다[.]?"
+)
+
+
+def _row_pair(earlier, later, topic, items):
+    found = {}
+    for item, row in _matching_rows(topic, items):
+        years = {_full_year(label, item): (label, value) for label, value in row["year_values"].items()}
+        a, b = _full_year(earlier, item), _full_year(later, item)
+        if a >= b or a not in years or b not in years:
+            continue
+        before, after = years[a], years[b]
+        key = (item.document_id, item.document_version, a, b, before[1], after[1], row["unit"])
+        found.setdefault(key, (item, before, after, row["unit"]))
+    return next(iter(found.values())) if len(found) == 1 else None
+
+
+def _verify_row_change(claim, item):
+    if (match := _ROW_CHANGE.fullmatch(claim.strip())) and (pair := _row_pair(*match.groups()[:3], [item])):
+        _, before, after, unit = pair
+        change = _integer(after[1]) - _integer(before[1])
+        return (_won(match[4], match[5]) == _won(str(change), unit),
+                f"원문의 두 연도 행 값 {before[1]}{unit}, {after[1]}{unit}을 대조했다.")
+    return None
 
 
 def direct_table_values(question: str, items: list[EvidenceItem]) -> list[tuple[str, str]]:
@@ -265,54 +384,53 @@ def direct_table_values(question: str, items: list[EvidenceItem]) -> list[tuple[
     if not queries or any(not (_CITATION_REQUEST.fullmatch(tail) or _SOURCE_CHECK_REQUEST.fullmatch(tail))
                           for tail in queries[1:]):
         return []
-    query = queries[0].removeprefix("문서에 나온 ")
-    if not re.search(r"얼마|알려|[?？]$", query):
-        return []
+    query = _QUERY_PREFIX.sub("", queries[0], count=1)
+    if (change := _ROW_CHANGE_QUESTION.fullmatch(query)) and (
+        pair := _row_pair(change["earlier"], change["later"], change["topic"], items)
+    ):
+        item, before, after, unit = pair
+        topic = change["topic"]
+        delta = _integer(after[1]) - _integer(before[1])
+        return [(f"{label} {topic} 금액은 {amount}{unit}이다.", item.chunk_id)
+                for label, amount in (before, after)] + [
+            (f"{before[0]} 대비 {after[0]} {topic} 증감액은 {delta:,}{unit}이다.", item.chunk_id),
+        ]
     year = _QUERY_YEAR.match(query)
     if year:
         query = query[year.end():]
     if year and (assertion := _TOTAL_CHECK_QUESTION.fullmatch(query)):
         topic, proposed_amount, proposed_unit = assertion.groups()
         topic = topic.strip().removesuffix(" 총액")
-        total = find_explicit_total(year[1], topic, items)
-        if total is not None and proposed_unit == total.unit:
+        total = _known_total(year[1], topic, items)
+        if total is not None:
             prefix = f"{year[1]}년 {topic} 총액은 "
             actual = f"{total.amount}{total.unit}"
-            if _integer(proposed_amount) == _integer(total.amount):
+            if _won(proposed_amount, proposed_unit) == _won(total.amount, total.unit):
                 answer = f"{prefix}{actual}이 맞습니다."
             else:
                 answer = f"{prefix}{proposed_amount}{proposed_unit}이 아니라 {actual}입니다."
             return [(answer, total.chunk_id)]
-    topic = _LOOKUP_END.sub("", query).strip()
+    if not re.search(r"얼마|알려|[?？]$", query):
+        return []
+    if not (ending := _LOOKUP_END.search(query)):
+        return []
+    topic = query[:ending.start()].strip()
     if not _LOOKUP_TOPIC.fullmatch(topic):
         return []
     if year and topic.endswith(" 총액"):
-        total = find_explicit_total(year[1], topic.removesuffix(" 총액"), items)
+        metric = topic.removesuffix(" 총액")
+        total = _known_total(year[1], metric, items)
         if total is not None:
             return [(f"{year[1]}년 {topic}은 {total.amount}{total.unit}입니다.", total.chunk_id)]
-    compact_topic = "".join(topic.split())
+    topic = topic.removesuffix(" 금액")
     matches = {}
-    for item in items:
-        for row in table_year_rows(item):
-            row_phrase = "".join((row["table_section"] + row["row_label"]).split())
-            if not compact_topic.endswith(row_phrase):
-                continue
-            prefix = compact_topic[:-len(row_phrase)]
-            page_text = " ".join(item.context_text[s.context_start:s.context_end] for s in item.context_spans
-                                if s.source_locator.get("pdf_page") == row["pdf_page"])
-            scope = "".join(page_text.split()).partition(row["table_section"])[0]
-            if prefix and (len(prefix) < 2 or prefix not in scope):
-                continue
-            identity = (item.document_id, item.document_version, row["pdf_page"], row_phrase,
-                        tuple(row["year_values"].items()), row["unit"])
-            matches.setdefault(identity, (item.chunk_id, row))
+    for item, row in _matching_rows(topic, items):
+        identity = (item.document_id, item.document_version, row["pdf_page"], row["table_section"],
+                    row["row_label"], tuple(row["year_values"].items()), row["unit"])
+        matches.setdefault(identity, (item, row))
     if len(matches) != 1:
         return []
-    chunk_id, row = next(iter(matches.values()))
-    answer = []
-    for label, amount in row["year_values"].items():
-        if year:
-            if label.strip("’'‘년") != year[1].strip("’'‘"):
-                continue
-        answer.append((f"{label} {topic} 금액은 {amount}{row['unit']}이다.", chunk_id))
-    return answer
+    item, row = next(iter(matches.values()))
+    return [(f"{label} {topic} 금액은 {amount}{row['unit']}이다.", item.chunk_id)
+            for label, amount in row["year_values"].items()
+            if not year or _full_year(label, item) == _full_year(year[1], item)]

@@ -4,7 +4,10 @@ import unittest
 from unittest.mock import patch
 
 from rag.contracts import ContextSpan, DraftClaim, EvidenceBundle, EvidenceItem, ReviewDraft, Verdict
-from rag.nodes._table_evidence import direct_table_values, table_year_rows, verify_explicit_table_total
+from rag.nodes._table_evidence import (
+    direct_table_values, direct_total_lookups, table_year_rows, verify_explicit_table_row,
+    verify_explicit_table_total,
+)
 from rag.nodes.draft_answer import DraftAnswerNode
 from rag.nodes.verify_grounding import VerifyGroundingNode
 
@@ -58,6 +61,31 @@ class TableEvidenceTests(unittest.TestCase):
         self.assertEqual(direct_table_values("인건비 조달재원 출연금은?", [item]), [])
         self.assertEqual(direct_table_values("경상운영비 조달재원 출연금이 얼마나 증가했어?", [item]), [])
 
+    def test_row_questions_keep_year_and_check_signed_change(self):
+        item = evidence(("경상운영비 운영 계획", 109), *self.header,
+                        ("기타수입\n60\n39\n△21 ∘ 준비금 감액", 109))
+        topic = "경상운영비 조달재원 기타수입"
+        question = f"{topic}은 2024년과 2025년에 각각 얼마이고 얼마나 줄었어?"
+        claims = direct_table_values(question, [item])
+        self.assertEqual(len(claims), 3)
+        self.assertIn("-21백만원", claims[2][0])
+        for claim, _ in claims:
+            self.assertTrue(verify_explicit_table_row(claim, item)[0])
+        self.assertFalse(verify_explicit_table_row(claims[2][0].replace("-21", "21"), item)[0])
+        self.assertFalse(verify_explicit_table_row(claims[1][0].replace("39", "60"), item)[0])
+
+    def test_summary_request_gets_only_the_explicit_table_amounts(self):
+        item = evidence(("❍지출계획", 109), *self.header[1:],
+                        ("경상운영비\n4,532\n4,566\n34", 109), ("합 계\n4,532\n4,566\n34", 109))
+        question = "사업 계획과 예산을 구분해 요약하고, 경상운영비 표의 2024·2025 금액을 따로 적어줘."
+        values, pending = direct_total_lookups(question, [item])
+        self.assertEqual([value for value, _ in values],
+                         ["2024년 경상운영비 총액은 4,532백만원입니다.", "2025년 경상운영비 총액은 4,566백만원입니다."])
+        self.assertEqual(len(pending), 1)
+        self.assertIn("요약", pending[0])
+        for claim, _ in values:
+            self.assertTrue(verify_explicit_table_total(claim, item)[0])
+
     def test_explicit_total_from_a_plus_b_row(self):
         blocks = (
             ("(단위 : 백만원)", 112), ("구 분\n금 액\n비 고", 112),
@@ -85,9 +113,42 @@ class TableEvidenceTests(unittest.TestCase):
         self.assertEqual(result.data.checks[0].verdict, Verdict.CONTRADICTED)
 
         self.assertIsNone(verify_explicit_table_total(claim.replace("2025", "2024"), item))
-        self.assertIsNone(verify_explicit_table_total(claim.replace("백만원", "억원"), item))
+        self.assertFalse(verify_explicit_table_total(claim.replace("백만원", "억원"), item)[0])
+        self.assertTrue(verify_explicit_table_total(claim.replace("4,566백만원", "45.66억원"), item)[0])
         self.assertIsNone(verify_explicit_table_total(claim, evidence(*blocks[:-1], (blocks[-1][0], 113))))
         self.assertIsNone(verify_explicit_table_total(claim, evidence(*blocks[:-2], ("합 계(B)\n+35", 112), blocks[-1])))
+
+
+    def test_independent_verifier_checks_plain_amount_without_asking_model(self):
+        text = "2025년 사업비는 120백만원이다."
+        item = evidence((text, 7), ("2025년 시설비는 300백만원이다.", 7))
+        item.source_refs = [{"block_id": "0"}]
+        raw = {s.block_id: dict(doc_id="doc", version_sha256="v1", pdf_page=7,
+                               text=item.context_text[s.context_start:s.context_end],
+                               source_locator=s.source_locator) for s in item.context_spans}
+        claim = DraftClaim("c", "사업비는 2025년에 1.2억원으로 잡혀 있어", ["chunk"])
+        verifier = VerifyGroundingNode(DraftAnswerNode("mock", "http://localhost:11434").client, source_blocks=raw)
+        with patch.object(verifier, "_call_model", side_effect=AssertionError("model called")):
+            result = verifier.run("r", ReviewDraft("r", [claim], []), EvidenceBundle("r", [item], "p"))
+            self.assertEqual(result.data.checks[0].verdict, Verdict.SUPPORTED)
+            self.assertEqual(result.diagnostics["verify_source_amount"].count, 1)
+            anchor, = result.data.checks[0].source_refs["chunk"]
+            self.assertTrue(anchor["verified_anchor"])
+            self.assertEqual(anchor["block_id"], "0")
+            raw["0"]["text"] = text.replace("120", "900")
+            result = verifier.run("r", ReviewDraft("r", [claim], []), EvidenceBundle("r", [item], "p"))
+            self.assertEqual(result.data.checks[0].verdict, Verdict.INSUFFICIENT)
+            self.assertFalse(result.data.checks[0].source_refs)
+
+    def test_independent_verifier_holds_conflicting_matching_original_values(self):
+        item = evidence(("2025년 사업비는 120백만원이다.", 7), ("2025년 사업비는 130백만원이다.", 8))
+        item.source_refs = [{"block_id": "0"}]
+        claim = DraftClaim("c", "2025년 사업비는 120백만원이다.", ["chunk"])
+        verifier = VerifyGroundingNode(DraftAnswerNode("mock", "http://localhost:11434").client)
+        with patch.object(verifier, "_call_model", side_effect=AssertionError("model called")):
+            result = verifier.run("r", ReviewDraft("r", [claim], []), EvidenceBundle("r", [item], "p"))
+            self.assertEqual(result.data.checks[0].verdict, Verdict.INSUFFICIENT)
+            self.assertIn("서로 충돌", result.data.checks[0].reason)
 
     def test_total_confirmation_checks_proposed_value_and_cites_actual_row(self):
         item = evidence(
@@ -105,7 +166,8 @@ class TableEvidenceTests(unittest.TestCase):
 
         bad_exclusion = "2025년 연구비 총액은 150백만원이 아니라 150백만원입니다."
         self.assertFalse(verify_explicit_table_total(bad_exclusion, item)[0])
-        self.assertEqual(direct_table_values("2025년 연구비가 500억원이라는 말이 맞아?", [item]), [])
+        self.assertEqual(direct_table_values("2025년 연구비가 500억원이라는 말이 맞아?", [item]),
+                         [("2025년 연구비 총액은 500억원이 아니라 150백만원입니다.", "chunk")])
         self.assertEqual(direct_table_values("2025년 연구비가 500백만원이라는 말이 맞아?", []), [])
 
     def test_two_digit_year_is_not_bound_to_requested_century(self):
@@ -179,8 +241,8 @@ class RequestCopyTests(unittest.TestCase):
                       "경상운영비는 2025년에 총 4,566백만원으로 잡혀 있어?", "2025년 경상운영비를 알려줘.",
                       "2025년 경상운영비는 5,000백만원이 맞지"):
             with self.subTest(claim):
-                self.assertTrue(is_request_not_statement(claim, question))
+                self.assertTrue(is_request_not_statement(claim))
         for claim in ("2025년 경상운영비 총액은 4,566백만원이 맞습니다.", "2025년 경상운영비는 4,566백만원이다.",
                       "경상운영비는 2024년 4,532백만원에서 2025년 4,566백만원으로 증가한다."):
             with self.subTest(claim):
-                self.assertFalse(is_request_not_statement(claim, question))
+                self.assertFalse(is_request_not_statement(claim))

@@ -29,7 +29,8 @@ from urllib.parse import urlsplit
 
 
 from rag.nodes._claim_guards import withhold_reason
-from rag.nodes._table_evidence import table_year_rows, verify_explicit_table_total
+from rag.nodes._source_amounts import verify_source_amount
+from rag.nodes._table_evidence import table_year_rows
 from rag.contracts import (
     ClaimVerification,
     DraftClaim,
@@ -49,8 +50,9 @@ from rag.llm.response_schemas import verification_response_schema
 class VerifyGroundingNode:
     """한 번의 주장 검증을 담당한다. 반복 실행은 상위 T-01의 책임이다."""
 
-    def __init__(self, client: OllamaClient) -> None:
+    def __init__(self, client: OllamaClient, *, source_blocks=None) -> None:
         self.client = client
+        self.source_blocks = source_blocks
 
     def run(self, request_ref: str, draft: ReviewDraft,
             evidence_bundle: EvidenceBundle) -> NodeResult[VerificationReport]:
@@ -104,7 +106,7 @@ class VerifyGroundingNode:
         failures: dict[str, list[FailedItem]] = {step: [] for step in stages}
         checks: list[ClaimVerification] = []
         failed_items: list[FailedItem] = []
-        explicit_total_checks = 0
+        source_amount_checks = 0
 
         def record_failure(step, claim, code, retryable=False, *, required=True):
             item = FailedItem(claim.claim_id, code, retryable)
@@ -125,13 +127,9 @@ class VerifyGroundingNode:
                     "미검증 추출을 원문 이미지에서 대조해야 합니다.", list(claim.evidence_refs)))
                 continue
 
-            total_check = (verify_explicit_table_total(claim.claim_text, evidence[0])
-                           if len(evidence) == 1 else None)
-            if total_check is not None:
-                matches_amount, reason = total_check
-                verdict = Verdict.SUPPORTED if matches_amount else Verdict.CONTRADICTED
-                checks.append(ClaimVerification(claim.claim_id, verdict, reason, [evidence[0].chunk_id]))
-                explicit_total_checks += 1
+            if check := verify_source_amount(claim, evidence, self.source_blocks):
+                checks.append(check)
+                source_amount_checks += 1
                 continue
 
             try:
@@ -182,8 +180,8 @@ class VerifyGroundingNode:
                             else "MULTIPLE_ITEM_ERRORS") if errors else None,
                 reason="항목별 오류는 failed_items를 확인하세요." if errors else None,
             )
-        if explicit_total_checks:
-            diagnostics["verify_explicit_table_total"] = StepDiagnostic("success", count=explicit_total_checks)
+        if source_amount_checks:
+            diagnostics["verify_source_amount"] = StepDiagnostic("success", count=source_amount_checks)
         return self._build_report(
             request_ref, checks=checks, failed_items=failed_items,
             diagnostics=diagnostics, eligible_count=len(eligible),

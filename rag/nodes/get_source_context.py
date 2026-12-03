@@ -227,6 +227,7 @@ def get_source_context(
     document_scope: list[DocumentRef],
     config: ContextExpansionConfig | None = None,
     context_profile_ref: str | None = None,
+    human_approvals: Mapping[str, dict] | None = None,
 ) -> NodeResult[EvidenceBundle]:
     """One retrieval chunk produces one evidence item; overlapping items stay separate."""
     diagnostics = {}
@@ -290,27 +291,34 @@ def get_source_context(
             by_page = {}
             for span in spans:
                 by_page.setdefault(span.pdf_page, []).append(span)
-            expanded, expansions, truncated = [], [], False
-            for page_number, anchors in by_page.items():
-                key = candidate.document_id, candidate.document_version, page_number
-                cache_key = (*key, review_required)
-                if cache_key not in pages:
-                    page_blocks = grouped.get(key, [])
-                    if not review_required:
-                        page_blocks = [b for b in page_blocks if not b.get("review_required", False)]
-                    pages[cache_key] = _Page.build(key, page_blocks)
-                page = pages[cache_key]
-                start = page.offsets[anchors[0].block_id][0] + anchors[0].start_char
-                end = page.offsets[anchors[-1].block_id][0] + anchors[-1].end_char
-                anchor = '\n'.join(s.text for s in anchors)
-                if page.text[start:end] != anchor:
-                    raise SourceContextError('NONCONTIGUOUS_SOURCE_SPANS', '원문 구간이 연속적이지 않습니다.', fatal=True)
-                left, right = max(0, start - config.before_chars), min(len(page.text), end + config.after_chars)
-                expanded.append(page.spans(left, right))
-                expansions.extend(page.spans(left, start))
-                expansions.extend(page.spans(end, right))
-                truncated |= left != start - config.before_chars or right != end + config.after_chars
-            context_text, context_spans = _join_context(expanded, block_lookup)
+            approval = (human_approvals or {}).get(candidate.chunk_id) if review_required else None
+            if approval:
+                # Only the reviewed text is eligible. Adjacent extraction retains its own review status.
+                expanded, expansions, truncated = list(by_page.values()), [], False
+                context_text, context_spans = _join_context(expanded, block_lookup)
+                review_required = False
+            else:
+                expanded, expansions, truncated = [], [], False
+                for page_number, anchors in by_page.items():
+                    key = candidate.document_id, candidate.document_version, page_number
+                    cache_key = (*key, review_required)
+                    if cache_key not in pages:
+                        page_blocks = grouped.get(key, [])
+                        if not review_required:
+                            page_blocks = [b for b in page_blocks if not b.get("review_required", False)]
+                        pages[cache_key] = _Page.build(key, page_blocks)
+                    page = pages[cache_key]
+                    start = page.offsets[anchors[0].block_id][0] + anchors[0].start_char
+                    end = page.offsets[anchors[-1].block_id][0] + anchors[-1].end_char
+                    anchor = '\n'.join(s.text for s in anchors)
+                    if page.text[start:end] != anchor:
+                        raise SourceContextError('NONCONTIGUOUS_SOURCE_SPANS', '원문 구간이 연속적이지 않습니다.', fatal=True)
+                    left, right = max(0, start - config.before_chars), min(len(page.text), end + config.after_chars)
+                    expanded.append(page.spans(left, right))
+                    expansions.extend(page.spans(left, start))
+                    expansions.extend(page.spans(end, right))
+                    truncated |= left != start - config.before_chars or right != end + config.after_chars
+                context_text, context_spans = _join_context(expanded, block_lookup)
             if used_chars + len(context_text) > config.max_total_chars:
                 context_text, context_spans = _join_context(list(by_page.values()), block_lookup)
                 expansions = []
@@ -325,7 +333,7 @@ def get_source_context(
             items.append(EvidenceItem(candidate.chunk_id, candidate.document_id,
                 candidate.document_version, candidate.rank, context_text,
                 [_source_ref(span) for span in spans], truncated, context_spans,
-                [_source_ref(span) for span in expansions], deepcopy(table_context), review_required))
+                [_source_ref(span) for span in expansions], deepcopy(table_context), review_required, deepcopy(approval)))
             used_chars += len(context_text)
         except SourceContextError as error:
             if error.fatal:
