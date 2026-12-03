@@ -56,14 +56,21 @@ def retrieve_evidence(
             chunk_identity(chunk)
         known_pairs = {chunk_identity(chunk) for chunk in retriever.chunks}
         requested_pairs = {(ref.document_id, ref.document_version) for ref in request.document_scope}
+        indexed_scope = getattr(retriever, "indexed_scope", None)
+        if indexed_scope is not None:
+            if not known_pairs <= indexed_scope:
+                raise ValueError('검색 청크가 색인에 등록된 범위를 벗어났습니다.')
+            known_pairs = indexed_scope
         if not requested_pairs <= known_pairs:
             raise ValueError('요청한 문서·버전을 현재 색인에서 확인할 수 없습니다.')
         if index_ref is not None and (not isinstance(index_ref, str) or not index_ref.strip()):
             raise ValueError('잘못된 색인 참조입니다.')
         if index_ref is None:
             snapshot = dict(chunks=retriever.chunks, tokenizer=retriever.tokenizer_version,
-                            k1=retriever.index.k1, b=retriever.index.b,
-                            epsilon=retriever.index.epsilon)
+                            k1=getattr(retriever.index, "k1", None), b=getattr(retriever.index, "b", None),
+                            epsilon=getattr(retriever.index, "epsilon", None))
+            if indexed_scope is not None:
+                snapshot["indexed_scope"] = sorted(indexed_scope)
             digest = hashlib.sha256(json.dumps(snapshot, ensure_ascii=False, sort_keys=True,
                                                allow_nan=False).encode()).hexdigest()
             index_ref = 'bm25-runtime-sha256:' + digest
@@ -101,7 +108,7 @@ def chunk_identity(chunk):
 
 def search_for_request(request, retriever, top_k):
     allowed = {(d.document_id, d.document_version) for d in request.document_scope}
-    if not allowed:
+    if not allowed or not retriever.chunks:
         return []
     # Development baseline: rank the whole valid index, filter, then apply top_k.
     # Filtering only an already-truncated global top_k would miss allowed hits.

@@ -181,6 +181,84 @@ class VLMDatasetTests(unittest.TestCase):
         self.assertEqual(reopened.review_queue(key, status="approved")["total"], 0)
 
 
+    def test_comparison_uses_only_approved_values_and_revocation_withholds_them(self):
+        import time
+
+        import pymupdf
+        from rag.web.workspace import Workspace
+        from scripts.run_rag_demo import Demo
+
+        pdf = self.root / "image-table.pdf"
+        with pymupdf.open() as original, pymupdf.open() as image_only:
+            page = original.new_page(width=595, height=842)
+            for x, y, value in [(230, 222, "예산(백만원)"), (70, 245, "구분"),
+                                (190, 245, "2024년"), (310, 245, "2025년"),
+                                (70, 269, "경상운영비"), (190, 269, "4,532"), (310, 269, "4,566")]:
+                page.insert_text((x, y), value, fontname="korea", fontsize=14)
+            image_only.new_page(width=595, height=842).insert_image(page.rect, pixmap=page.get_pixmap())
+            image_only.new_page(width=595, height=842)
+            image_only.save(pdf)
+        digest = hashlib.sha256(pdf.read_bytes()).hexdigest()
+        doc_id = "doc_" + digest[:16]
+        folder = pipeline_result(self.root, sha=digest, doc_id=doc_id)
+        result_path = folder / "document_result.json"
+        result = json.loads(result_path.read_text())
+        page = result["pages"][0]
+        page["native"]["blocks"] = []
+        table = page["selection"]["regions"][0]["vlm"]["extraction"]["items"][0]
+        table.update(header_rows=[], rows=[], cells=[
+            dict(rows=[0, 2], columns=[0, 1], text="구분", header=True),
+            dict(rows=[0, 1], columns=[1, 3], text="예산(백만원)", header=True),
+            dict(rows=[1, 2], columns=[1, 2], text="2024년", header=True),
+            dict(rows=[1, 2], columns=[2, 3], text="2025년", header=True),
+            dict(rows=[2, 3], columns=[0, 1], text="경상운영비"),
+            dict(rows=[2, 3], columns=[1, 2], text="4,532"),
+            dict(rows=[2, 3], columns=[2, 3], text="4,566"),
+        ])
+        result_path.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+        dataset = self.root / "dataset"
+        built = build_vlm_dataset(folder, dataset)
+        chunks = load_chunks(dataset / built["chunks"])
+        self.assertTrue(chunks and all(chunk["review_required"] for chunk in chunks))
+        with pymupdf.open(pdf) as document:
+            self.assertEqual(document[0].get_text(), "")
+        demo = Demo(dataset / built["chunks"], dataset / built["blocks"], pdf)
+        from test_comparative_analysis import Client
+        client = Client()
+        draft = SimpleNamespace(provider="local", client=client)
+        workspace = Workspace(self.root / "library", Demo, seed=demo, draft_node=draft)
+        self.addCleanup(workspace.close)
+        key = workspace.seed_key
+
+        def compare(request_ref):
+            question = "지출계획 기준으로 2024년 대비 2025년 경상운영비 증가액과 증가율을 알려줘."
+            job = workspace.compare(question, 3, [key], request_ref)
+            deadline = time.monotonic() + 5
+            while job["status"] in ("queued", "running") and time.monotonic() < deadline:
+                time.sleep(0.01)
+                job = workspace.job(job["id"])
+            self.assertEqual(job["status"], "completed", job.get("error"))
+            return job["result"]
+
+        waiting = compare("vlm-table-waiting")
+        self.assertEqual(waiting["comparison_result"]["calculations"], [])
+        self.assertEqual(waiting["comparison_result"]["verified_values"], [])
+        queue = workspace.review_queue(key)["entries"]
+        self.assertTrue(queue)
+        for item in queue:
+            workspace.decide_review(key, item["chunk_id"], item["fingerprint"], True, table_scope="지출")
+        confirmed = compare("vlm-table-approved")
+        values = confirmed["comparison_result"]
+        self.assertEqual(values["outcome"], "comparison_confirmed", (values["issues"], [c["text"] for c in chunks], client.calls))
+        self.assertEqual([value["raw_value_text"] for value in values["verified_values"]], ["4,532", "4,566"])
+        self.assertEqual([value["display_value"] for value in values["calculations"]], ["34", "0.75"])
+        self.assertEqual({tuple(source["pages"]) for source in confirmed["sources"]}, {(1,)})
+        self.assertTrue(all(source["human_review"] for source in confirmed["sources"]))
+        for item in queue:
+            workspace.decide_review(key, item["chunk_id"], item["fingerprint"], False)
+        self.assertEqual(compare("vlm-table-revoked")["comparison_result"]["verified_values"], [])
+
+
 class ProjectedTableComparisonTests(unittest.TestCase):
     """prepare_search가 펼친 표 문장을 N-08이 같은 기준으로 읽는다."""
 

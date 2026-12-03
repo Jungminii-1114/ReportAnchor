@@ -63,7 +63,9 @@ class BM25Retriever:
     검색용 토큰이 없는 청크는 원본과 토큰 목록에서 함께 제외한다.
     """
 
-    def __init__(self, chunks: list[dict]):
+    def __init__(self, chunks: list[dict], *, indexed_scope: frozenset[tuple[str, str]] | None = None):
+        # A trusted filtered index can know a document even when no usable chunk remains.
+        self.indexed_scope = indexed_scope
         self.chunks: list[dict] = []
         self.skipped_chunk_ids: list[str] = []
         self.tokenizer_version = TOKENIZER_VERSION
@@ -86,10 +88,10 @@ class BM25Retriever:
             self.chunks.append(deepcopy(chunk))
             tokenized_corpus.append(tokens)
 
-        if not tokenized_corpus:
+        if not tokenized_corpus and indexed_scope is None:
             raise ValueError("인덱스를 만들 검색 토큰이 없습니다.")
 
-        self.index = BM25Okapi(tokenized_corpus)
+        self.index = BM25Okapi(tokenized_corpus) if tokenized_corpus else None
         # 이 집합은 단어 겹침 검사 전용이다. BM25에는 중복을 유지한 목록을 전달했다.
         self._token_sets = [set(tokens) for tokens in tokenized_corpus]
 
@@ -103,7 +105,7 @@ class BM25Retriever:
             raise ValueError("top_k는 1 이상의 정수여야 합니다.")
 
         query_tokens = tokenize(question)
-        if not query_tokens:
+        if not query_tokens or self.index is None:
             return []
 
         scores = self.index.get_scores(query_tokens)

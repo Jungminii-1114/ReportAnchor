@@ -442,7 +442,9 @@ class Workspace:
                         index_chunks.extend(c for c in demo.chunks if c.get("review_required") and c["chunk_id"] not in approvals)
                     else:
                         index_chunks.extend(demo.chunks)
-                self.indexes[cache_key] = BM25Retriever(index_chunks)
+                indexed_scope = (frozenset((demo.doc_id, demo.version) for _, demo in demos)
+                                 if source_mode in ("primary", "review") else None)
+                self.indexes[cache_key] = BM25Retriever(index_chunks, indexed_scope=indexed_scope)
                 while len(self.indexes) > 4:
                     self.indexes.popitem(last=False)
             retriever = self.indexes[cache_key]
