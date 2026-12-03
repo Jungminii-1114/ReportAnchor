@@ -74,19 +74,13 @@ git clone https://github.com/Jungminii-1114/ReportAnchor.git ReportAnchor
 cd ReportAnchor
 ```
 
-To extract tables and figures with Docling, OCR, or a VLM, create the separate environment described in the [VLM integration guide](docs/vlm-integration.md).
-
-Use **Python 3.13.9 or later**. The following installs the demo dependencies explicitly rather than installing the repository as a Python package.
+Install the Python 3.11 runtime with `uv`. One checkout-local environment runs PyMuPDF, RAG, Docling and optional OCR/VLM.
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install pymupdf==1.28.2 -r requirements-rag.txt
+python3 scripts/setup_runtime.py
 ```
 
-The activation command above is for macOS/Linux. On Windows, use `.venv\Scripts\Activate.ps1`. Reuse an existing environment if it already contains the required packages. Currently, `pyproject.toml` only declares PyMuPDF; the RAG demo also needs Kiwi and BM25.
-
-This dependency set was checked in a fresh Python 3.13.9 environment on macOS Apple Silicon, covering PDF extraction, chunking, retrieval, source reconstruction, and PDF rendering.
+Use `--rag-only` for PDF text extraction and retrieval. If an older checkout uses links to another checkout's environments, run `python3 scripts/setup_runtime.py --replace-links`. See the integrated extraction options in the [VLM integration guide](docs/vlm-integration.md).
 
 ### 2. Prepare document data
 

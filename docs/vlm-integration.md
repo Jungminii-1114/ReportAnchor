@@ -11,10 +11,10 @@
 
 ## 통합 데모 열기
 
-아래 명령은 이미 준비된 공개 KISTEP 샘플을 열고 새 PDF 업로드에도 NW 추출을 연결한다. 문서 이미지와 모델 입력은 로컬 Ollama로 보낸다. 실행 환경은 Python 3.11의 `.venv-vlm`이며 새 환경에서는 `requirements-rag.txt`와 `vlm/reportanchor_pipeline/requirements.txt`를 설치한다. Docling과 EasyOCR 모델은 최초 실행 시 다운로드할 수 있다.
+아래 명령은 이미 준비된 공개 KISTEP 샘플을 열고 새 PDF 업로드에도 NW 추출을 연결한다. 문서 이미지와 모델 입력은 로컬 Ollama로 보낸다. 먼저 `python3 scripts/setup_runtime.py`로 체크아웃 안에 Python 3.11의 `.venv`를 만든다. 이전 설치가 다른 폴더의 환경을 가리키는 링크라면 `--replace-links`를 추가한다. Docling과 EasyOCR 모델은 최초 실행 시 다운로드할 수 있다.
 
 ```bash
-.venv-vlm/bin/python scripts/run_rag_demo.py \
+.venv/bin/python scripts/run_rag_demo.py \
   --port 8766 --model qwen2.5:3b \
   --chunks data/processed/vlm/kistep_integrated/search/chunks.jsonl \
   --blocks data/processed/vlm/kistep_integrated/search/blocks.jsonl \
@@ -33,7 +33,7 @@
 NW의 `document_result.json`이 들어 있는 폴더와 같은 PDF의 PyMuPDF 추출 결과를 사용한다. 출력에 `search/blocks.jsonl`, `search/chunks.jsonl`, `search/source_records.jsonl`과 집계가 생성된다.
 
 ```bash
-.venv-vlm/bin/python -m rag.ingest.vlm_dataset \
+.venv/bin/python -m rag.ingest.vlm_dataset \
   --input path/to/nw-output --native-dir path/to/pymupdf-output \
   --output data/processed/vlm/new_dataset
 ```
@@ -41,9 +41,9 @@ NW의 `document_result.json`이 들어 있는 폴더와 같은 PDF의 PyMuPDF �
 ## 자동 테스트
 
 ```bash
-.venv-vlm/bin/python -m unittest discover -s tests
-.venv-vlm/bin/python -m unittest discover -s vlm/reportanchor_pipeline/tests
-.venv-vlm/bin/python -m unittest discover -s vlm/chunk_embedding -p 'test_*.py'
+.venv/bin/python -m unittest discover -s tests
+.venv/bin/python -m unittest discover -s vlm/reportanchor_pipeline/tests
+.venv/bin/python -m unittest discover -s vlm/chunk_embedding -p 'test_*.py'
 ```
 
 결과 평가는 선택·연결·원문 위치·확정 보류를 대상으로 한다. 표 전체의 셀 정확도와 다른 보고서 유형의 일반화는 별도 평가 항목이다.

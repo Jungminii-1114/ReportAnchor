@@ -74,19 +74,13 @@ git clone https://github.com/Jungminii-1114/ReportAnchor.git ReportAnchor
 cd ReportAnchor
 ```
 
-Docling·OCR·VLM으로 표와 그림까지 추출하려면 [VLM 통합 가이드](../../docs/vlm-integration.md)의 별도 환경을 만든다.
-
-**Python 3.13.9 이상**을 사용한다. 다음 설치는 프로젝트를 패키지로 설치하는 대신 현재 데모에 필요한 의존성을 명시적으로 설치하는 방식이다.
+`uv`를 준비하고 Python 3.11 실행 환경을 설치한다. 체크아웃 안의 `.venv` 한 곳에서 PyMuPDF·RAG·Docling과 선택적 OCR/VLM을 실행한다.
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install pymupdf==1.28.2 -r requirements-rag.txt
+python3 scripts/setup_runtime.py
 ```
 
-위 활성화 명령은 macOS·Linux 기준이다. Windows에서는 `.venv\Scripts\Activate.ps1`로 활성화한다. 이미 개발 환경이 있다면 재생성하지 않고 필요한 패키지가 설치된 Python을 사용한다. `pyproject.toml`에는 현재 PyMuPDF만 등록되어 있으므로 RAG와 T-01 실행에는 requirements-rag.txt의 Kiwi·BM25·LangGraph 의존성도 필요하다.
-
-위 패키지 구성으로 macOS Apple Silicon·Python 3.13.9의 새 가상환경에서 PDF 추출 → 청킹 → 검색 → 원문 복원·PDF 렌더링을 확인했다.
+PDF 텍스트 추출과 검색만 사용하면 `--rag-only`를 지정한다. 기존 환경이 다른 체크아웃을 가리키는 링크라면 `python3 scripts/setup_runtime.py --replace-links`를 실행한다. 통합 추출 설정은 [VLM 통합 가이드](../../docs/vlm-integration.md)에 정리했다.
 
 ### 2. 문서 데이터 준비
 
