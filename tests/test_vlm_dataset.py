@@ -126,6 +126,61 @@ class VLMDatasetTests(unittest.TestCase):
         self.assertEqual((occupied / "keep.txt").read_text(), "x")
 
 
+    def test_workspace_approval_is_bound_to_source_revision_and_does_not_expand(self):
+        from rag.web.workspace import Workspace
+
+        pdf = self.root / "plan.pdf"
+        pdf.write_bytes(b"%PDF-1.4 approved region fixture")
+        digest = hashlib.sha256(pdf.read_bytes()).hexdigest()
+        built = self.build(sha=digest, doc_id="doc_" + digest[:16])
+        dataset = self.root / "dataset"
+        chunks = load_chunks(dataset / built["chunks"])
+        blocks = load_block_lookup(dataset / built["blocks"])
+        demo = SimpleNamespace(pdf=pdf, chunks=chunks, lookup=build_chunk_lookup(chunks),
+            blocks=blocks, doc_id=built["doc_id"], version=digest,
+            info=lambda: dict(pdf_name="plan.pdf", title="", page_count=2,
+                              chunk_count=len(chunks), block_count=len(blocks)))
+        library = self.root / "library"
+        workspace = Workspace(library, None, seed=demo)
+        self.addCleanup(workspace.close)
+        key = workspace.seed_key
+        pending = workspace.review_queue(key, page=1)
+        self.assertGreater(pending["total"], 0)
+        item = pending["entries"][0]
+        with self.assertRaises(ValueError):
+            workspace.decide_review(key, item["chunk_id"], "wrong", True)
+        workspace.decide_review(key, item["chunk_id"], item["fingerprint"], True, table_scope="지출")
+        self.assertEqual(workspace.review_queue(key, status="approved")["total"], 1)
+        snapshot = {}
+        _, primary, lookup, block_lookup, scope = workspace._inputs([key], "primary", approval_snapshot=snapshot)
+        self.assertEqual(set(snapshot), {item["chunk_id"]})
+        self.assertEqual([chunk["chunk_id"] for chunk in primary.chunks], [item["chunk_id"]])
+        from rag.contracts import RetrievalCandidate, RetrievalCandidates
+        retrieved = RetrievalCandidates("r", [
+            RetrievalCandidate(item["chunk_id"], demo.doc_id, digest, 1, {})
+        ], {}, "test")
+        context = get_source_context(retrieved, lookup, block_lookup, document_scope=scope,
+                    config=ContextExpansionConfig(400, 400, 12000), human_approvals=snapshot).data.evidence_items[0]
+        self.assertFalse(context.review_required)
+        self.assertEqual(context.human_review["table_scope"], "지출")
+        self.assertEqual(context.context_text, item["text"])
+        self.assertEqual(context.expanded_source_refs, [])
+
+        reopened = Workspace(library, None, seed=demo)
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened.review_queue(key, status="approved")["total"], 1)
+        original = pdf.read_bytes()
+        pdf.write_bytes(b"replaced document")
+        self.assertEqual(reopened.review_queue(key, status="approved")["total"], 0)
+        pdf.write_bytes(original)
+        chunk = demo.lookup[item["chunk_id"]]
+        chunk["search_text"] += " revised extraction"
+        self.assertEqual(reopened.review_queue(key, status="approved")["total"], 0)
+        chunk["search_text"] = chunk["search_text"].removesuffix(" revised extraction")
+        reopened.decide_review(key, item["chunk_id"], item["fingerprint"], False)
+        self.assertEqual(reopened.review_queue(key, status="approved")["total"], 0)
+
+
 class ProjectedTableComparisonTests(unittest.TestCase):
     """prepare_search가 펼친 표 문장을 N-08이 같은 기준으로 읽는다."""
 
@@ -145,6 +200,23 @@ class ProjectedTableComparisonTests(unittest.TestCase):
         self.assertEqual(values, [("4,532", "백만원", "예산"), ("4,566", "백만원", "예산")])
         # 집계 범위가 적혀 있지 않으므로 계산은 보류한다.
         self.assertEqual([r.code for r in result.data.insufficiency_reasons], ["AGGREGATION_SCOPE_UNKNOWN"])
+
+    def test_approved_projection_can_bind_scope_but_needs_year_units_and_rows(self):
+        import test_comparative_analysis as comparison
+        from rag.nodes.check_comparability import CheckComparabilityNode
+
+        definition = comparison.spec("지출 계획 기준으로 " + comparison.QUESTION).data.spec
+        target_a, target_b = definition.targets
+        first = comparison.evidence(target_a, "예산(백만원) / 2024년\n경상운영비: 4,532")
+        second = comparison.evidence(target_b, "예산(백만원) / 2025년\n경상운영비: 4,566")
+        node = CheckComparabilityNode(comparison.Client())
+        held = node.run("test", definition, [first, second])
+        self.assertIsNone(held.data.conversion_plan)
+        for bundle in (first, second):
+            bundle.evidence_bundle.evidence_items[0].human_review = {"table_scope": "지출"}
+        confirmed = node.run("test", definition, [first, second])
+        self.assertEqual(confirmed.data.conversion_plan.target_unit, "백만원")
+        self.assertEqual([v.raw_value_text for v in confirmed.data.target_extractions], ["4,532", "4,566"])
 
     def test_same_label_in_different_tables_is_held_as_conflict(self):
         result = self.check("수입(백만원) / 2024년\n경상운영비: 2,607\n지출(백만원) / 2024년\n경상운영비: 4,532\n"

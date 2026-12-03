@@ -4,7 +4,23 @@
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="description" content="자료를 모으고, 보고서의 원문 근거로 질문을 검토하는 로컬 작업 공간">
   <title>ReportAnchor · 나의 문서 작업실</title><link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script>
+  <link rel="stylesheet" href="/style.css"><dialog id="review-dialog" aria-labelledby="review-heading">
+  <div class="dialog-heading"><strong id="review-heading">추출 근거 검토</strong><button id="close-review-dialog" class="quiet-button">닫기 ×</button></div>
+  <div class="review-filters"><label>상태 <select id="review-status"><option value="pending">검토 대기</option><option value="approved">승인 완료</option><option value="all">전체</option></select></label><label>PDF 페이지 <select id="review-page"></select></label></div>
+  <p id="review-message" role="status"></p>
+  <div class="review-layout">
+    <div><div id="review-entries"></div><div class="review-filters"><button id="review-prev" class="quiet-button">이전</button><span id="review-range"></span><button id="review-next" class="quiet-button">다음</button></div></div>
+    <section aria-label="원문과 추출 내용 대조">
+      <div id="review-detail" hidden>
+        <h3 id="review-source-title"></h3><pre id="review-text"></pre><img id="review-image" alt="선택 영역이 표시된 원본 PDF 페이지">
+        <label>원문에서 확인한 표 범위 <select id="review-table-scope"><option value="">별도 범위 없음</option><option value="지출">지출</option><option value="수입">수입</option><option value="기관 전체">기관 전체</option></select></label>
+        <label id="review-agreement"><input id="review-confirm" type="checkbox"> 선택 영역의 내용과 숫자·연도·단위를 원문에서 대조했어요.</label>
+        <button id="review-save" class="secondary-button" disabled>승인하고 답변에 사용</button>
+      </div>
+    </section>
+  </div>
+</dialog>
+<script src="/app.js" defer></script>
 </head>
 <body>
 <svg class="svg-symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
@@ -64,5 +80,5 @@
   </section>
 </main>
 <dialog id="pdf-dialog"><div class="dialog-heading"><strong>원문 크게 보기</strong><button id="close-dialog" class="quiet-button">닫기 ×</button></div><div class="pdf-sheet"><img id="large-image" alt="확대한 PDF 원문"><div id="large-highlights" class="pdf-highlights" aria-hidden="true"></div></div></dialog>
-<dialog id="document-dialog"><form id="document-edit-form"><div class="dialog-heading"><strong>자료 관리</strong><button id="close-document-dialog" type="button" class="quiet-button">닫기 ×</button></div><label for="document-name">자료 이름</label><input id="document-name" maxlength="120" required><p class="manage-description">이름을 바꿔도 문서 ID와 원문은 유지됩니다.</p><div class="manage-actions"><button id="archive-document" type="button" class="danger-button">자료함에서 제외</button><button class="secondary-button" type="submit">이름 저장</button></div><p class="manage-footnote">제외한 자료는 원본을 삭제하지 않으며 다시 복원할 수 있습니다.</p></form></dialog>
+<dialog id="document-dialog"><form id="document-edit-form"><div class="dialog-heading"><strong>자료 관리</strong><button id="close-document-dialog" type="button" class="quiet-button">닫기 ×</button></div><label for="document-name">자료 이름</label><input id="document-name" maxlength="120" required><p class="manage-description">이름을 바꿔도 문서 ID와 원문은 유지됩니다.</p><div class="manage-actions"><button id="review-extractions" type="button" class="quiet-button" hidden>추출 근거 검토</button><button id="archive-document" type="button" class="danger-button">자료함에서 제외</button><button class="secondary-button" type="submit">이름 저장</button></div><p class="manage-footnote">제외한 자료는 원본을 삭제하지 않으며 다시 복원할 수 있습니다.</p></form></dialog>
 </body></html>

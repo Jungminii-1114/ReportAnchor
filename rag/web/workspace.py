@@ -23,7 +23,7 @@ from rag.nodes.draft_answer import DraftAnswerNode
 from rag.nodes.get_source_context import build_chunk_lookup, get_source_context, load_block_lookup
 from rag.nodes.retrieve_evidence import retrieve_evidence
 from rag.nodes.verify_grounding import _validate_client_config
-from rag.retrieval.bm25 import BM25Retriever, answer_chunks
+from rag.retrieval.bm25 import BM25Retriever
 from rag.retrieval.tokenizer import tokenize
 from rag.workflows.document_qa import DocumentQAWorkflow
 from rag.workflows.comparative_analysis import ComparativeAnalysisWorkflow
@@ -59,6 +59,8 @@ class Workspace:
         self.demos = {}
         self.indexes = OrderedDict()
         self.sessions = OrderedDict()
+        self.review_revision = 0
+        self.review_pdf_hashes = {}
         catalog = self.directory / "catalog.json"
         if catalog.exists():
             value = json.loads(catalog.read_text(encoding="utf-8"))
@@ -87,6 +89,8 @@ class Workspace:
                 block_count=details["block_count"], created_at=old.get("created_at", self._now()))
             if review_count := sum(bool(chunk.get("review_required")) for chunk in seed.chunks):
                 self.records[key].update(extractor="nw-vlm-pipeline", review_chunks=review_count)
+            if "human_approvals" in old:
+                self.records[key]["human_approvals"] = old["human_approvals"]
             self.demos[key] = seed
         self._save()
 
@@ -315,20 +319,121 @@ class Workspace:
             if temporary.exists():
                 shutil.rmtree(temporary)
 
-    def _inputs(self, ids, source_mode="all"):
+    @staticmethod
+    def _review_fingerprint(demo, chunk):
+        spans = chunk["source_spans"]
+        blocks = [(s["block_id"], demo.blocks[s["block_id"]]["text"], demo.blocks[s["block_id"]]["source_locator"])
+                  for s in spans]
+        payload = (chunk["doc_id"], chunk["version_sha256"], chunk["chunk_id"], chunk["text"],
+                   chunk.get("search_text"), spans, blocks, chunk.get("table_context"))
+        return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+    def _review_pdf_matches(self, key, demo):
+        if not demo.pdf:
+            return False
+        try:
+            stat = demo.pdf.stat()
+            signature = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+            cached = self.review_pdf_hashes.get(key)
+            if cached is None or cached[0] != signature:
+                with demo.pdf.open("rb") as pdf:
+                    cached = (signature, hashlib.file_digest(pdf, "sha256").hexdigest())
+                self.review_pdf_hashes[key] = cached
+            return cached[1] == demo.version
+        except OSError:
+            return False
+
+    def _review_approvals(self, key, demo):
+        approvals = self.records.get(key, {}).get("human_approvals", {})
+        if not isinstance(approvals, dict) or not approvals or not self._review_pdf_matches(key, demo):
+            return {}
+        return {chunk_id: approval for chunk_id, approval in approvals.items()
+                if isinstance(approval, dict) and approval.get("table_scope") in (None, "지출", "수입", "기관 전체")
+                and (chunk := demo.lookup.get(chunk_id)) is not None and chunk.get("review_required")
+                and approval.get("fingerprint") == self._review_fingerprint(demo, chunk)}
+
+    def review_queue(self, key, *, page=None, offset=0, status="pending"):
+        if (status not in {"pending", "approved", "all"} or type(offset) is not int or offset < 0
+                or (page is not None and (type(page) is not int or page < 1))):
+            raise ValueError("검토 상태와 페이지 범위를 확인하세요.")
+        with self.lock:
+            demo = self.demo(key)
+            approvals = self._review_approvals(key, demo)
+            counts = {}
+            visible = []
+            for chunk in demo.chunks:
+                if not chunk.get("review_required"):
+                    continue
+                pending = chunk["chunk_id"] not in approvals
+                if status == "pending" and not pending or status == "approved" and pending:
+                    continue
+                for pdf_page in chunk["pdf_pages"]:
+                    counts[pdf_page] = counts.get(pdf_page, 0) + 1
+                if page is None or page in chunk["pdf_pages"]:
+                    visible.append(chunk)
+            visible.sort(key=lambda chunk: (chunk["pdf_pages"][0], chunk["chunk_id"]))
+            entries = []
+            for chunk in visible[offset:offset + 8]:
+                spans = chunk["source_spans"]
+                entries.append(dict(document_key=key, title=self.records[key]["title"], chunk_id=chunk["chunk_id"],
+                    text=chunk["text"], pages=chunk["pdf_pages"], review_required=chunk["chunk_id"] not in approvals,
+                    human_review=approvals.get(chunk["chunk_id"]), fingerprint=self._review_fingerprint(demo, chunk),
+                    source_spans=[dict(block_id=s["block_id"], source_locator=demo.blocks[s["block_id"]]["source_locator"])
+                                  for s in spans], text_origin=chunk.get("text_origin")))
+            return dict(page=page, offset=offset, total=len(visible), status=status, entries=entries,
+                        pages=[dict(page=n, count=counts[n]) for n in sorted(counts)])
+
+    def decide_review(self, key, chunk_id, fingerprint, approved, *, table_scope=None):
+        if type(approved) is not bool or table_scope not in (None, "지출", "수입", "기관 전체"):
+            raise ValueError("검토 판정 또는 표의 범위가 올바르지 않습니다.")
+        with self.model_lock, self.lock:
+            demo = self.demo(key)
+            chunk = demo.lookup.get(chunk_id) if isinstance(chunk_id, str) else None
+            if not chunk or not chunk.get("review_required") or fingerprint != self._review_fingerprint(demo, chunk):
+                raise ValueError("검토 대상이 바뀌었습니다. 내용을 다시 열어 원문을 확인하세요.")
+            original = self.records[key].get("human_approvals", {})
+            approvals = dict(original)
+            if approved:
+                if not self._review_pdf_matches(key, demo):
+                    raise ValueError("추출에 사용한 원문 PDF와 현재 PDF가 일치해야 승인할 수 있습니다.")
+                if len(chunk["pdf_pages"]) != 1 or not chunk["source_spans"] or any(
+                    demo.blocks[s["block_id"]]["source_locator"].get("type") != "pdf_page_bbox"
+                    for s in chunk["source_spans"]
+                ):
+                    raise ValueError("PDF 원문 영역과 연결된 추출만 승인할 수 있습니다.")
+                approvals[chunk_id] = dict(fingerprint=fingerprint, approved_at=self._now(), table_scope=table_scope)
+            else:
+                approvals.pop(chunk_id, None)
+            self.records[key]["human_approvals"] = approvals
+            try:
+                self._save()
+            except OSError:
+                self.records[key]["human_approvals"] = original
+                raise
+            self.review_revision += 1
+            self.indexes.clear()
+            self.sessions.clear()
+            return dict(chunk_id=chunk_id, human_review=approvals.get(chunk_id))
+
+    def _inputs(self, ids, source_mode="all", *, approval_snapshot=None):
         if not isinstance(ids, list) or not ids or len(ids) > 20 or any(not isinstance(key, str) for key in ids):
             raise ValueError("검색할 자료를 1~20개 선택하세요.")
         ids = list(dict.fromkeys(ids))
         with self.lock:
             demos = [(key, self.demo(key)) for key in ids]
-            cache_key = (source_mode, *sorted(ids))
+            approvals = {ref: value for key, demo in demos
+                         for ref, value in self._review_approvals(key, demo).items()}
+            if approval_snapshot is not None and source_mode != "review":
+                approval_snapshot.update(deepcopy(approvals))
+            approval_key = tuple(sorted((ref, entry["fingerprint"]) for ref, entry in approvals.items()))
+            cache_key = (source_mode, tuple(sorted(ids)), approval_key)
             if cache_key not in self.indexes:
                 index_chunks = []
                 for _, demo in demos:
                     if source_mode == "primary":
-                        index_chunks.extend(answer_chunks(demo.chunks))
+                        index_chunks.extend(c for c in demo.chunks if not c.get("review_required") or c["chunk_id"] in approvals)
                     elif source_mode == "review":
-                        index_chunks.extend(chunk for chunk in demo.chunks if chunk.get("review_required"))
+                        index_chunks.extend(c for c in demo.chunks if c.get("review_required") and c["chunk_id"] not in approvals)
                     else:
                         index_chunks.extend(demo.chunks)
                 self.indexes[cache_key] = BM25Retriever(index_chunks)
@@ -378,14 +483,17 @@ class Workspace:
     def search(self, query, top_k, ids):
         self._validate_query(query, top_k)
         started = time.monotonic()
-        demos, retriever, chunks, blocks, scope = self._inputs(ids)
+        approvals = {}
+        with self.lock:
+            review_revision = self.review_revision
+            demos, retriever, chunks, blocks, scope = self._inputs(ids, approval_snapshot=approvals)
         request = RetrievalRequest("ui_" + uuid4().hex[:16], query, scope, "bm25-baseline-v1")
         result = retrieve_evidence(request, retriever, top_k=top_k)
         context = get_source_context(result.data, chunks, blocks, document_scope=scope,
-                    config=self.context_config) if result.status != "error" else None
+                    config=self.context_config, human_approvals=approvals) if result.status != "error" else None
         tokens = tokenize(query)
         with self.lock:
-            if context is not None and context.data is not None:
+            if review_revision == self.review_revision and context is not None and context.data is not None:
                 self.sessions[request.request_ref] = dict(question=query, context=context, draft=None)
                 while len(self.sessions) > 16:
                     self.sessions.popitem(last=False)
@@ -429,8 +537,9 @@ class Workspace:
             raise ValueError("왼쪽 모델 설정에서 Ollama 모델을 적용하세요.")
         if kind == "comparison" and self.draft_node.provider != "local":
             raise ValueError("정량 비교는 로컬 Ollama 모델을 사용합니다.")
-        fingerprint = hashlib.sha256(json.dumps([kind, query, top_k, ids], ensure_ascii=False).encode()).hexdigest()
         with self.lock:
+            fingerprint = hashlib.sha256(json.dumps(
+                [kind, query, top_k, ids, self.review_revision], ensure_ascii=False).encode()).hexdigest()
             existing = next((job for job in self.jobs.values() if job.get("request_ref") == request_ref), None)
             if existing:
                 if existing.get("fingerprint") != fingerprint:
@@ -447,9 +556,10 @@ class Workspace:
         try:
             with self.model_lock:
                 self._update_job(key, status="running", stage="선택한 자료 검색 중")
-                demos, retriever, chunks, blocks, scope = self._inputs(ids, "primary")
+                approvals = {}
+                demos, retriever, chunks, blocks, scope = self._inputs(ids, "primary", approval_snapshot=approvals)
                 workflow = DocumentQAWorkflow(retriever, chunks, blocks, self.draft_node, top_k=top_k,
-                    context_profiles={"fixed-context-v1": self.context_config})
+                    context_profiles={"fixed-context-v1": self.context_config}, human_approvals=approvals)
                 task = RoutedTask(request_ref, query, scope, "bm25-baseline-v1", "fixed-context-v1")
                 state = {"task": task, "revision_attempted": False}
                 labels = {"validate_input": "입력 확인 완료", "N-01": "검색 완료 · 원문 문맥 조회 중",
@@ -488,11 +598,12 @@ class Workspace:
         try:
             with self.model_lock:
                 self._update_job(key, status="running", stage="비교 요청 해석 중")
-                demos, retriever, chunks, blocks, scope = self._inputs(ids, "primary")
+                approvals = {}
+                demos, retriever, chunks, blocks, scope = self._inputs(ids, "primary", approval_snapshot=approvals)
                 if self.draft_node is None or self.draft_node.provider != "local":
                     raise ValueError("정량 비교는 로컬 Ollama 모델을 사용합니다.")
                 workflow = ComparativeAnalysisWorkflow(retriever, chunks, blocks, self.draft_node.client,
-                                                       top_k=top_k, prefer_source_evidence=True)
+                                                       top_k=top_k, prefer_source_evidence=True, human_approvals=approvals)
                 task = ComparisonTask(request_ref, query, scope)
                 state = dict(task=task, index=0, target_bundles=[], errors=[])
                 labels = {"N-07": "비교 기준 정리 완료", "N-01": "관련 근거 검색 완료",
@@ -520,7 +631,7 @@ class Workspace:
                         sources.append(dict(target_id=value.target_id, document_key=doc_key,
                             title=self.records[doc_key]["title"], chunk_id=anchor.chunk_id, pages=[page],
                             context_text=anchor.text, text=anchor.text,
-                            score=None, verification_status="unverified",
+                            score=None, verification_status="unverified", human_review=approvals.get(anchor.chunk_id),
                             highlight_chunk=any(s["block_id"] == anchor.block_id
                                 and s["start_char"] <= anchor.source_start < anchor.source_end <= s["end_char"]
                                 for s in source_chunk["source_spans"]),

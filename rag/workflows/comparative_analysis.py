@@ -48,11 +48,12 @@ def _failed(state, node, code):
 class ComparativeAnalysisWorkflow:
     def __init__(self, retriever, chunk_lookup, block_lookup, client, *, top_k=5,
                  definition_node=None, comparability_node=None, builder=None, verifier=None,
-                 context_config=None, prefer_source_evidence: bool = False):
+                 context_config=None, prefer_source_evidence: bool = False, human_approvals=None):
         if type(top_k) is not int or not 1 <= top_k <= 20:
             raise ValueError("top_k는 1~20 정수여야 합니다.")
         self.retriever, self.chunk_lookup, self.block_lookup = retriever, chunk_lookup, block_lookup
         self.top_k = top_k
+        self.human_approvals = human_approvals or {}
         self.context_config = context_config if context_config is not None else ContextExpansionConfig(1500, 400, 12000)
         self.definition_node = definition_node if definition_node is not None else DefineComparisonNode(client)
         self.comparability_node = (comparability_node if comparability_node is not None else
@@ -127,7 +128,8 @@ class ComparativeAnalysisWorkflow:
         task, target = state["task"], self._target(state)
         result = _checked(get_source_context(state["n01"].data, self.chunk_lookup, self.block_lookup,
             document_scope=[DocumentRef(target.document_id, target.document_version)],
-            config=self.context_config, context_profile_ref=task.context_profile),
+            config=self.context_config, context_profile_ref=task.context_profile,
+            human_approvals=self.human_approvals),
             EvidenceBundle, task.request_ref)
         return {"n02": result}
 

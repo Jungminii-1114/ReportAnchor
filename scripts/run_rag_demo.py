@@ -197,7 +197,7 @@ class Demo:
             pages=chunk["pdf_pages"], text=text,
             matched_tokens=sorted(set(tokens) & set(tokenize(chunk["search_text"]))),
             reconstruction_match=True, verification_status=chunk.get("verification_status", "unverified"),
-            review_required=item.review_required, text_origin=chunk.get("text_origin", "pdf_native_text"),
+            review_required=item.review_required, human_review=item.human_review, text_origin=chunk.get("text_origin", "pdf_native_text"),
             source_spans=spans, context_text=item.context_text, context_source_spans=spans,
             evidence_refs=[item.chunk_id], context_chunk_ids=[item.chunk_id],
             context_verification_status=chunk.get("verification_status", "unverified"),
@@ -253,6 +253,10 @@ def make_handler(demo):
                     self.send_json(info)
                 elif parsed.path == "/api/documents" and manager:
                     self.send_json(manager.list_documents())
+                elif parsed.path == "/api/review" and manager:
+                    page = args.get("page", [None])[0]
+                    self.send_json(manager.review_queue(args["document_id"][0], page=int(page) if page else None,
+                        offset=int(args.get("offset", ["0"])[0]), status=args.get("status", ["pending"])[0]))
                 elif parsed.path == "/api/jobs" and manager:
                     self.send_json(manager.job(args["id"][0]))
                 elif parsed.path == "/api/preview":
@@ -285,7 +289,7 @@ def make_handler(demo):
             parsed = urlsplit(self.path)
             allowed = {"/api/search", "/api/draft"}
             if manager:
-                allowed |= {"/api/documents/upload", "/api/documents/update", "/api/model", "/api/qa", "/api/compare"}
+                allowed |= {"/api/documents/upload", "/api/documents/update", "/api/model", "/api/qa", "/api/compare", "/api/review"}
             if parsed.path not in allowed:
                 self.send_json({"error": "경로를 찾을 수 없습니다."}, 404)
                 return
@@ -317,6 +321,9 @@ def make_handler(demo):
                     if "title" not in body and "active" not in body:
                         raise ValueError("변경할 자료 이름이나 상태가 필요합니다.")
                     self.send_json(manager.update_document(body.get("document_id"), title=body.get("title"), active=body.get("active")))
+                elif parsed.path == "/api/review":
+                    self.send_json(manager.decide_review(body.get("document_id"), body.get("chunk_id"),
+                        body.get("fingerprint"), body.get("approved"), table_scope=body.get("table_scope")))
                 elif parsed.path in ("/api/qa", "/api/compare"):
                     run = manager.qa if parsed.path == "/api/qa" else manager.compare
                     self.send_json(run(body.get("query"), body.get("top_k", 3),

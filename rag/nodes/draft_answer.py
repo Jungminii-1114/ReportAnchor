@@ -279,6 +279,10 @@ class DraftAnswerNode:
                 entry["table_year_rows"] = rows
             if item.review_required:
                 entry["extraction_review_required"] = True
+            if item.human_review:
+                entry["human_reviewed"] = True
+                if table_scope := item.human_review.get("table_scope"):
+                    entry["confirmed_table_scope"] = table_scope
             evidence.append(entry)
         return evidence
 

@@ -54,3 +54,14 @@
 .viewer-footer .highlight-toggle {
   display: flex;
 }
+
+#review-dialog{width:960px}
+.review-filters{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-bottom:12px}
+.review-filters select,#review-table-scope{padding:6px;border:1px solid var(--line);border-radius:5px;background:white}
+.review-layout{display:grid;grid-template-columns:minmax(180px,1fr) minmax(300px,2fr);gap:20px}
+#review-detail pre{white-space:pre-wrap;max-height:180px;overflow:auto;padding:10px;background:#f6f6ee}
+#review-image{max-height:450px;object-fit:contain;border:1px solid var(--line);margin-bottom:15px}
+#review-agreement{display:block;margin:12px 0}
+#review-agreement[hidden]{display:none}
+#review-message{font-size:12px}
+@media(max-width:660px){.review-layout{grid-template-columns:1fr}}
