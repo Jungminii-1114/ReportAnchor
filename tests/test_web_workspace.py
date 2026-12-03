@@ -85,6 +85,22 @@ d=pymupdf.open();p=d.new_page();p.insert_text((60,80),'Project Aurora budget 200
         item = payload["evidence"][0]
         return json.dumps(dict(claims=[dict(claim_text="모의 budget 답변", evidence_refs=[item["chunk_id"]])], unanswered_items=[]))
 
+    def test_standalone_claim_verification_preserves_each_statement_and_anchors_the_conflict(self):
+        statements = ["2025년 budget 사업비는 120백만원이다.", "2025년 budget 사업비는 300백만원이다.",
+                      "2025년 budget 사업비는 얼마야?"]
+        request = self.manager.verify("\n".join(statements), 3, [self.seed_id], "claim-demo")
+        job = self.wait(request["id"])
+        self.assertEqual(job["status"], "completed", job.get("error"))
+        result = job["result"]
+        self.assertEqual(result["kind"], "claim_verification")
+        self.assertEqual([item["statement"] for item in result["claim_result"]["findings"]], statements)
+        self.assertEqual([item["verdict"] for item in result["claim_result"]["findings"]],
+                         ["supported", "contradicted", "insufficient"])
+        self.assertEqual([source["claim_id"] for source in result["sources"]], ["claim_0001", "claim_0002"])
+        anchor, = result["sources"][1]["source_spans"]
+        self.assertTrue(anchor["verified_anchor"])
+        self.assertIn("120백만원", anchor["text"])
+
     def test_initial_catalog_no_paths_and_unknown_id_rejected(self):
         response = self.manager.list_documents()
         self.assertEqual(len(response["documents"]),1)

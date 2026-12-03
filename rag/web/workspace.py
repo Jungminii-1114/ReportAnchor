@@ -27,6 +27,7 @@ from rag.retrieval.bm25 import BM25Retriever
 from rag.retrieval.tokenizer import tokenize
 from rag.workflows.document_qa import DocumentQAWorkflow
 from rag.workflows.comparative_analysis import ComparativeAnalysisWorkflow
+from rag.workflows.claim_verification import ClaimReviewTask, ClaimVerificationWorkflow
 
 ROOT = Path(__file__).resolve().parents[2]
 MAX_UPLOAD_BYTES = 30 * 1024 * 1024
@@ -528,6 +529,14 @@ class Workspace:
             raise ValueError("정량 비교에서는 PDF 한 개를 선택하세요.")
         return self._submit_review("comparison", query, top_k, ids, request_ref)
 
+    def verify(self, query, top_k, ids, request_ref):
+        if not isinstance(query, str):
+            raise ValueError("검증할 문장을 입력하세요.")
+        statements = [line.strip() for line in query.splitlines() if line.strip()]
+        if not 1 <= len(statements) <= 8 or any(len(line) > 1000 for line in statements):
+            raise ValueError("한 줄에 한 문장씩, 최대 8개를 입력하세요. 문장당 최대 1,000자입니다.")
+        return self._submit_review("claim_verification", query, top_k, ids, request_ref)
+
     def _submit_review(self, kind, query, top_k, ids, request_ref):
         self._validate_query(query, top_k)
         if not isinstance(request_ref, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", request_ref):
@@ -547,9 +556,40 @@ class Workspace:
                 return self.job(existing["id"])
             key = self._new_job(kind)
             self.jobs[key].update(request_ref=request_ref, fingerprint=fingerprint)
-        worker = self._qa_worker if kind == "qa" else self._comparison_worker
+        worker = {"qa": self._qa_worker, "comparison": self._comparison_worker,
+                  "claim_verification": self._claim_worker}[kind]
         self.qa_pool.submit(worker, key, query, top_k, list(ids), request_ref)
         return self.job(key)
+
+    def _claim_worker(self, key, query, top_k, ids, request_ref):
+        started = time.monotonic()
+        try:
+            with self.model_lock:
+                self._update_job(key, status="running", stage="개별 주장과 원문을 대조하는 중")
+                approvals = {}
+                demos, retriever, chunks, blocks, scope = self._inputs(ids, "primary", approval_snapshot=approvals)
+                workflow = ClaimVerificationWorkflow(retriever, chunks, blocks, self.draft_node.client,
+                    top_k=top_k, context_config=self.context_config, human_approvals=approvals)
+                statements = [line.strip() for line in query.splitlines() if line.strip()]
+                result = workflow.run(ClaimReviewTask(request_ref, statements, scope))
+                by_identity = {(demo.doc_id, demo.version): doc_key for doc_key, demo in demos}
+                sources = []
+                for finding in result.findings:
+                    for source in finding.sources:
+                        doc_key = by_identity[(source.document_id, source.document_version)]
+                        refs = [dict(ref, text=blocks[ref["block_id"]]["text"]
+                                         [ref["start_offset"]:ref["end_offset"]])
+                                for ref in source.source_refs]
+                        pages = sorted({ref["source_locator"]["pdf_page"] for ref in refs})
+                        sources.append(dict(claim_id=finding.claim_id, document_key=doc_key,
+                            title=self.records[doc_key]["title"], chunk_id=source.chunk_id, pages=pages,
+                            source_spans=refs, text="\\n".join(ref["text"] for ref in refs),
+                            human_review=approvals.get(source.chunk_id)))
+                response = dict(kind="claim_verification", query=query, request_ref=request_ref, document_ids=ids,
+                    claim_result=asdict(result), sources=sources, elapsed_ms=round((time.monotonic() - started) * 1000))
+                self._update_job(key, status="completed", stage="주장 검증 완료", result=response)
+        except Exception:
+            self._update_job(key, status="error", stage="실행 실패", error="주장 검증을 완료하지 못했습니다.")
 
     def _qa_worker(self, key, query, top_k, ids, request_ref):
         started = time.monotonic()

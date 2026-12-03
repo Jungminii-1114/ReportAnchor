@@ -56,12 +56,13 @@ function syncControls() {
   if (requiresModel && !model?.enabled) hint = '왼쪽 모델 설정에서 Ollama 모델을 적용하세요.';
   else if (mode === 'comparison') hint = model.provider !== 'local' ? '정량 비교에는 로컬 Ollama 모델이 필요합니다.'
     : selectedIds.size !== 1 ? '정량 비교에서는 PDF 한 개를 선택하세요.' : '같은 PDF에서 지표 하나의 두 연도 값을 비교합니다.';
+  else if (mode === 'verify') hint = '검증할 평서문을 한 줄에 하나씩 입력하세요.';
   $('composer-hint').textContent = hint;
-  ['qa','comparison','search'].forEach(name => $('mode-' + name).disabled = blocked);
+  ['qa','comparison','verify','search'].forEach(name => $('mode-' + name).disabled = blocked);
 }
 function setMode(value) {
   mode = value;
-  ['qa','comparison','search'].forEach(name => {
+  ['qa','comparison','verify','search'].forEach(name => {
     $('mode-' + name).classList.toggle('active', name === mode);
     $('mode-' + name).setAttribute('aria-pressed', String(name === mode));
   });
@@ -317,6 +318,10 @@ function focusedHighlights(source, data, claim) {
   const checked = claim?.sources?.find(item => item.chunk_id === source.chunk_id)?.source_refs || [];
   const anchored = checked.filter(ref => ref.source_locator?.type === 'pdf_page_bbox' && ref.verified_anchor === true);
   if (anchored.length) return anchored.map(ref => ({blockId: ref.block_id, locator: ref.source_locator}));
+  if (data.kind === 'claim_verification') {
+    const refs = source.source_spans || [];
+    if (refs.length === 1 && refs[0].verified_anchor) return [{blockId:refs[0].block_id, locator:refs[0].source_locator}];
+  }
   const text = claim?.claim_text || (data.kind === 'search' ? data.query : '');
   if (!text && source.review_required) {
     const span = source.source_spans.find(item => item.source_locator?.type === 'pdf_page_bbox');
@@ -520,7 +525,22 @@ function appendComparison(article, data) {
 
 function appendAnswer(data) {
   const article = element('article', undefined, 'assistant-message');
-  if (data.kind === 'comparison') {
+  if (data.kind === 'claim_verification') {
+    const result = data.claim_result;
+    answerHeader(article, '주장 검증', result.status === 'error' ? 'error' : '', data.elapsed_ms);
+    const labels = {supported:'근거 지지', contradicted:'원문과 충돌', insufficient:'판정 보류'};
+    for (const finding of result.findings) {
+      const row = element('div', undefined, finding.verdict === 'supported' ? 'verified-claim' : 'unconfirmed-box');
+      row.append(element('strong', labels[finding.verdict] || '실행 오류'), element('p', finding.statement),
+                 element('p', finding.reason));
+      const citations = element('div', undefined, 'citation-row');
+      for (const source of data.sources.filter(item => item.claim_id === finding.claim_id)) {
+        addCitation(citations, source.chunk_id, data, source,
+          {claim_text:finding.statement, sources:finding.sources});
+      }
+      row.append(citations); article.append(row);
+    }
+  } else if (data.kind === 'comparison') {
     appendComparison(article, data);
     appendReviewSources(article, data);
   } else if (data.kind === 'workflow') {
@@ -568,7 +588,7 @@ function appendAnswer(data) {
     if (!result) return; const row = element('div', undefined, 'run-step'); row.classList.toggle('failed', result.status === 'error');
     row.append(element('span', labels[key] || key), element('span', result.status)); details.append(row);
   });
-  details.append(element('pre', JSON.stringify(data.comparison_result ?? data.workflow_result ?? data.retrieval,null,2))); article.append(details);
+  details.append(element('pre', JSON.stringify(data.claim_result ?? data.comparison_result ?? data.workflow_result ?? data.retrieval,null,2))); article.append(details);
   $('chat-log').append(article); $('chat-scroll').scrollTop = $('chat-scroll').scrollHeight;
 }
 async function pollJob(id, update) {
@@ -595,7 +615,7 @@ async function ask(query) {
   try {
     let data;
     if (mode !== 'search') {
-      const job = await post(mode === 'comparison' ? '/api/compare' : '/api/qa', {query,top_k:topK,document_ids:ids,request_ref:'web_' + crypto.randomUUID().replaceAll('-','')});
+      const job = await post(({comparison:'/api/compare', qa:'/api/qa', verify:'/api/verify'})[mode], {query,top_k:topK,document_ids:ids,request_ref:'web_' + crypto.randomUUID().replaceAll('-','')});
       data = await pollJob(job.id, state => { progress.lastElementChild.textContent = state.stage + '…'; });
     } else data = await post('/api/search', {query,top_k:topK,document_ids:ids});
     response = data; $('raw-json').textContent = JSON.stringify(data,null,2); appendAnswer(data);
@@ -629,7 +649,7 @@ $('search-form').addEventListener('submit', event => { event.preventDefault(); a
 $('query').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); ask($('query').value); } });
 document.querySelectorAll('.sample').forEach(button => button.addEventListener('click', () => ask(button.dataset.query)));
 document.querySelectorAll('[data-tab]').forEach(button => button.addEventListener('click', () => showTab(button.dataset.tab)));
-['qa','comparison','search'].forEach(name => $('mode-' + name).addEventListener('click', () => setMode(name)));
+['qa','comparison','verify','search'].forEach(name => $('mode-' + name).addEventListener('click', () => setMode(name)));
 $('document-filter').addEventListener('input', renderDocuments);
 $('select-all').addEventListener('click', () => { const ids = library.documents.filter(d => d.active).map(d => d.id); selectedIds = selectedIds.size === ids.length ? new Set() : new Set(ids); clearConversation(); renderDocuments(); });
 $('upload-button').addEventListener('click', () => $('upload-input').click());
