@@ -103,10 +103,24 @@ class CriteriaReviewTests(unittest.TestCase):
                 self.assertEqual(self.review(text,right).findings[0].verdict.value,right)
 
     def test_unresolved_numeric_condition_is_not_left_to_model(self):
-        for text in ("인건비 100백만원 이상","사업비 최소 100백만원","사업비 100백만 원을 넘어야 한다","보유기간 3년 이상",
+        for text in ("인건비 100백만원 이상","사업비 최소 130백만원","사업비 130백만 원을 넘어야 한다","보유기간 3년 이상",
                      "사업비 >= 100백만원","2035년 사업비 100백만원 이상"):
             with self.subTest(text):
                 self.assertEqual(self.review(text,"met").findings[0].verdict,CriterionVerdict.UNDETERMINED)
+
+    def test_plain_language_thresholds_preserve_inclusion_at_equality(self):
+        from rag.nodes._numeric_criteria import explicit_numeric_limits
+
+        for criterion, verdict in (
+            ("사업비는 120백만원보다 커야 한다.", "not_met"),
+            ("사업비는 최소 120백만원이어야 한다.", "met"),
+            ("사업비는 120백만 원을 넘어야 한다.", "not_met"),
+        ):
+            with self.subTest(criterion):
+                self.assertEqual(self.review(criterion, verdict).findings[0].conditions[0].verdict.value, verdict)
+                dated = "(2025년) " + criterion
+                self.assertEqual(explicit_numeric_limits(dated), ("all", [dated]))
+        self.assertIsNone(explicit_numeric_limits("2025년 사업비 120백만원에서 200백만원 사이"))
 
     def test_restated_criterion_is_not_a_fact(self):
         text="사업 추진 사유가 기재되어야 한다."

@@ -29,6 +29,54 @@ _FLAT_CONNECTOR = re.compile(r"(?:(?<=이상)|(?<=이하)|(?<=초과)|(?<=미만
 _OBLIGATION = re.compile(r"(?:여야|어야|아야|해야|돼야|되어야)\s*(?:한다|합니다|함|하며|하고)?[.]?\s*$")
 
 
+_LIMIT_UNIT = "|".join(re.escape(unit).replace("백만", r"백\s*만\s*").replace("억", r"억\s*")
+                       for unit in sorted(_UNITS, key=len, reverse=True))
+_NATURAL_LIMIT = re.compile(
+    rf"(?P<subject>[^0-9,!?;:\n]{{1,90}}?)\s*(?:(?P<bound>최소|최대)\s*)?"
+    rf"(?P<number>(?:\d{{1,3}}(?:,\d{{3}})+|\d+)(?:\.\d+)?)\s*(?P<unit>{_LIMIT_UNIT})"
+    r"\s*(?P<tail>[^0-9\n]{0,30})"
+)
+_THRESHOLD_TAIL = {
+    "이상": r"이상(?:이어야|이여야|이다|해야)?",
+    "이하": r"이하(?:여야|이어야|이다|해야)?",
+    "초과": r"(?:초과(?:해야|여야|이어야|이다)?)|(?:(?:을|를)?\s*(?:넘어야|웃돌아야))|(?:보다\s*(?:커야|많아야|높아야))",
+    "미만": r"(?:미만(?:이어야|이다)?)|(?:(?:을|를)?\s*밑돌아야)|(?:보다\s*(?:작아야|적어야|낮아야))",
+}
+_TAIL_END = r"\s*(?:한다|합니다|함|됩니다|돼야\s*한다)?\s*[.]?"
+_BOUND_END = re.compile(r"(?:은|는|이|가)?\s*(?:이어야|여야|되어야|이어야\s*한다|이다)?" + _TAIL_END)
+
+
+def _natural_limit(text: str, fallback_years=()):
+    """Read a complete, literal threshold without accepting extra claims or joined clauses."""
+    years = {int(year) for year in _YEAR.findall(text)} or set(fallback_years)
+    if len(years) > 1:
+        return None
+    subject = re.sub(r"\(\s*((?:19|20)\d{2}\s*년(?:도)?)\s*\)", r"\1", text.strip())
+    subject = _YEAR.sub(" ", subject).strip()
+    match = _NATURAL_LIMIT.fullmatch(subject)
+    if not match:
+        return None
+    metric = re.sub(r"(?:은|는|이|가|의)\s*$", "", match["subject"].strip()).strip()
+    metric = re.sub(r"\s*(?:총액|금액)$", "", metric).strip()
+    if not re.fullmatch(r"[가-힣A-Za-z·][가-힣A-Za-z· ]{0,80}", metric) or re.search(
+        r"(?:그리고|또는|및|[거나고]\s*최소)$", metric
+    ):
+        return None
+    tail = match["tail"].strip()
+    comparator = next((op for op, pattern in _THRESHOLD_TAIL.items()
+                       if re.fullmatch(r"(?:을|를)?\s*(?:" + pattern + ")" + _TAIL_END, tail)), None)
+    if match["bound"]:
+        bound = "이상" if match["bound"] == "최소" else "이하"
+        if comparator is None and _BOUND_END.fullmatch(tail):
+            comparator = bound
+        if comparator != bound:
+            return None
+    if comparator is None:
+        return None
+    return (next(iter(years), None), metric, Fraction(match["number"].replace(",", "")),
+            "".join(match["unit"].split()), comparator)
+
+
 @dataclass(frozen=True)
 class NumericComparison:
     """verdict가 None이면 수치 조건이지만 실제값을 한 개로 확정하지 못했다."""
@@ -42,7 +90,9 @@ def explicit_numeric_limits(original: str) -> tuple[str, list[str]] | None:
     """Return exact input substrings for a flat set of unambiguous numeric conditions."""
     segments = _FLAT_CONNECTOR.split(original.strip())
     limits, connectors = segments[::2], segments[1::2]
-    if len(limits) > 8 or any(not _EXPLICIT_LIMIT.fullmatch(limit) for limit in limits):
+    if len(limits) > 8 or any(not _EXPLICIT_LIMIT.fullmatch(limit) and
+                              (not (parsed := _natural_limit(limit)) or parsed[0] is None)
+                              for limit in limits):
         return None
     operators = {"all" if connector.endswith("고") else "any" for connector in connectors}
     if len(operators) > 1:
@@ -62,6 +112,8 @@ def restates_requirement(claim_text: str, criterion: Criterion, condition: Crite
 def _parse(condition: CriterionCondition, criterion: Criterion):
     """(연도, 지표, 기준값, 단위, 비교) / None(수치 조건 아님) / False(수치 조건이나 해석 불가)"""
     text = condition.text
+    if parsed := _natural_limit(text, (int(year) for year in _YEAR.findall(criterion.original_text))):
+        return parsed
     found = []
     for match in _THRESHOLD.finditer(text):
         unit = _UNIT_AT.match(text, match.end(2) if match[2] else match.end(1))
