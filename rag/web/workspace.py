@@ -355,6 +355,61 @@ class Workspace:
                 and (chunk := demo.lookup.get(chunk_id)) is not None and chunk.get("review_required")
                 and approval.get("fingerprint") == self._review_fingerprint(demo, chunk)}
 
+    @staticmethod
+    def _review_lines(demo, chunk):
+        lines = []
+        if len(chunk["source_spans"]) != 1:
+            return lines
+        span, = chunk["source_spans"]
+        block = demo.blocks[span["block_id"]]
+        locator = block["source_locator"]
+        if locator.get("type") != "pdf_page_bbox":
+            return lines
+        start = span["start_char"]
+        for raw in block["text"][start:span["end_char"]].splitlines(keepends=True):
+            text = raw.strip()
+            if text:
+                left = start + len(raw) - len(raw.lstrip())
+                lines.append(dict(id=len(lines), text=text, block_id=span["block_id"], start_char=left,
+                                  end_char=left + len(text), source_locator=locator))
+            start += len(raw)
+        return lines
+
+    def _review_focus_regions(self, demo, chunk, requested):
+        if requested is None or requested == []:
+            return []
+        if not isinstance(requested, list) or len(requested) > 32:
+            raise ValueError("원문에서 표시할 줄은 최대 32개까지 고를 수 있습니다.")
+        lines = self._review_lines(demo, chunk)
+        selected = {}
+        for region in requested:
+            index = region.get("line") if isinstance(region, dict) else None
+            if type(index) is not int or not 0 <= index < len(lines) or index in selected:
+                raise ValueError("표시할 추출 줄을 확인하세요.")
+            bbox = region.get("bbox")
+            if (not isinstance(bbox, list) or len(bbox) != 4
+                    or any(type(value) not in (int, float) or not 0 <= value <= 1 for value in bbox)
+                    or bbox[2] <= bbox[0] or bbox[3] <= bbox[1]):
+                raise ValueError("원문 페이지 안에서 표시할 상자를 선택하세요.")
+            row = lines[index]
+            locator = row["source_locator"]
+            layout = demo.page_layouts[locator["pdf_page"] - 1]
+            a, b, c, d, e, f = layout["transform"]
+            det = a * d - b * c
+            corners = []
+            for x in (bbox[0], bbox[2]):
+                for y in (bbox[1], bbox[3]):
+                    u, v = x * layout["width"] - e, y * layout["height"] - f
+                    corners.append(((d*u - c*v)/det, (a*v - b*u)/det))
+            xs, ys = zip(*corners)
+            within = [min(xs), min(ys), max(xs), max(ys)]
+            boundary = locator["bbox"]
+            if (within[0] < boundary[0] - 1 or within[1] < boundary[1] - 1
+                    or within[2] > boundary[2] + 1 or within[3] > boundary[3] + 1):
+                raise ValueError("초록색으로 표시된 원문 추출 영역 안에서 줄 또는 셀을 골라주세요.")
+            selected[index] = dict(row, bbox=bbox, source_locator=dict(locator, bbox=within))
+        return list(selected.values())
+
     def review_queue(self, key, *, page=None, offset=0, status="pending"):
         if (status not in {"pending", "approved", "all"} or type(offset) is not int or offset < 0
                 or (page is not None and (type(page) is not int or page < 1))):
@@ -381,12 +436,14 @@ class Workspace:
                 entries.append(dict(document_key=key, title=self.records[key]["title"], chunk_id=chunk["chunk_id"],
                     text=chunk["text"], pages=chunk["pdf_pages"], review_required=chunk["chunk_id"] not in approvals,
                     human_review=approvals.get(chunk["chunk_id"]), fingerprint=self._review_fingerprint(demo, chunk),
+                    focus_lines=[dict(id=line["id"], text=line["text"])
+                                 for line in self._review_lines(demo, chunk)],
                     source_spans=[dict(block_id=s["block_id"], source_locator=demo.blocks[s["block_id"]]["source_locator"])
                                   for s in spans], text_origin=chunk.get("text_origin")))
             return dict(page=page, offset=offset, total=len(visible), status=status, entries=entries,
                         pages=[dict(page=n, count=counts[n]) for n in sorted(counts)])
 
-    def decide_review(self, key, chunk_id, fingerprint, approved, *, table_scope=None):
+    def decide_review(self, key, chunk_id, fingerprint, approved, *, table_scope=None, focus_regions=None):
         if type(approved) is not bool or table_scope not in (None, "지출", "수입", "기관 전체"):
             raise ValueError("검토 판정 또는 표의 범위가 올바르지 않습니다.")
         with self.model_lock, self.lock:
@@ -404,7 +461,10 @@ class Workspace:
                     for s in chunk["source_spans"]
                 ):
                     raise ValueError("PDF 원문 영역과 연결된 추출만 승인할 수 있습니다.")
+                focus = self._review_focus_regions(demo, chunk, focus_regions)
                 approvals[chunk_id] = dict(fingerprint=fingerprint, approved_at=self._now(), table_scope=table_scope)
+                if focus:
+                    approvals[chunk_id]["focus_regions"] = focus
             else:
                 approvals.pop(chunk_id, None)
             self.records[key]["human_approvals"] = approvals

@@ -323,7 +323,8 @@ def make_handler(demo):
                     self.send_json(manager.update_document(body.get("document_id"), title=body.get("title"), active=body.get("active")))
                 elif parsed.path == "/api/review":
                     self.send_json(manager.decide_review(body.get("document_id"), body.get("chunk_id"),
-                        body.get("fingerprint"), body.get("approved"), table_scope=body.get("table_scope")))
+                        body.get("fingerprint"), body.get("approved"), table_scope=body.get("table_scope"),
+                        focus_regions=body.get("focus_regions")))
                 elif parsed.path in ("/api/qa", "/api/compare", "/api/verify", "/api/summary"):
                     run = {"/api/qa": manager.qa, "/api/compare": manager.compare, "/api/verify": manager.verify,
                            "/api/summary": manager.summary}[parsed.path]

@@ -5,6 +5,7 @@ let selectedIds = new Set(), mode = 'search', busy = false, uploadBusy = false, 
 let documentVersion = 0, currentPage = 1, pageSheets = [], highlightPages = new Map();
 let pendingScrollFrame;
 let reviewDocument, currentReview, reviewOffset = 0, reviewImageReady = false, reviewRequest = 0;
+let reviewFocus = new Map(), reviewDrag;
 const pageObserver = new IntersectionObserver(entries => {
   for (const {target, isIntersecting} of entries) {
     if (!isIntersecting || !target.isConnected) continue;
@@ -311,14 +312,35 @@ function evidenceFeatures(text) {
     word.length > 2 ? word.replace(/(?:입니다|이다|에서|으로|은|는|이|가|을|를|의)$/u, '') : word);
   return {years, amounts, words};
 }
+function approvedFocus(source, refs, claimText = '') {
+  const regions = source.human_review?.focus_regions || [];
+  const covers = (row, ref) => row.block_id === ref.block_id
+    && row.start_char <= ref.start_offset && ref.end_offset <= row.end_char;
+  let selected = regions.filter(row => refs.some(ref => covers(row, ref)));
+  if (!selected.length && claimText) {
+    const {amounts} = evidenceFeatures(claimText);
+    const matching = amounts.size ? regions.filter(row =>
+      refs.some(ref => row.block_id === ref.block_id && ref.start_offset <= row.start_char
+        && row.end_char <= ref.end_offset)
+      && [...amounts].every(amount => evidenceFeatures(row.text).amounts.has(amount))) : [];
+    if (matching.length === 1) selected = matching;
+  }
+  return selected.map(row => ({blockId:row.block_id, locator:row.source_locator}));
+}
 function focusedHighlights(source, data, claim) {
   if (data.kind === 'comparison' && source.target_id) {
     const anchor = data.comparison_result.verified_values.find(value => value.target_id === source.target_id)?.anchors?.value;
-    return anchor?.source_locator ? [{blockId:anchor.block_id, locator:anchor.source_locator}] : [];
+    if (!anchor?.source_locator) return [];
+    const exact = approvedFocus(source, [{block_id:anchor.block_id, start_offset:anchor.source_start,
+      end_offset:anchor.source_end}]);
+    return exact.length ? exact : [{blockId:anchor.block_id, locator:anchor.source_locator}];
   }
   const checked = claim?.sources?.find(item => item.chunk_id === source.chunk_id)?.source_refs || [];
   const anchored = checked.filter(ref => ref.source_locator?.type === 'pdf_page_bbox' && ref.verified_anchor === true);
-  if (anchored.length) return anchored.map(ref => ({blockId: ref.block_id, locator: ref.source_locator}));
+  if (anchored.length) {
+    const exact = approvedFocus(source, anchored, claim?.claim_text);
+    return exact.length ? exact : anchored.map(ref => ({blockId:ref.block_id, locator:ref.source_locator}));
+  }
   if (data.kind === 'claim_verification' || source.summary_passage || Number.isInteger(source.reported_change)) {
     const refs = source.source_spans || [];
     if (refs.length === 1 && refs[0].verified_anchor) return [{blockId:refs[0].block_id, locator:refs[0].source_locator}];
@@ -398,6 +420,25 @@ function syncReviewButton() {
   $('review-save').disabled = !currentReview || (currentReview.review_required &&
     (!reviewImageReady || !$('review-confirm').checked));
 }
+function renderReviewFocus(pending = null) {
+  const layer = $('review-focus-layer');
+  layer.replaceChildren();
+  for (const [x0,y0,x1,y1] of [...reviewFocus.values(), ...(pending ? [pending] : [])]) {
+    const mark = element('span', undefined, 'review-focus-mark');
+    Object.assign(mark.style, {left:x0*100+'%', top:y0*100+'%', width:(x1-x0)*100+'%', height:(y1-y0)*100+'%'});
+    layer.append(mark);
+  }
+}
+function reviewPoint(event) {
+  const rect = $('review-image').getBoundingClientRect();
+  const clamp = value => Math.max(0, Math.min(1, value));
+  return [clamp((event.clientX-rect.left)/rect.width), clamp((event.clientY-rect.top)/rect.height)];
+}
+function reviewRect(event) {
+  const [x0,y0] = reviewDrag.point;
+  const [x1,y1] = reviewPoint(event);
+  return [Math.min(x0,x1),Math.min(y0,y1),Math.max(x0,x1),Math.max(y0,y1)];
+}
 function inspectExtraction(entry) {
   currentReview = entry;
   reviewImageReady = false;
@@ -406,6 +447,17 @@ function inspectExtraction(entry) {
   $('review-agreement').hidden = !entry.review_required;
   $('review-table-scope').disabled = !entry.review_required;
   $('review-table-scope').value = entry.human_review?.table_scope || '';
+  reviewDrag = undefined;
+  reviewFocus = new Map((entry.human_review?.focus_regions || []).map(region => [region.id, region.bbox]));
+  const allowFocus = entry.review_required && entry.focus_lines?.length;
+  $('review-focus-controls').hidden = !allowFocus;
+  $('review-preview').classList.toggle('selecting', Boolean(allowFocus));
+  $('review-line').replaceChildren(...(entry.focus_lines || []).map(line => {
+    const option = element('option', line.text);
+    option.value = line.id;
+    return option;
+  }));
+  renderReviewFocus();
   $('review-source-title').textContent = 'PDF ' + entry.pages[0] + '쪽';
   $('review-text').textContent = entry.text;
   $('review-save').textContent = entry.review_required ? '승인하고 답변에 사용' : '승인 취소';
@@ -734,13 +786,40 @@ $('review-page').addEventListener('change', () => { reviewOffset = 0; loadReview
 $('review-prev').addEventListener('click', () => { reviewOffset -= 8; loadReviewQueue(); });
 $('review-next').addEventListener('click', () => { reviewOffset += 8; loadReviewQueue(); });
 $('review-confirm').addEventListener('change', syncReviewButton);
+$('review-image').addEventListener('dragstart', event => event.preventDefault());
+$('review-image').addEventListener('pointerdown', event => {
+  if (!reviewImageReady || $('review-focus-controls').hidden || event.button !== 0) return;
+  const line = Number($('review-line').value);
+  if (reviewFocus.size >= 32 && !reviewFocus.has(line)) {
+    $('review-message').textContent = '한 영역에서 최대 32개 추출 줄을 표시할 수 있습니다.';
+    return;
+  }
+  event.preventDefault();
+  reviewDrag = {pointer:event.pointerId, line, point:reviewPoint(event)};
+  event.currentTarget.setPointerCapture(event.pointerId);
+});
+$('review-image').addEventListener('pointermove', event => {
+  if (reviewDrag?.pointer === event.pointerId) renderReviewFocus(reviewRect(event));
+});
+$('review-image').addEventListener('pointerup', event => {
+  if (reviewDrag?.pointer !== event.pointerId) return;
+  const bbox = reviewRect(event);
+  if (bbox[2] - bbox[0] > .002 && bbox[3] - bbox[1] > .002) reviewFocus.set(reviewDrag.line, bbox);
+  reviewDrag = undefined;
+  renderReviewFocus();
+});
+$('review-image').addEventListener('pointercancel', () => { reviewDrag = undefined; renderReviewFocus(); });
+$('review-focus-clear').addEventListener('click', () => {
+  reviewFocus.delete(Number($('review-line').value)); renderReviewFocus();
+});
 $('review-save').addEventListener('click', async () => {
   const entry = currentReview;
   if (!entry || $('review-save').disabled) return;
   $('review-save').disabled = true;
   try {
     await post('/api/review', {document_id:entry.document_key, chunk_id:entry.chunk_id,
-      fingerprint:entry.fingerprint, approved:entry.review_required, table_scope:$('review-table-scope').value || null});
+      fingerprint:entry.fingerprint, approved:entry.review_required, table_scope:$('review-table-scope').value || null,
+      focus_regions:entry.review_required ? [...reviewFocus].map(([line,bbox]) => ({line,bbox})) : []});
     if (currentReview === entry) await loadReviewQueue();
   } catch (error) {
     if (currentReview === entry) { $('review-message').textContent = error.message; syncReviewButton(); }

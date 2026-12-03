@@ -246,7 +246,14 @@ class VLMDatasetTests(unittest.TestCase):
         queue = workspace.review_queue(key)["entries"]
         self.assertTrue(queue)
         for item in queue:
-            workspace.decide_review(key, item["chunk_id"], item["fingerprint"], True, table_scope="지출")
+            line = next(line["id"] for line in item["focus_lines"] if "경상운영비:" in line["text"])
+            x = 190 if "4,532" in item["text"] else 310
+            bounds = [(x-3)/595, 253/842, (x+42)/595, 272/842]
+            with self.assertRaisesRegex(ValueError, "추출 영역"):
+                workspace.decide_review(key, item["chunk_id"], item["fingerprint"], True,
+                   focus_regions=[dict(line=line, bbox=[0.01, 0.01, 0.10, 0.10])])
+            workspace.decide_review(key, item["chunk_id"], item["fingerprint"], True, table_scope="지출",
+                focus_regions=[dict(line=line, bbox=bounds)])
         confirmed = compare("vlm-table-approved")
         values = confirmed["comparison_result"]
         self.assertEqual(values["outcome"], "comparison_confirmed", (values["issues"], [c["text"] for c in chunks], client.calls))
@@ -254,6 +261,15 @@ class VLMDatasetTests(unittest.TestCase):
         self.assertEqual([value["display_value"] for value in values["calculations"]], ["34", "0.75"])
         self.assertEqual({tuple(source["pages"]) for source in confirmed["sources"]}, {(1,)})
         self.assertTrue(all(source["human_review"] for source in confirmed["sources"]))
+        for value, source in zip(values["verified_values"], confirmed["sources"]):
+            row, = source["human_review"]["focus_regions"]
+            anchor = value["anchors"]["value"]
+            self.assertEqual(row["block_id"], anchor["block_id"])
+            self.assertLessEqual(row["start_char"], anchor["source_start"])
+            self.assertGreaterEqual(row["end_char"], anchor["source_end"])
+            box = row["source_locator"]["bbox"]
+            self.assertAlmostEqual(box[2] - box[0], 45)
+            self.assertAlmostEqual(box[3] - box[1], 19)
         for item in queue:
             workspace.decide_review(key, item["chunk_id"], item["fingerprint"], False)
         self.assertEqual(compare("vlm-table-revoked")["comparison_result"]["verified_values"], [])

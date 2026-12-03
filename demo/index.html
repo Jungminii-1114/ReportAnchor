@@ -12,7 +12,11 @@
     <div><div id="review-entries"></div><div class="review-filters"><button id="review-prev" class="quiet-button">이전</button><span id="review-range"></span><button id="review-next" class="quiet-button">다음</button></div></div>
     <section aria-label="원문과 추출 내용 대조">
       <div id="review-detail" hidden>
-        <h3 id="review-source-title"></h3><pre id="review-text"></pre><img id="review-image" alt="선택 영역이 표시된 원본 PDF 페이지">
+        <h3 id="review-source-title"></h3><pre id="review-text"></pre>
+        <div id="review-focus-controls" hidden><label for="review-line">표시할 추출 줄</label>
+          <select id="review-line"></select><button id="review-focus-clear" type="button" class="quiet-button">선택 지우기</button>
+          <p>줄을 고르고 초록색 추출 영역 안에서 해당 원문을 드래그하세요.</p></div>
+        <div id="review-preview"><img id="review-image" alt="선택 영역이 표시된 원본 PDF 페이지"><div id="review-focus-layer" aria-hidden="true"></div></div>
         <label>원문에서 확인한 표 범위 <select id="review-table-scope"><option value="">별도 범위 없음</option><option value="지출">지출</option><option value="수입">수입</option><option value="기관 전체">기관 전체</option></select></label>
         <label id="review-agreement"><input id="review-confirm" type="checkbox"> 선택 영역의 내용과 숫자·연도·단위를 원문에서 대조했어요.</label>
         <button id="review-save" class="secondary-button" disabled>승인하고 답변에 사용</button>
