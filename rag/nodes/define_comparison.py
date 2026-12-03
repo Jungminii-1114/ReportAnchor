@@ -52,6 +52,33 @@ _MAX_SLOT_CHARS = 60
 _MAX_METRIC_CHARS = 40
 
 
+_OUTPUT_UNIT = re.compile(
+    r"(?<![\w])(?P<unit>백만원|억원|조원|천원|원|백만달러|달러|USD|천명|명|천건|건)\s*(?:으로|로)"
+    r"(?=\s+(?:환산|변환|표시|비교|보여|알려|계산|나란히)|\s*[?.!？]?$)"
+)
+_EXPENDITURE_BASIS = re.compile(r"(?<![\w])지출\s*(?:예산(?:\s*\(안\))?|계획)\s*(?:을|를)?\s*기준(?:으로)?")
+_TWO_YEAR_LIST = re.compile(
+    r"^\s*(?:19|20)\d{2}\s*년(?:도)?\s*(?:와|과|및|대비|,|·)\s*"
+    r"(?:19|20)\d{2}\s*년(?:도)?\s+"
+    r"(?P<metric>[가-힣A-Za-z][가-힣A-Za-z ]{0,39}?)"
+    r"(?:을|를)?\s+(?:(?:금액|값)(?:을|를)?\s+)?"
+    r"(?:비교(?:해\s*(?:줘|주세요))?|나란히(?:\s*보여\s*(?:줘|주세요)|\s*보기)?"
+    r"|(?:증가액과\s*증가율|증감액과\s*증감률|증감액|증가액|감소액|차액|차이|증감률|증가율)(?:을|를)?\s+"
+    r"(?:(?:백만원|억원|조원|천원|원)\s*(?:으로|로)\s+)?"
+    r"(?:계산해|알려|보여)\s*(?:줘|주세요))\s*[?.!？]?$"
+)
+
+
+def _simple_metric(question):
+    question = _EXPENDITURE_BASIS.sub("", question, count=1)
+    match = _TWO_YEAR_LIST.fullmatch(question)
+    if match:
+        metric = match["metric"].strip()
+        if not _METRIC_LIST.search(metric):
+            return metric
+    return None
+
+
 def _schema() -> dict:
     def object_of(fields):
         return {"type": "object", "additionalProperties": False,
@@ -317,6 +344,18 @@ class DefineComparisonNode:
             return failure("bind_document", "DOCUMENT_SCOPE_MISMATCH", "허용된 문서 범위와 요청이 일치하지 않습니다.")
 
         question = task.question
+        if not unsupported and not mentions and (literal_metric := _simple_metric(question)):
+            metric = literal_metric
+        units = {match["unit"] for match in _OUTPUT_UNIT.finditer(question)}
+        if len(units) == 1:
+            constraints = [c for c in constraints if c.type != "unit" and c.value not in units]
+            constraints.append(ComparisonConstraint("unit", next(iter(units))))
+        if _EXPENDITURE_BASIS.search(question):
+            constraints = [c for c in constraints if not _EXPENDITURE_BASIS.fullmatch(c.value)]
+            if not any(c.type == "aggregation_scope" for c in constraints):
+                constraints.append(ComparisonConstraint("aggregation_scope", "지출"))
+        if metric:
+            constraints = [c for c in constraints if c.value != metric]
         periods, marked, unresolved = _periods(question, task.reference_period, metric)
         operations = _operations(question, metric, proposed)
         if metric and _operation_word(metric, alone=True):

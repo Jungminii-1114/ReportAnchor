@@ -135,6 +135,20 @@ class ComparisonNodeTests(unittest.TestCase):
         self.assertEqual(result.data.spec.constraints, [])
         self.assertEqual([t.period.value for t in result.data.spec.targets], [2024, 2025])
 
+    def test_simple_comparison_recovers_missing_metric_and_explicit_unit(self):
+        model = Client(slots={"metric": None, "document_mentions": [], "constraints": [], "unsupported": []})
+        for question in ("2024년과 2025년 경상운영비 비교", "2024년과 2025년 경상운영비 금액을 나란히 보여줘."):
+            with self.subTest(question):
+                definition = spec(question, model).data.spec
+                self.assertEqual((definition.metric, definition.operations), (METRIC, []))
+        asked = "지출 예산 기준으로 2024년 대비 2025년 경상운영비 차액을 억원으로 알려줘."
+        model.slots = {"metric": "지출 예산", "document_mentions": [], "unsupported": [],
+                       "constraints": [{"type": "value_nature", "value": "억원", "quote": "억원으로"}]}
+        definition = spec(asked, model).data.spec
+        self.assertEqual((definition.metric, definition.operations), (METRIC, ["difference"]))
+        self.assertEqual(definition.constraints, [ComparisonConstraint("unit", "억원"),
+                                                  ComparisonConstraint("aggregation_scope", "지출")])
+
     def test_model_failure_is_execution_error(self):
         class Unavailable(Client):
             def chat(self, *args, **kwargs):
@@ -534,6 +548,27 @@ class ComparisonWorkflowTests(unittest.TestCase):
         self.assertEqual(values, {"target_001": "4532", "target_002": "4566"})
         self.assertTrue(all(x.anchors["value"].source_locator["pdf_page"] in {109, 112}
                             for x in result.verified_values))
+
+
+    def test_kistep_disbursement_uses_same_table_not_income_amount(self):
+        key = "kistep_2025_plan_0530d100e085"
+        chunk_file = ROOT / "data/processed/rag" / key / "3382f591c928/chunks.jsonl"
+        block_file = ROOT / "data/processed/pymupdf_demo" / key / "blocks.jsonl"
+        if not chunk_file.exists() or not block_file.exists():
+            self.skipTest("local KISTEP extraction fixture not available")
+        chunks = load_chunks(chunk_file)
+        docs = [DocumentRef(chunks[0]["doc_id"], chunks[0]["version_sha256"])]
+        workflow = ComparativeAnalysisWorkflow(
+            BM25Retriever(chunks), build_chunk_lookup(chunks), load_block_lookup(block_file),
+            Client(), prefer_source_evidence=True,
+        )
+        question = "지출 계획 기준으로 " + QUESTION
+        result = workflow.run(ComparisonTask("test", question, docs))
+        self.assertEqual(result.outcome, "comparison_confirmed")
+        self.assertEqual([value.parsed_decimal_str for value in result.verified_values], ["4532", "4566"])
+        self.assertEqual({value.anchors["value"].source_locator["pdf_page"] for value in result.verified_values},
+                         {109})
+        self.assertEqual([calculation.display_value for calculation in result.calculations], ["34", "0.75"])
 
 
 class ComparisonSourceMapTests(unittest.TestCase):

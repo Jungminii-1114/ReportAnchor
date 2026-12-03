@@ -15,6 +15,7 @@ from rag.contracts import (
 )
 from rag.nodes._criteria_support import MODEL_ERRORS, exact_keys, failure, model_failure, strict_json, text
 from rag.nodes.define_comparison import validate_spec
+from rag.nodes._table_evidence import source_table_year_rows
 
 _UNITS = {
     "원": ("krw", 0), "천원": ("krw", 3), "백만원": ("krw", 6),
@@ -60,7 +61,8 @@ _NATURE_CANON = {"추가경정": "추경", "추가경정예산": "추경", "추�
 _SCOPE = re.compile(
     r"(?:집계\s*범위|포함\s*범위)\s*[:：]\s*([^;|\n()]+)|"
     r"기관\s*전체(?:\s*합계)?|연결(?:\s*기준)?|별도(?:\s*기준)?|"
-    r"부서\s+[A-Za-z가-힣0-9]+|(?:세부|하위)\s*항목"
+    r"부서\s+[A-Za-z가-힣0-9]+|(?:세부|하위)\s*항목|"
+    r"(?:지출|수입)\s*(?:계획|예산)(?![가-힣])"
 )
 _NOTE_MARK = re.compile(r"\*+|[※†‡]|주\s*\d+\)")
 # '4,532백만원1)'·'경상운영비¹⁾'처럼 번호로 단 각주. 같은 번호의 본문이 있어야 해소된다.
@@ -85,6 +87,8 @@ def _compact(s):
 
 def _canonical_scope(s):
     compact = _compact(s)
+    if compact in {"지출계획", "지출예산", "수입계획", "수입예산"}:
+        return compact[:2]
     if compact in {"기관전체", "기관전체합계"}:
         return "기관전체"
     return compact.removesuffix("기준") if compact in {"연결기준", "별도기준"} else compact
@@ -106,6 +110,8 @@ def _nature_relation(left, right):
 
 
 def _scope_axis(scope):
+    if scope in ("지출", "수입"):
+        return "budget_account"
     if scope in ("연결", "별도"):
         return "consolidation"
     if scope == "기관전체" or scope.startswith("부서") or scope in ("세부항목", "하위항목"):
@@ -150,6 +156,7 @@ def _note_number(line):
 
 
 def _nature(s):
+    s = re.sub(r"(?:지출|수입)\s*계획(?![가-힣])", "", s)
     values = {_NATURE_CANON.get(_compact(m[0]), _compact(m[0])) for m in _NATURE_WORDS.finditer(s)}
     return next(iter(values)) if len(values) == 1 else "unconfirmed"
 
@@ -240,7 +247,8 @@ def _attributes(fields):
 
 
 def _record(target, token, value_line, period_line, year_match, metric_line, unit, unit_line,
-            qualifier_lines, fields, notes, uncertainty=(), period_context="", numbered_notes=None):
+            qualifier_lines, fields, notes, uncertainty=(), period_context="", numbered_notes=None,
+            reviewed_scope=None):
     start, end = token.span()
     while start < end and value_line.text[start].isspace():
         start += 1
@@ -297,6 +305,13 @@ def _record(target, token, value_line, period_line, year_match, metric_line, uni
             anchors["aggregation_scope"] = line.anchor()
         else:
             scope = "unconfirmed"
+    if reviewed_scope:
+        reviewed_scope = _canonical_scope(reviewed_scope)
+        if scope != "unconfirmed" and _canonical_scope(scope) != reviewed_scope:
+            issues.append(("aggregation_scope", "CONFLICTING_REVIEWED_SCOPE"))
+        elif scope == "unconfirmed":
+            scope = reviewed_scope
+            anchors["aggregation_scope"] = period_line.anchor()
     footnotes = [line.anchor() for line in notes]
     note_marks = _NOTE_MARK.search(value_line.text)
     marked_lines = {line.start: line for line in (value_line, period_line, metric_line)}.values()
@@ -488,6 +503,43 @@ def _candidate_windows(item, target, spec):
                                       header.text[a:b], unit_line)
 
     yield from _projected_rows(lines, target, spec, periods, explicit)
+    if _expenditure_requested(spec):
+        yield from _expenditure_rows(item, lines, target, spec, periods, explicit)
+
+
+def _expenditure_requested(spec):
+    return any(c.type == "aggregation_scope" and _canonical_scope(c.value) == "지출"
+               for c in spec.constraints)
+
+
+def _expenditure_rows(item, lines, target, spec, periods, explicit):
+    """Read a complete native disbursement row with a local section, unit and checked delta."""
+    if item.review_required:
+        return
+    for row, section_span, unit_span, header_span, row_span in source_table_year_rows(item):
+        if (_canonical_scope(row["table_section"]) != "지출"
+                or _compact(row["row_label"]) != _compact(spec.metric)):
+            continue
+
+        def inside(span):
+            return [line for line in lines if span.context_start <= line.start < span.context_end]
+
+        section_lines, unit_lines, header_lines, row_lines = map(
+            inside, (section_span, unit_span, header_span, row_span)
+        )
+        if len(section_lines) != 1 or len(unit_lines) != 1 or len(row_lines) < 4:
+            continue
+        year_lines = [(line, match) for line in header_lines for match in _years(line.text)]
+        if len(year_lines) != 2:
+            continue
+        for (period_line, match), value_line in zip(year_lines, row_lines[1:3]):
+            if _year(match, periods, explicit) != target.period.value:
+                continue
+            token = _NUMBER.fullmatch(value_line.text)
+            if token:
+                yield _record(target, token, value_line, period_line, match, row_lines[0],
+                              row["unit"], unit_lines[0], [*section_lines, *unit_lines],
+                              section_lines[0].text + " " + unit_lines[0].text, [])
 
 
 def _projected_rows(lines, target, spec, periods, explicit):
@@ -526,8 +578,9 @@ def _projected_rows(lines, target, spec, periods, explicit):
                 continue
             if not _is_whole_value(row, token):
                 continue
+            review = row.item.human_review
             yield _make_candidate(target, token, row, header, match, row, lines, row_index,
-                                  header.text, header)
+                                  header.text, header, reviewed_scope=review.get("table_scope") if review else None)
 
 
 def _headings_above(lines, index, limit=2):
@@ -543,7 +596,7 @@ def _headings_above(lines, index, limit=2):
 
 
 def _make_candidate(target, token, value_line, period_line, match, metric_line, lines, index, fields,
-                    unit_line=None):
+                    unit_line=None, *, reviewed_scope=None):
     inline = (token["unit"] or "").strip()
     # 다음 줄의 단위는 뒤따르는 다른 표의 것일 수 있으므로 빌려 쓰지 않는다.
     if (unit_line is None and index and _consecutive(lines[index - 1], lines[index])
@@ -584,7 +637,7 @@ def _make_candidate(target, token, value_line, period_line, match, metric_line, 
     notes = [ln for ln in adjacent if _NOTE_LINE.search(ln.text) and ln != value_line]
     candidates = _record(target, token, value_line, period_line, match, metric_line,
         inline or header_unit, value_line if inline else unit_line,
-        [field_line, metric_line, *notes], fields, notes, uncertainty, period_context, numbered_notes)
+        [field_line, metric_line, *notes], fields, notes, uncertainty, period_context, numbered_notes, reviewed_scope=reviewed_scope)
     return candidates
 
 
@@ -655,7 +708,12 @@ def _collect_candidates(target, spec, items):
                 len(candidate.issue_codes), -len(x.anchors)
             ) < (len(previous.issue_codes), -len(previous.extraction.anchors)):
                 results[identity] = replace(candidate, extraction=replace(x, metric_label=spec.metric))
-    return list(results.values())
+    options = list(results.values())
+    if _expenditure_requested(spec):
+        scoped = [option for option in options if _canonical_scope(option.extraction.aggregation_scope) == "지출"]
+        if scoped:
+            return scoped
+    return options
 
 
 def _conflicts(other, chosen):
