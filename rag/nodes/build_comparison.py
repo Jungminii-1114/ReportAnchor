@@ -7,10 +7,11 @@ import re
 
 from rag.contracts import (
     ComparabilityReport, ComparisonCalculation, ComparisonClaim, ComparisonFinding,
-    ComparisonSpec, ComparisonValue, ConversionPlan, NodeResult, StepDiagnostic,
-    TargetExtraction, UnitConversion,
+    ComparisonSpec, ComparisonValue, ConversionPlan, DocumentRef, NodeResult,
+    ReportedComparisonChange, StepDiagnostic, TargetExtraction, UnitConversion,
 )
 from rag.nodes._criteria_support import failure, text
+from rag.nodes._source_amounts import _SCALE, _decimal as parse_money_number, _money, find_reported_changes
 from rag.nodes.define_comparison import validate_spec
 
 _DECIMAL_TEXT = re.compile(r"[+-]?\d+(?:\.\d+)?\Z")
@@ -162,6 +163,51 @@ def _calculate(spec, values, unit, scale):
             approx_decimal_str=approx, display_value=_rounded(ratio, scale), display_scale=scale,
             rounding_mode="ROUND_HALF_UP", sign_transition=transition))
     return calculations
+
+
+
+def audit_reported_changes(spec, finding, source_blocks):
+    """Match source annotations to verified operands at the printed precision."""
+    baseline = spec.baseline_target_id
+    if not finding.calculations or not baseline:
+        return []
+    targets = {target.target_id: target for target in spec.targets}
+    amounts = {}
+    for value in finding.target_values:
+        if value.raw_unit not in _SCALE:
+            return []
+        amounts[value.target_id] = Fraction(value.parsed_decimal_str) * _SCALE[value.raw_unit]
+    baseline_target = targets[baseline]
+    other = next(target_id for target_id in targets if target_id != baseline)
+    if baseline_target.period.value > targets[other].period.value:
+        return []
+    total_pair = tuple((targets[ref].period.value, amounts[ref]) for ref in (baseline, other))
+    document = DocumentRef(baseline_target.document_id, baseline_target.document_version)
+    computed_ops = {entry.operation for entry in finding.calculations if entry.status == "computed"}
+    delta = amounts[other] - amounts[baseline]
+    results = []
+    for printed, source, indicated_sign in find_reported_changes(source_blocks, document, spec.metric, total_pair):
+        rate = printed.endswith("%")
+        operation = "percent_change" if rate else "difference"
+        if operation not in computed_ops:
+            continue
+        if rate:
+            reported = parse_money_number(printed[:-1])
+            computed = delta * 100 / amounts[baseline]
+            suffix = "%"
+        else:
+            suffix = next(unit for unit in sorted(_SCALE, key=len, reverse=True)
+                          if printed.replace(" ", "").endswith(unit))
+            reported = _money(printed.replace("△", "-")) / _SCALE[suffix]
+            computed = delta / _SCALE[suffix]
+        if printed[0].isdigit():
+            reported *= indicated_sign
+        number = re.match(r"[+−△-]?[\d,]+(?:\.\d+)?", printed).group()
+        scale = len(number.partition(".")[2])
+        rounded = _rounded(computed, scale)
+        results.append(ReportedComparisonChange(operation, printed, f"{rounded}{suffix}",
+                                                Fraction(rounded) == reported, source))
+    return results
 
 
 class BuildComparisonNode:

@@ -646,6 +646,15 @@ class ComparisonFinding:
 
 
 @dataclass(frozen=True)
+class ReportedComparisonChange:
+    operation: ComparisonOperation
+    reported_text: str
+    calculation_at_reported_precision: str
+    matches: bool
+    source_ref: dict
+
+
+@dataclass(frozen=True)
 class ComparisonResult:
     request_ref: str
     status: NodeStatus
@@ -658,6 +667,7 @@ class ComparisonResult:
     formula_display: str | None = None
     issues: list[ComparisonIssue] = field(default_factory=list)
     errors: list[WorkflowError] = field(default_factory=list)
+    reported_changes: list[ReportedComparisonChange] = field(default_factory=list)
 
 
 if __name__ == "__main__":

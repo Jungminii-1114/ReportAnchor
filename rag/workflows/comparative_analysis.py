@@ -5,6 +5,7 @@ import argparse
 from copy import deepcopy
 from dataclasses import asdict, replace
 import json
+import re
 from pathlib import Path
 from typing import TypedDict
 
@@ -17,7 +18,7 @@ from rag.contracts import (
     VerificationReport, WorkflowError,
 )
 from rag.llm.ollama_client import OllamaClient
-from rag.nodes.build_comparison import BuildComparisonNode, claim_for_extraction
+from rag.nodes.build_comparison import BuildComparisonNode, audit_reported_changes, claim_for_extraction
 from rag.nodes.check_comparability import CheckComparabilityNode, _collect_candidates
 from rag.nodes.define_comparison import DefineComparisonNode, validate_spec
 from rag.nodes.get_source_context import build_chunk_lookup, get_source_context, load_block_lookup
@@ -120,8 +121,10 @@ class ComparativeAnalysisWorkflow:
         task, target = state["task"], self._target(state)
         scope = [DocumentRef(target.document_id, target.document_version)]
         query = f"{target.period.value}년 {state['n07'].data.spec.metric}"
+        # Questions asking for printed changes need both operands and the separate annotation.
+        top_k = max(self.top_k, 3) if re.search(r"원문에.*(?:표시|기재|적혀)", task.question) else self.top_k
         result = _checked(retrieve_evidence(RetrievalRequest(task.request_ref, query, scope,
-            task.retrieval_profile), self.retriever, top_k=self.top_k), RetrievalCandidates, task.request_ref)
+            task.retrieval_profile), self.retriever, top_k=top_k), RetrievalCandidates, task.request_ref)
         return {"n01": result, "n02": None}
 
     def _context(self, state):
@@ -282,11 +285,17 @@ class ComparativeAnalysisWorkflow:
         outcome = report.comparability
         if report.comparability == "comparable":
             outcome = (built.outcome or "comparison_confirmed") if publish else "comparison_withheld"
+        reported_changes = audit_reported_changes(spec, finding, self.block_lookup) if publish else []
+        if any(not change.matches for change in reported_changes):
+            publish, outcome = False, "comparison_withheld"
+            issues.append(ComparisonIssue("reported_change", "REPORTED_CHANGE_MISMATCH",
+                                          [target.target_id for target in spec.targets]))
         if not publish:
             values = [replace(v, converted_decimal_str=None, converted_unit=None) for v in values]
         return {"result": ComparisonResult(ref, "partial" if errors else "success", outcome, spec=spec,
             verified_values=values, calculations=finding.calculations if publish else [],
-            formula_display=finding.formula_display if publish else None, issues=issues, errors=errors)}
+            formula_display=finding.formula_display if publish else None, issues=issues, errors=errors,
+            reported_changes=reported_changes)}
 
 
 def main(argv=None):

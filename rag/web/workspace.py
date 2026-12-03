@@ -739,6 +739,15 @@ class Workspace:
                                 for s in source_chunk["source_spans"]),
                             source_spans=[], context_source_spans=[dict(block_id=anchor.block_id,
                                 start_char=anchor.source_start, end_char=anchor.source_end, text=anchor.text)]))
+                    for index, change in enumerate(result.reported_changes):
+                        ref = change.source_ref
+                        block = blocks[ref["block_id"]]
+                        doc_key, _ = selected_docs[(block["doc_id"], block["version_sha256"])]
+                        span = dict(ref, text=change.reported_text, verified_anchor=True)
+                        sources.append(dict(reported_change=index, document_key=doc_key,
+                            title=self.records[doc_key]["title"], chunk_id=f'reported-{index}',
+                            pages=[block["pdf_page"]], text=change.reported_text, context_text=change.reported_text,
+                            source_spans=[span], context_source_spans=[span]))
                 sources.extend(self._review_sources(demos, query, top_k, request_ref, tokenize(query)))
                 response = dict(kind="comparison", query=query, request_ref=request_ref, document_ids=ids,
                     comparison_result=asdict(result), sources=sources,

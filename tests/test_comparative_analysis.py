@@ -531,7 +531,7 @@ class ComparisonWorkflowTests(unittest.TestCase):
         self.assertEqual(result.outcome, "needs_clarification")
         self.assertEqual(llm.calls, ["definition"])
 
-    def test_kistep_extracted_document_uses_real_bm25_and_preserves_incomplete_basis(self):
+    def test_kistep_extracted_document_confirms_total_from_single_row_and_matching_total(self):
         key = "kistep_2025_plan_0530d100e085"
         chunk_file = ROOT / "data/processed/rag" / key / "3382f591c928/chunks.jsonl"
         block_file = ROOT / "data/processed/pymupdf_demo" / key / "blocks.jsonl"
@@ -542,12 +542,36 @@ class ComparisonWorkflowTests(unittest.TestCase):
         scope = [DocumentRef(chunks[0]["doc_id"], chunks[0]["version_sha256"])]
         result = ComparativeAnalysisWorkflow(BM25Retriever(chunks), build_chunk_lookup(chunks), blocks,
                                              Client()).run(ComparisonTask("test", QUESTION, scope))
-        self.assertEqual(result.outcome, "insufficient_evidence")
-        self.assertEqual(result.calculations, [])
+        self.assertEqual(result.outcome, "comparison_confirmed")
+        self.assertEqual([calculation.display_value for calculation in result.calculations], ["34", "0.75"])
+        rates = [change for change in result.reported_changes if change.operation == "percent_change"]
+        rate, = rates
+        self.assertEqual((rate.reported_text, rate.calculation_at_reported_precision, rate.matches),
+                         ("+0.8%", "0.8%", True))
+        self.assertEqual(rate.source_ref["source_locator"]["pdf_page"], 112)
+        row = blocks[rate.source_ref["block_id"]]["text"]
+        self.assertEqual(row[rate.source_ref["start_char"]:rate.source_ref["end_char"]], "+0.8%")
         values = {x.target_id: x.parsed_decimal_str for x in result.verified_values}
         self.assertEqual(values, {"target_001": "4532", "target_002": "4566"})
-        self.assertTrue(all(x.anchors["value"].source_locator["pdf_page"] in {109, 112}
-                            for x in result.verified_values))
+        self.assertTrue(all(x.anchors["value"].source_locator["pdf_page"] == 109
+                            and "aggregation_total" in x.anchors for x in result.verified_values))
+
+    def test_printed_change_conflict_preserves_operands_and_withholds_calculation(self):
+        workflow = self._workflow(Client())
+        workflow.block_lookup["audit-heading"] = block("audit-heading", METRIC, 3)
+        raw = "❍2024년 4,532백만원 → 2025년 4,566백만원(+34백만원, +0.5% 증)"
+        workflow.block_lookup["audit-value"] = block("audit-value", raw, 3)
+        workflow.block_lookup["other-source"] = {**block("other-source", METRIC + " " + raw[1:].replace("+0.5%", "+50%"), 3),
+                                                "doc_id": "other"}
+        result = workflow.run(ComparisonTask("test", QUESTION, [DocumentRef("doc", "v1")]))
+        self.assertEqual(result.outcome, "comparison_withheld")
+        self.assertEqual(result.calculations, [])
+        self.assertEqual([value.parsed_decimal_str for value in result.verified_values], ["4532", "4566"])
+        disagree, = [change for change in result.reported_changes if not change.matches]
+        self.assertEqual((disagree.reported_text, disagree.calculation_at_reported_precision),
+                         ("+0.5%", "0.8%"))
+        self.assertEqual([issue.code for issue in result.issues], ["REPORTED_CHANGE_MISMATCH"])
+
 
 
     def test_kistep_disbursement_uses_same_table_not_income_amount(self):

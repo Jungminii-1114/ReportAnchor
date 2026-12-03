@@ -503,8 +503,11 @@ def _candidate_windows(item, target, spec):
                                       header.text[a:b], unit_line)
 
     yield from _projected_rows(lines, target, spec, periods, explicit)
-    if _expenditure_requested(spec):
-        yield from _expenditure_rows(item, lines, target, spec, periods, explicit)
+    scopes = [constraint for constraint in spec.constraints if constraint.type == "aggregation_scope"]
+    nature = next((constraint.value for constraint in spec.constraints if constraint.type == "value_nature"), None)
+    if (not scopes and (not nature or _nature(nature) == "예산")) or _expenditure_requested(spec):
+        yield from _expenditure_rows(item, lines, target, spec, periods, explicit,
+                                     require_total=not scopes)
 
 
 def _expenditure_requested(spec):
@@ -512,17 +515,29 @@ def _expenditure_requested(spec):
                for c in spec.constraints)
 
 
-def _expenditure_rows(item, lines, target, spec, periods, explicit):
-    """Read a complete native disbursement row with a local section, unit and checked delta."""
-    if item.review_required:
+def _expenditure_rows(item, lines, target, spec, periods, explicit, *, require_total=False):
+    """Read a disbursement row using its own section, unit, periods and values."""
+    if item.review_required or item.human_review:
         return
-    for row, section_span, unit_span, header_span, row_span in source_table_year_rows(item):
+    table_rows = source_table_year_rows(item)
+
+    def inside(span):
+        return [line for line in lines if span.context_start <= line.start < span.context_end]
+
+    for row, section_span, unit_span, header_span, row_span in table_rows:
         if (_canonical_scope(row["table_section"]) != "지출"
                 or _compact(row["row_label"]) != _compact(spec.metric)):
             continue
-
-        def inside(span):
-            return [line for line in lines if span.context_start <= line.start < span.context_end]
+        total_span = None
+        if require_total:
+            same_table = [entry for entry in table_rows if entry[3] == header_span]
+            if len(same_table) != 2 or same_table[0][4] != row_span:
+                continue
+            total, _, _, _, total_span = same_table[1]
+            if (_compact(total["row_label"]) not in {"합계", "총계"}
+                    or row["year_values"] != total["year_values"]
+                    or item.context_text[row_span.context_end:total_span.context_start].strip()):
+                continue
 
         section_lines, unit_lines, header_lines, row_lines = map(
             inside, (section_span, unit_span, header_span, row_span)
@@ -532,14 +547,22 @@ def _expenditure_rows(item, lines, target, spec, periods, explicit):
         year_lines = [(line, match) for line in header_lines for match in _years(line.text)]
         if len(year_lines) != 2:
             continue
-        for (period_line, match), value_line in zip(year_lines, row_lines[1:3]):
+        for column, ((period_line, match), value_line) in enumerate(zip(year_lines, row_lines[1:3]), 1):
             if _year(match, periods, explicit) != target.period.value:
                 continue
             token = _NUMBER.fullmatch(value_line.text)
-            if token:
-                yield _record(target, token, value_line, period_line, match, row_lines[0],
-                              row["unit"], unit_lines[0], [*section_lines, *unit_lines],
-                              section_lines[0].text + " " + unit_lines[0].text, [])
+            if not token:
+                continue
+            candidate = _record(target, token, value_line, period_line, match, row_lines[0],
+                                row["unit"], unit_lines[0], [*section_lines, *unit_lines],
+                                section_lines[0].text + " " + unit_lines[0].text, [])
+            if candidate is None or total_span is None:
+                yield candidate
+            else:
+                total_lines = inside(total_span)
+                anchors = {**candidate.extraction.anchors, "aggregation_total": total_lines[column].anchor(),
+                           "aggregation_total_label": total_lines[0].anchor()}
+                yield replace(candidate, extraction=replace(candidate.extraction, anchors=anchors))
 
 
 def _projected_rows(lines, target, spec, periods, explicit):
@@ -713,6 +736,13 @@ def _collect_candidates(target, spec, items):
         scoped = [option for option in options if _canonical_scope(option.extraction.aggregation_scope) == "지출"]
         if scoped:
             return scoped
+    whole = [option for option in options if "aggregation_total" in option.extraction.anchors]
+    if whole:
+        # Prefer a fully anchored total over an unclassified duplicate of the same amount.
+        # Retain unexplained differences so that the ordinary conflict gate can withhold them.
+        return [option for option in options if option in whole or any(
+            _conflicts(option.extraction, proven.extraction) for proven in whole
+        )]
     return options
 
 

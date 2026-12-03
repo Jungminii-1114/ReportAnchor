@@ -1,6 +1,7 @@
 """N-03의 원문 수치 대조. N-04의 표 해석이나 생성 결과를 입력으로 사용하지 않는다."""
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass
 from fractions import Fraction
 import re
@@ -36,6 +37,9 @@ _UNIT_LINE = re.compile(rf"(?:예산\s*\(\s*({_UNIT})\s*\)|\(?\s*단위\s*[:：]
 _TABLE_SECTION = re.compile(r"[❍○◦]\s*(?P<section>[가-힣][가-힣 ]{0,24})")
 _SINGLE_AMOUNT = re.compile(_NUMBER)
 _DELTA = re.compile(rf"[+−△-]?{_NUMBER}")
+
+_PRINTED = re.compile(rf"[+−△-]?{_NUMBER}\s*(?:{_UNIT}|%)")
+_PRINTED_FORMAT = re.compile(rf"\s*[,(]\s*{_PRINTED.pattern}(?:\s*,\s*{_PRINTED.pattern})?\s*(?:증가|감소|증|감)?\s*\)?[.]?")
 
 
 @dataclass(frozen=True)
@@ -292,3 +296,42 @@ def verify_source_amount(claim: DraftClaim, items: list[EvidenceItem], source_bl
     return ClaimVerification(claim.claim_id, Verdict.SUPPORTED if correct else Verdict.CONTRADICTED,
                              f"PDF {page}쪽의 항목·연도·단위에 연결된 원문 수치를 독립 대조했습니다.",
                              list(claim.evidence_refs), evidence_refs)
+
+
+
+def find_reported_changes(source_blocks, document, metric, totals):
+    """Find explicit printed changes bound to a native heading and both annual totals.
+
+    `totals` is a pair of (year, amount in won) taken from verified comparison values.
+    A printed change can never resolve or replace an unverified operand.
+    """
+    pages = defaultdict(list)
+    for block in source_blocks.values():
+        if (block["doc_id"], block["version_sha256"]) == (document.document_id, document.document_version):
+            locator = block.get("source_locator") or {}
+            if not block.get("review_required") and locator.get("type") == "pdf_page_bbox":
+                pages[block["pdf_page"]].append(block)
+    for blocks in pages.values():
+        full_years = {year[:2] for block in blocks for year in
+                      re.findall(r"(?<!\d)(?:19|20)\d{2}(?=\s*년)", block["text"])}
+        century = None if len(full_years) > 1 else 19 if full_years == {"19"} else 20
+        for index, block in enumerate(blocks):
+            raw = block["text"]
+            line = raw.lstrip("❍○◦•\uf000 \t")
+            pair = _PAIR.match(line)
+            if not pair:
+                continue
+            heading = pair["metric"].strip() or (blocks[index - 1]["text"].strip() if index else "")
+            if _compact(heading) != _compact(metric):
+                continue
+            observed = tuple((_year(pair[f"year{n}"], century), _money(pair[f"amount{n}"])) for n in (1, 2))
+            suffix = line[pair.end():].strip()
+            if observed != totals or not _PRINTED_FORMAT.fullmatch(suffix):
+                continue
+            direction = -1 if re.search(r"(?:감소|감)\s*\)?[.]?$", suffix) else 1
+            offset = len(raw) - len(line)
+            for part in _PRINTED.finditer(line, pair.end()):
+                printed = part.group().strip()
+                source_ref = dict(block_id=block["block_id"], start_char=offset + part.start(),
+                                  end_char=offset + part.end(), source_locator=block["source_locator"])
+                yield printed, source_ref, direction

@@ -319,7 +319,7 @@ function focusedHighlights(source, data, claim) {
   const checked = claim?.sources?.find(item => item.chunk_id === source.chunk_id)?.source_refs || [];
   const anchored = checked.filter(ref => ref.source_locator?.type === 'pdf_page_bbox' && ref.verified_anchor === true);
   if (anchored.length) return anchored.map(ref => ({blockId: ref.block_id, locator: ref.source_locator}));
-  if (data.kind === 'claim_verification' || source.summary_passage) {
+  if (data.kind === 'claim_verification' || source.summary_passage || Number.isInteger(source.reported_change)) {
     const refs = source.source_spans || [];
     if (refs.length === 1 && refs[0].verified_anchor) return [{blockId:refs[0].block_id, locator:refs[0].source_locator}];
   }
@@ -493,6 +493,7 @@ function appendComparison(article, data) {
     CONFLICTING_VALUES:'같은 조건으로 보이는 근거에서 서로 다른 값이 검색됐습니다.',
     PERIOD_GRANULARITY_UNCONFIRMED:'두 값을 같은 연간 기준으로 연결할 수 없습니다.',
     VALUE_TOKEN_MISMATCH:'모델이 선택한 값이 원문과 정확히 일치하지 않습니다.',
+    REPORTED_CHANGE_MISMATCH:'원문에 표기된 증감과 계산값이 같지 않아 결과 확정을 보류했습니다.',
     VALUE_NOT_VERIFIED:'값을 원문과 대조해 확인하지 못했습니다.', VALUE_CONTRADICTED:'값 주장이 원문 근거와 충돌합니다.'};
   result.missing_fields.forEach(field => article.append(element('p', clarification[field] || field, 'verified-claim')));
   if (result.unsupported_reasons.length) article.append(element('p',
@@ -501,7 +502,8 @@ function appendComparison(article, data) {
   result.verified_values.forEach(value => {
     const row = element('div', undefined, 'verified-claim');
     const raw = value.raw_value_text + (value.raw_unit && !value.raw_value_text.replace(/\)$/, '').endsWith(value.raw_unit) ? ' ' + value.raw_unit : '');
-    row.append(element('p', `${targets.get(value.target_id)}년 ${result.spec.metric} · ${raw}`));
+    const basis = value.anchors?.aggregation_total ? ' · 지출계획 합계 확인' : '';
+    row.append(element('p', `${targets.get(value.target_id)}년 ${result.spec.metric} · ${raw}${basis}`));
     const source = data.sources.find(item => item.target_id === value.target_id);
     if (source) {
       const citations = element('div', undefined, 'citation-row');
@@ -515,6 +517,13 @@ function appendComparison(article, data) {
     const desc = calc.status === 'computed' ? `${calc.display_value}${calc.unit}`
       : (calc.reason === 'baseline_zero' ? '기준값이 0이라 계산할 수 없습니다.' : '기준값이 음수라 계산을 보류합니다.');
     article.append(element('p', `${name} · ${desc}`, 'verified-claim'));
+  });
+  (result.reported_changes || []).forEach((change, index) => {
+    const row = element('div', undefined, change.matches ? 'verified-claim' : 'unconfirmed-box contradicted');
+    row.append(element('p', `원문 표기 ${change.reported_text} · 같은 자릿수로 계산 ${change.calculation_at_reported_precision}`));
+    const source = data.sources.find(item => item.reported_change === index);
+    if (source) addCitation(row, source.chunk_id, data, source);
+    article.append(row);
   });
   const issues = [...new Set(result.issues.map(issue => reasons[issue.code] || issue.code))];
   if (issues.length) article.append(element('p', issues.join(' '), 'unconfirmed-box'));
