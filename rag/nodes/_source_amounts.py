@@ -27,6 +27,16 @@ _CHANGE_CLAIM = re.compile(
     rf"(?P<base>{_YEAR})\s+대비\s+(?P<year>{_YEAR})\s+(?P<subject>{_SUBJECT})\s+"
     rf"증감액은\s+(?P<actual>{_CASH}){_PREDICATE}"
 )
+_DIRECTIONAL_CHANGE = re.compile(
+    rf"(?P<year>{_YEAR})\s+(?P<subject>{_SUBJECT})(?:은|는|이|가)\s*(?:전년\s*대비\s*)?"
+    rf"(?P<actual>{_NUMBER}\s*{_UNIT})\s*(?P<direction>늘었다|줄었다|증가했(?:다|습니다)|"
+    rf"감소했(?:다|습니다)|증액됐(?:다|습니다)|감액됐(?:다|습니다))[.]?"
+)
+_TABLE_COMPARISON = re.compile(
+    rf"(?P<year>{_YEAR})\s+(?P<scope>{_SUBJECT})(?:에서|\s+중)\s+"
+    rf"(?P<left>{_SUBJECT})(?:은|는|이|가)\s*(?P<right>{_SUBJECT})보다\s*"
+    rf"(?P<relation>크다|작다|많다|적다|높다|낮다)[.]?"
+)
 _PAIR = re.compile(
     rf"(?P<metric>.*?)\s*\(?(?P<year1>{_YEAR})\)?\s*(?P<amount1>{_CASH})\s*(?:→|➡️?)\s*"
     rf"\(?(?P<year2>{_YEAR})\)?\s*(?P<amount2>{_CASH})(?=$|[\s,(])"
@@ -138,8 +148,14 @@ def _pair_facts(block, previous, century):
     if not re.fullmatch(_SUBJECT, metric):
         return []
     proof = (block,) if heading is None else (block, heading)
-    return [_Fact(_compact(metric), _year(match[f"year{i}"], century), _money(match[f"amount{i}"]),
-                  proof, total=True) for i in (1, 2)]
+    subject = _compact(metric)
+    before, after = [_Fact(subject, _year(match[f"year{i}"], century), _money(match[f"amount{i}"]),
+                           proof, total=True) for i in (1, 2)]
+    facts = [before, after]
+    if before.year >= 0 and after.year == before.year + 1:
+        facts.append(_Fact(subject, after.year, after.amount - before.amount, proof,
+                           total=True, base_year=before.year))
+    return facts
 
 
 def _explicit_total(blocks, index, century):
@@ -247,11 +263,62 @@ def _facts(blocks, century):
                         _money(single["actual"]), (block,), total=subject.endswith("총액"))
 
 
+def _proof_ref(block):
+    span = block.span
+    return dict(block_id=span.block_id, start_offset=span.source_start,
+                end_offset=span.source_start + span.context_end - span.context_start,
+                source_locator=dict(span.source_locator), verified_anchor=True)
+
+
+def _verify_table_comparison(claim, match, items, source_blocks):
+    scope, left, right = (_compact(match[key]) for key in ("scope", "left", "right"))
+    if left == right:
+        return None
+    pairs = {}
+    for item in items:
+        for blocks in _page_runs(item, source_blocks):
+            century = _century(blocks)
+            year = _year(match["year"], century)
+            tables = defaultdict(lambda: defaultdict(list))
+            for fact in _facts(blocks, century):
+                if (fact.year == year and year >= 0 and fact.base_year is None
+                        and fact.subject in (scope + left, scope + right) and len(fact.proof) == 4):
+                    header = fact.proof[1]
+                    tables[header.span.block_id][fact.subject].append(fact)
+            for table in tables.values():
+                for first in table[scope + left]:
+                    for second in table[scope + right]:
+                        pairs.setdefault((first.amount, second.amount), (first, second))
+    if not pairs:
+        return None
+    if len(pairs) > 1:
+        return ClaimVerification(claim.claim_id, Verdict.INSUFFICIENT,
+                                 "같은 지표와 연도의 원문 표 값이 서로 충돌합니다.", list(claim.evidence_refs))
+    (first_amount, second_amount), (first, second) = next(iter(pairs.items()))
+    greater = match["relation"] in {"크다", "많다", "높다"}
+    supported = first_amount > second_amount if greater else first_amount < second_amount
+    refs = defaultdict(list)
+    for fact in (first, second):
+        row = fact.proof[0]
+        refs[row.chunk_id].append(_proof_ref(row))
+    page = first.proof[0].span.source_locator["pdf_page"]
+    return ClaimVerification(claim.claim_id, Verdict.SUPPORTED if supported else Verdict.CONTRADICTED,
+        f"PDF {page}쪽에서 같은 표·연도·단위에 연결된 두 값을 직접 비교했습니다.",
+        list(claim.evidence_refs), dict(refs))
+
+
 def verify_source_amount(claim: DraftClaim, items: list[EvidenceItem], source_blocks=None):
     """Return a proof only for an amount whose period, metric and currency are independently bound."""
     statement = claim.claim_text.strip()
+    if comparison := _TABLE_COMPARISON.fullmatch(statement):
+        try:
+            return _verify_table_comparison(claim, comparison, items, source_blocks)
+        except (KeyError, TypeError, ValueError):
+            return ClaimVerification(claim.claim_id, Verdict.INSUFFICIENT,
+                                     "인용 근거를 원본 블록과 대조할 수 없습니다.", list(claim.evidence_refs))
     change = _CHANGE_CLAIM.fullmatch(statement)
-    match = change or _CLAIM.fullmatch(statement) or _POST_YEAR.fullmatch(statement)
+    directional = _DIRECTIONAL_CHANGE.fullmatch(statement)
+    match = change or directional or _CLAIM.fullmatch(statement) or _POST_YEAR.fullmatch(statement)
     if not match:
         return None
     subject = _compact(match["subject"])
@@ -266,7 +333,7 @@ def verify_source_amount(claim: DraftClaim, items: list[EvidenceItem], source_bl
             for blocks in _page_runs(item, source_blocks):
                 century = _century(blocks)
                 year = _year(match["year"], century)
-                base = _year(change["base"], century) if change else None
+                base = _year(change["base"], century) if change else year - 1 if directional else None
                 facts = (fact for block in blocks for fact in _approved_facts(block, century)) if item.human_review else ()
                 matches.extend(fact for fact in (*_facts(blocks, century), *facts)
                                if fact.subject == subject and (not total or fact.total)
@@ -281,22 +348,19 @@ def verify_source_amount(claim: DraftClaim, items: list[EvidenceItem], source_bl
         return ClaimVerification(claim.claim_id, Verdict.INSUFFICIENT,
                                  "같은 항목과 연도의 원문 수치가 서로 충돌합니다.", list(claim.evidence_refs))
     selected = matches[0]
-    correct = selected.amount == _money(match["actual"])
+    expected = _money(match["actual"])
+    if directional and directional["direction"].startswith(("줄", "감소", "감액")):
+        expected = -expected
+    correct = selected.amount == expected
     rejected = match.groupdict().get("rejected")
     if rejected:
         correct = correct and selected.amount != _money(rejected)
     chosen = selected.proof[0]
     page = chosen.span.source_locator["pdf_page"]
-    span = chosen.span
-    evidence_refs = {chosen.chunk_id: [{
-        "block_id": span.block_id, "start_offset": span.source_start,
-        "end_offset": span.source_start + span.context_end - span.context_start,
-        "source_locator": dict(span.source_locator), "verified_anchor": True,
-    }]}
+    evidence_refs = {chosen.chunk_id: [_proof_ref(chosen)]}
     return ClaimVerification(claim.claim_id, Verdict.SUPPORTED if correct else Verdict.CONTRADICTED,
                              f"PDF {page}쪽의 항목·연도·단위에 연결된 원문 수치를 독립 대조했습니다.",
                              list(claim.evidence_refs), evidence_refs)
-
 
 
 def find_reported_changes(source_blocks, document, metric, totals):

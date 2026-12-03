@@ -140,6 +140,35 @@ class TableEvidenceTests(unittest.TestCase):
             self.assertEqual(result.data.checks[0].verdict, Verdict.INSUFFICIENT)
             self.assertFalse(result.data.checks[0].source_refs)
 
+    def test_independent_verifier_checks_direction_as_well_as_magnitude(self):
+        source = "시설비 (’24년) 1,914백만원 → (’25년) 1,765백만원, △149백만원 감"
+        item = evidence((source, 110))
+        item.source_refs = [{"block_id": "0"}]
+        claims = [DraftClaim("decrease", "2025년 시설비는 149백만원 줄었다.", ["chunk"]),
+                  DraftClaim("increase", "2025년 시설비는 149백만원 늘었다.", ["chunk"]),
+                  DraftClaim("wrong_amount", "2025년 시설비는 150백만원 감소했다.", ["chunk"])]
+        verifier = VerifyGroundingNode(DraftAnswerNode("mock", "http://localhost:11434").client)
+        with patch.object(verifier, "_call_model", side_effect=AssertionError("model called")):
+            result = verifier.run("r", ReviewDraft("r", claims, []), EvidenceBundle("r", [item], "p"))
+        self.assertEqual([check.verdict for check in result.data.checks],
+                         [Verdict.SUPPORTED, Verdict.CONTRADICTED, Verdict.CONTRADICTED])
+        self.assertEqual({check.source_refs["chunk"][0]["source_locator"]["pdf_page"]
+                          for check in result.data.checks}, {110})
+
+    def test_independent_comparison_keeps_both_rows_of_the_same_table(self):
+        heading = ("경상운영비 (’24년) 4,532백만원 → (’25년) 4,566백만원", 109)
+        contract = ("수탁사업\n1,865\n1,889\n24 ∘ 수탁사업", 109)
+        item = evidence(heading, *self.header, self.row, contract)
+        item.source_refs = [{"block_id": "5"}, {"block_id": "6"}]
+        claim = DraftClaim("compare", "2025년 경상운영비 조달재원에서 출연금은 수탁사업보다 크다.", ["chunk"])
+        reversed_claim = DraftClaim("reverse", claim.claim_text.replace("크다", "작다"), ["chunk"])
+        verifier = VerifyGroundingNode(DraftAnswerNode("mock", "http://localhost:11434").client)
+        with patch.object(verifier, "_call_model", side_effect=AssertionError("model called")):
+            result = verifier.run("r", ReviewDraft("r", [claim, reversed_claim], []),
+                                  EvidenceBundle("r", [item], "p"))
+        self.assertEqual([check.verdict for check in result.data.checks], [Verdict.SUPPORTED, Verdict.CONTRADICTED])
+        self.assertEqual([ref["block_id"] for ref in result.data.checks[0].source_refs["chunk"]], ["5", "6"])
+
     def test_independent_verifier_holds_conflicting_matching_original_values(self):
         item = evidence(("2025년 사업비는 120백만원이다.", 7), ("2025년 사업비는 130백만원이다.", 8))
         item.source_refs = [{"block_id": "0"}]
