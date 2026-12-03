@@ -28,6 +28,8 @@ from rag.retrieval.tokenizer import tokenize
 from rag.workflows.document_qa import DocumentQAWorkflow
 from rag.workflows.comparative_analysis import ComparativeAnalysisWorkflow
 from rag.workflows.claim_verification import ClaimReviewTask, ClaimVerificationWorkflow
+from rag.workflows.document_summary import SummaryDocument, split_summary_and_amounts, summarize_document
+from rag.nodes._claim_guards import asks_for_whole_document
 
 ROOT = Path(__file__).resolve().parents[2]
 MAX_UPLOAD_BYTES = 30 * 1024 * 1024
@@ -416,18 +418,21 @@ class Workspace:
             self.sessions.clear()
             return dict(chunk_id=chunk_id, human_review=approvals.get(chunk_id))
 
-    def _inputs(self, ids, source_mode="all", *, approval_snapshot=None):
+    def _selected_demos(self, ids):
         if not isinstance(ids, list) or not ids or len(ids) > 20 or any(not isinstance(key, str) for key in ids):
             raise ValueError("검색할 자료를 1~20개 선택하세요.")
-        ids = list(dict.fromkeys(ids))
         with self.lock:
-            demos = [(key, self.demo(key)) for key in ids]
+            return [(key, self.demo(key)) for key in dict.fromkeys(ids)]
+
+    def _inputs(self, ids, source_mode="all", *, approval_snapshot=None):
+        with self.lock:
+            demos = self._selected_demos(ids)
             approvals = {ref: value for key, demo in demos
                          for ref, value in self._review_approvals(key, demo).items()}
             if approval_snapshot is not None and source_mode != "review":
                 approval_snapshot.update(deepcopy(approvals))
             approval_key = tuple(sorted((ref, entry["fingerprint"]) for ref, entry in approvals.items()))
-            cache_key = (source_mode, tuple(sorted(ids)), approval_key)
+            cache_key = (source_mode, tuple(sorted(key for key, _ in demos)), approval_key)
             if cache_key not in self.indexes:
                 index_chunks = []
                 for _, demo in demos:
@@ -520,7 +525,15 @@ class Workspace:
             return dict(request_ref=request_ref, draft=asdict(result), generation=self.generation_info())
 
     def qa(self, query, top_k, ids, request_ref):
+        explicit_summary = isinstance(query, str) and asks_for_whole_document(query)
+        if explicit_summary and not split_summary_and_amounts(query):
+            return self.summary(query, top_k, ids, request_ref)
         return self._submit_review("qa", query, top_k, ids, request_ref)
+
+    def summary(self, query, top_k, ids, request_ref):
+        if not isinstance(query, str):
+            raise ValueError("문서 요약 요청을 확인하세요.")
+        return self._submit_review("summary", query.strip() or "문서 전체 요약", top_k, ids, request_ref)
 
     def compare(self, query, top_k, ids, request_ref):
         if not isinstance(query, str) or len(query) > 1000:
@@ -541,8 +554,8 @@ class Workspace:
         self._validate_query(query, top_k)
         if not isinstance(request_ref, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", request_ref):
             raise ValueError("요청 식별자가 올바르지 않습니다.")
-        self._inputs(ids)  # Reject archived/unknown IDs before enqueueing.
-        if self.draft_node is None:
+        self._selected_demos(ids)  # Reject archived/unknown IDs before enqueueing.
+        if self.draft_node is None and kind != "summary":
             raise ValueError("왼쪽 모델 설정에서 Ollama 모델을 적용하세요.")
         if kind == "comparison" and self.draft_node.provider != "local":
             raise ValueError("정량 비교는 로컬 Ollama 모델을 사용합니다.")
@@ -557,9 +570,49 @@ class Workspace:
             key = self._new_job(kind)
             self.jobs[key].update(request_ref=request_ref, fingerprint=fingerprint)
         worker = {"qa": self._qa_worker, "comparison": self._comparison_worker,
-                  "claim_verification": self._claim_worker}[kind]
+                  "claim_verification": self._claim_worker, "summary": self._summary_worker}[kind]
         self.qa_pool.submit(worker, key, query, top_k, list(ids), request_ref)
         return self.job(key)
+
+    def _summary_payload(self, demos, approvals, *, plan_budget=False):
+        summaries = []
+        sources = []
+        for document_key, demo in demos:
+            record = self.records[document_key]
+            page_count = len(demo.page_layouts) if demo.pdf else getattr(demo, "page_count_override", None)
+            document = SummaryDocument(DocumentRef(demo.doc_id, demo.version), record["title"], page_count)
+            summary = summarize_document(document, demo.blocks, demo.chunks, approvals)
+            entry = asdict(summary)
+            entry["document_key"] = document_key
+            if not plan_budget:
+                entry["themes"] = []
+            summaries.append(entry)
+            for page in summary.pages:
+                for passage in page.passages:
+                    ref = dict(passage.source_ref, text=passage.text,
+                               start_char=passage.source_ref["start_offset"],
+                               end_char=passage.source_ref["end_offset"])
+                    sources.append(dict(summary_passage=True, document_key=document_key,
+                        title=document.title, chunk_id=passage.ref, pages=[passage.pdf_page],
+                        context_text=passage.text, text=passage.text, source_spans=[ref],
+                        context_source_spans=[ref], human_review=ref["human_reviewed"]))
+        return dict(documents=summaries), sources
+
+    def _summary_worker(self, key, query, top_k, ids, request_ref):
+        started = time.monotonic()
+        try:
+            self._update_job(key, status="running", stage="PDF 전체 페이지의 원문을 읽는 중")
+            with self.lock:
+                demos = self._selected_demos(ids)
+                approvals = {ref: value for doc_key, demo in demos
+                             for ref, value in self._review_approvals(doc_key, demo).items()}
+            summary, sources = self._summary_payload(demos, approvals,
+                plan_budget="사업계획" in "".join(query.split()) and "예산" in query)
+            response = dict(kind="summary", query=query, request_ref=request_ref, document_ids=ids,
+                summary_result=summary, sources=sources, elapsed_ms=round((time.monotonic() - started) * 1000))
+            self._update_job(key, status="completed", stage="문서 요약 완료", result=response)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            self._update_job(key, status="error", stage="실행 실패", error="문서 전체의 원문을 읽지 못했습니다.")
 
     def _claim_worker(self, key, query, top_k, ids, request_ref):
         started = time.monotonic()
@@ -600,7 +653,9 @@ class Workspace:
                 demos, retriever, chunks, blocks, scope = self._inputs(ids, "primary", approval_snapshot=approvals)
                 workflow = DocumentQAWorkflow(retriever, chunks, blocks, self.draft_node, top_k=top_k,
                     context_profiles={"fixed-context-v1": self.context_config}, human_approvals=approvals)
-                task = RoutedTask(request_ref, query, scope, "bm25-baseline-v1", "fixed-context-v1")
+                subrequests = split_summary_and_amounts(query)
+                qa_query = subrequests[1] if subrequests else query
+                task = RoutedTask(request_ref, qa_query, scope, "bm25-baseline-v1", "fixed-context-v1")
                 state = {"task": task, "revision_attempted": False}
                 labels = {"validate_input": "입력 확인 완료", "N-01": "검색 완료 · 원문 문맥 조회 중",
                           "N-02": "원문 연결 완료 · 답변 초안 작성 중", "N-04": "주장 생성 완료 · 원문 대조 중",
@@ -627,6 +682,11 @@ class Workspace:
                     generation=self.generation_info(), elapsed_ms=round((time.monotonic() - started) * 1000),
                     trace={name: asdict(state[name]) for name in
                         ("n01", "n02", "n04", "n03", "n04_revision", "n03_recheck") if name in state})
+                if subrequests:
+                    summary, summary_sources = self._summary_payload(demos, approvals,
+                        plan_budget="사업계획" in "".join(subrequests[0].split()) and "예산" in subrequests[0])
+                    response["summary_result"] = summary
+                    response["sources"].extend(summary_sources)
                 self._update_job(key, status="completed", stage="검토 완료", result=response)
         except (TypeError, ValueError):
             self._update_job(key, status="error", stage="실행 실패", error="선택한 자료와 모델 설정을 확인하세요.")

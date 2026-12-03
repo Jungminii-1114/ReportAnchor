@@ -289,7 +289,7 @@ def make_handler(demo):
             parsed = urlsplit(self.path)
             allowed = {"/api/search", "/api/draft"}
             if manager:
-                allowed |= {"/api/documents/upload", "/api/documents/update", "/api/model", "/api/qa", "/api/compare", "/api/review", "/api/verify"}
+                allowed |= {"/api/documents/upload", "/api/documents/update", "/api/model", "/api/qa", "/api/compare", "/api/review", "/api/verify", "/api/summary"}
             if parsed.path not in allowed:
                 self.send_json({"error": "경로를 찾을 수 없습니다."}, 404)
                 return
@@ -324,8 +324,9 @@ def make_handler(demo):
                 elif parsed.path == "/api/review":
                     self.send_json(manager.decide_review(body.get("document_id"), body.get("chunk_id"),
                         body.get("fingerprint"), body.get("approved"), table_scope=body.get("table_scope")))
-                elif parsed.path in ("/api/qa", "/api/compare", "/api/verify"):
-                    run = {"/api/qa": manager.qa, "/api/compare": manager.compare, "/api/verify": manager.verify}[parsed.path]
+                elif parsed.path in ("/api/qa", "/api/compare", "/api/verify", "/api/summary"):
+                    run = {"/api/qa": manager.qa, "/api/compare": manager.compare, "/api/verify": manager.verify,
+                           "/api/summary": manager.summary}[parsed.path]
                     self.send_json(run(body.get("query"), body.get("top_k", 3),
                         body.get("document_ids"), body.get("request_ref")), 202)
             except (ValueError, TypeError) as error:
@@ -353,7 +354,7 @@ def find_pdf_python(requested=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="ReportAnchor 자료함·원문 대조·T-01·T-03 로컬 웹")
+    parser = argparse.ArgumentParser(description="ReportAnchor 자료함·원문 대조·문서 질의·비교·검증·요약 로컬 웹")
     parser.add_argument("--chunks", type=Path)
     parser.add_argument("--blocks", type=Path)
     parser.add_argument("--pdf", type=Path)

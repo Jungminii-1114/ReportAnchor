@@ -40,13 +40,13 @@ function notice(message, error = false) {
 function syncControls() {
   const blocked = busy || uploadBusy;
   const model = library?.generation;
-  const requiresModel = mode !== 'search';
+  const requiresModel = mode !== 'search' && mode !== 'summary';
   $('search-button').disabled = blocked || !selectedIds.size || (requiresModel && !model?.enabled)
     || (mode === 'comparison' && (selectedIds.size !== 1 || model?.provider !== 'local'));
   $('export').disabled = blocked || !response;
   $('upload-button').disabled = blocked || !library?.upload.enabled;
   $('reset').disabled = blocked;
-  $('top-k').disabled = blocked;
+  $('top-k').disabled = blocked || mode === 'summary';
   $('model-apply').disabled = blocked;
   $('select-all').disabled = blocked;
   document.querySelectorAll('.document-row button, .document-row input, .sample').forEach(n => n.disabled = blocked);
@@ -56,17 +56,18 @@ function syncControls() {
   if (requiresModel && !model?.enabled) hint = '왼쪽 모델 설정에서 Ollama 모델을 적용하세요.';
   else if (mode === 'comparison') hint = model.provider !== 'local' ? '정량 비교에는 로컬 Ollama 모델이 필요합니다.'
     : selectedIds.size !== 1 ? '정량 비교에서는 PDF 한 개를 선택하세요.' : '같은 PDF에서 지표 하나의 두 연도 값을 비교합니다.';
+  else if (mode === 'summary') hint = '선택한 PDF의 모든 페이지에서 읽을 수 있는 원문을 요약합니다.';
   else if (mode === 'verify') hint = '검증할 평서문을 한 줄에 하나씩 입력하세요.';
   $('composer-hint').textContent = hint;
-  ['qa','comparison','verify','search'].forEach(name => $('mode-' + name).disabled = blocked);
+  ['qa','comparison','verify','summary','search'].forEach(name => $('mode-' + name).disabled = blocked);
 }
 function setMode(value) {
   mode = value;
-  ['qa','comparison','verify','search'].forEach(name => {
+  ['qa','comparison','verify','summary','search'].forEach(name => {
     $('mode-' + name).classList.toggle('active', name === mode);
     $('mode-' + name).setAttribute('aria-pressed', String(name === mode));
   });
-  if (mode !== 'search' && !library?.generation.enabled) $('model-settings').open = true;
+  if (mode !== 'search' && mode !== 'summary' && !library?.generation.enabled) $('model-settings').open = true;
   syncControls();
 }
 function clearConversation() {
@@ -318,7 +319,7 @@ function focusedHighlights(source, data, claim) {
   const checked = claim?.sources?.find(item => item.chunk_id === source.chunk_id)?.source_refs || [];
   const anchored = checked.filter(ref => ref.source_locator?.type === 'pdf_page_bbox' && ref.verified_anchor === true);
   if (anchored.length) return anchored.map(ref => ({blockId: ref.block_id, locator: ref.source_locator}));
-  if (data.kind === 'claim_verification') {
+  if (data.kind === 'claim_verification' || source.summary_passage) {
     const refs = source.source_spans || [];
     if (refs.length === 1 && refs[0].verified_anchor) return [{blockId:refs[0].block_id, locator:refs[0].source_locator}];
   }
@@ -523,9 +524,65 @@ function appendComparison(article, data) {
   }
 }
 
+function appendDocumentSummary(article, data) {
+  const passages = new Map(data.sources.filter(source => source.summary_passage).map(source => [source.chunk_id, source]));
+  function showPassages(parent, refs) {
+    for (const ref of refs) {
+      const source = passages.get(ref);
+      if (!source) continue;
+      const quote = element('div', undefined, 'summary-excerpt');
+      quote.append(element('p', source.text));
+      addCitation(quote, ref, data, source);
+      parent.append(quote);
+    }
+  }
+  for (const summary of data.summary_result.documents) {
+    const group = element('section', undefined, 'document-summary');
+    group.append(element('h3', summary.title));
+    const known = summary.page_count !== null;
+    const coverage = known ? '원문 확인 ' + summary.examined_pages.length + '/' + summary.page_count + '쪽'
+      : '추출 자료 ' + summary.examined_pages.length + '쪽 · 전체 페이지 수 미확인';
+    group.append(element('p', coverage, 'summary-coverage'));
+    if (summary.unavailable_pages.length) {
+      const missing = summary.pages.filter(page => page.status === 'pending_review').map(page => page.pdf_page);
+      const empty = summary.pages.filter(page => page.status === 'no_extracted_text').map(page => page.pdf_page);
+      if (empty.length) group.append(element('p', '추출 원문 없음 · ' + empty.join(', ') + '쪽', 'evidence-warning'));
+      if (missing.length) group.append(element('p', '추출 검토 대기 · ' + missing.join(', ') + '쪽', 'evidence-warning'));
+    }
+    for (const theme of summary.themes) {
+      const topic = element('section', undefined, 'summary-topic');
+      topic.append(element('h4', theme.title));
+      showPassages(topic, theme.passage_refs);
+      if (!theme.passage_refs.length) topic.append(element('p', '이 범위에 해당하는 원문 발췌를 확보하지 못했습니다.'));
+      group.append(topic);
+    }
+    for (const section of summary.sections) {
+      const details = element('details', undefined, 'summary-section');
+      details.open = summary.themes.length === 0;
+      const pages = section.first_page === section.last_page ? 'p.' + section.first_page : 'p.' + section.first_page + '–' + section.last_page;
+      details.append(element('summary', section.title + ' · ' + pages));
+      showPassages(details, section.passage_refs);
+      group.append(details);
+    }
+    const everyPage = element('details', undefined, 'summary-section');
+    everyPage.append(element('summary', '페이지별 원문 발췌'));
+    for (const page of summary.pages) {
+      if (!page.passages.length) continue;
+      const details = element('details', undefined, 'summary-page');
+      details.append(element('summary', 'p.' + page.pdf_page + ' · ' + page.section));
+      showPassages(details, page.passages.map(passage => passage.ref));
+      everyPage.append(details);
+    }
+    group.append(everyPage);
+    article.append(group);
+  }
+}
 function appendAnswer(data) {
   const article = element('article', undefined, 'assistant-message');
-  if (data.kind === 'claim_verification') {
+  if (data.kind === 'summary') {
+    answerHeader(article, '문서 전체 요약', '', data.elapsed_ms);
+    appendDocumentSummary(article, data);
+  } else if (data.kind === 'claim_verification') {
     const result = data.claim_result;
     answerHeader(article, '주장 검증', result.status === 'error' ? 'error' : '', data.elapsed_ms);
     const labels = {supported:'근거 지지', contradicted:'원문과 충돌', insufficient:'판정 보류'};
@@ -566,6 +623,7 @@ function appendAnswer(data) {
       box.append(element('p', item.reason));
       const citations = element('div', undefined, 'citation-row'); item.evidence_refs.forEach(ref => addCitation(citations, ref, data)); box.append(citations); article.append(box);
     });
+    if (data.summary_result) appendDocumentSummary(article, data);
     appendReviewSources(article, data, new Set(result.unconfirmed_items.flatMap(item => item.evidence_refs)));
     if (result.evidence_incomplete) article.append(element('p', '일부 자료 수집이 누락되었어요. 확보한 근거 범위에서만 검토한 결과입니다.', 'evidence-warning'));
     article.append(element('p', data.generation.test_response ? '화면 검사에 사용한 모의 모델 응답입니다. 실제 사실 검증 결과가 아닙니다.'
@@ -588,7 +646,7 @@ function appendAnswer(data) {
     if (!result) return; const row = element('div', undefined, 'run-step'); row.classList.toggle('failed', result.status === 'error');
     row.append(element('span', labels[key] || key), element('span', result.status)); details.append(row);
   });
-  details.append(element('pre', JSON.stringify(data.claim_result ?? data.comparison_result ?? data.workflow_result ?? data.retrieval,null,2))); article.append(details);
+  details.append(element('pre', JSON.stringify(data.claim_result ?? data.comparison_result ?? data.workflow_result ?? data.summary_result ?? data.retrieval,null,2))); article.append(details);
   $('chat-log').append(article); $('chat-scroll').scrollTop = $('chat-scroll').scrollHeight;
 }
 async function pollJob(id, update) {
@@ -601,9 +659,10 @@ async function pollJob(id, update) {
   }
 }
 async function ask(query) {
+  if (!query.trim() && mode === 'summary') query = '문서 전체 요약';
   if (busy || uploadBusy || !query.trim()) return;
   if (!selectedIds.size) { notice('왼쪽에서 검색할 자료를 선택하세요.'); return; }
-  if (mode !== 'search' && !library.generation.enabled) { $('model-settings').open = true; $('model-input').focus(); return; }
+  if (mode !== 'search' && mode !== 'summary' && !library.generation.enabled) { $('model-settings').open = true; $('model-input').focus(); return; }
   if (mode === 'comparison' && (selectedIds.size !== 1 || library.generation.provider !== 'local' || query.length > 1000)) {
     notice('정량 비교는 로컬 모델과 PDF 한 개, 1,000자 이하 질문을 사용합니다.', true); return;
   }
@@ -615,7 +674,7 @@ async function ask(query) {
   try {
     let data;
     if (mode !== 'search') {
-      const job = await post(({comparison:'/api/compare', qa:'/api/qa', verify:'/api/verify'})[mode], {query,top_k:topK,document_ids:ids,request_ref:'web_' + crypto.randomUUID().replaceAll('-','')});
+      const job = await post(({comparison:'/api/compare', qa:'/api/qa', verify:'/api/verify', summary:'/api/summary'})[mode], {query,top_k:topK,document_ids:ids,request_ref:'web_' + crypto.randomUUID().replaceAll('-','')});
       data = await pollJob(job.id, state => { progress.lastElementChild.textContent = state.stage + '…'; });
     } else data = await post('/api/search', {query,top_k:topK,document_ids:ids});
     response = data; $('raw-json').textContent = JSON.stringify(data,null,2); appendAnswer(data);
@@ -649,7 +708,7 @@ $('search-form').addEventListener('submit', event => { event.preventDefault(); a
 $('query').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); ask($('query').value); } });
 document.querySelectorAll('.sample').forEach(button => button.addEventListener('click', () => ask(button.dataset.query)));
 document.querySelectorAll('[data-tab]').forEach(button => button.addEventListener('click', () => showTab(button.dataset.tab)));
-['qa','comparison','verify','search'].forEach(name => $('mode-' + name).addEventListener('click', () => setMode(name)));
+['qa','comparison','verify','summary','search'].forEach(name => $('mode-' + name).addEventListener('click', () => setMode(name)));
 $('document-filter').addEventListener('input', renderDocuments);
 $('select-all').addEventListener('click', () => { const ids = library.documents.filter(d => d.active).map(d => d.id); selectedIds = selectedIds.size === ids.length ? new Set() : new Set(ids); clearConversation(); renderDocuments(); });
 $('upload-button').addEventListener('click', () => $('upload-input').click());

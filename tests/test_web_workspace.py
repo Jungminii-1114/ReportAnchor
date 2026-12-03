@@ -101,6 +101,21 @@ d=pymupdf.open();p=d.new_page();p.insert_text((60,80),'Project Aurora budget 200
         self.assertTrue(anchor["verified_anchor"])
         self.assertIn("120백만원", anchor["text"])
 
+    def test_summary_uses_document_inventory_without_a_model(self):
+        self.manager.draft_node = None
+        self.seed.page_count_override = 3
+        request = self.manager.summary("", 3, [self.seed_id], "summary-demo")
+        job = self.wait(request["id"])
+        self.assertEqual(job["status"], "completed", job.get("error"))
+        result = job["result"]
+        self.assertEqual(result["kind"], "summary")
+        document, = result["summary_result"]["documents"]
+        self.assertEqual((document["page_count"], document["examined_pages"], document["unavailable_pages"]),
+                         (3, [1], [2, 3]))
+        source, = result["sources"]
+        self.assertTrue(source["summary_passage"])
+        self.assertEqual(source["pages"], [1])
+
     def test_initial_catalog_no_paths_and_unknown_id_rejected(self):
         response = self.manager.list_documents()
         self.assertEqual(len(response["documents"]),1)
