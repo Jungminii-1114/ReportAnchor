@@ -750,10 +750,12 @@ function appendAnswer(data) {
     });
   }
   const details = element('details', undefined, 'run-details'); details.append(element('summary', '실행 과정과 JSON 보기'));
-  if (data.conversation?.method === 'context_unavailable') {
-    article.insertBefore(element('p', '직전 답변을 이어받지 못했어요. 자료 선택이 바뀌었거나 이전 답변 기록이 없어요. 무엇에 대한 질문인지 함께 적어 주세요.',
-      'answer-footnote'), article.children[1] ?? null);
-  } else if (data.conversation) details.append(element('p', `맥락을 반영한 검색 질문 · ${data.conversation.effective_query}`, 'answer-footnote'));
+  if (data.conversation) {
+    const note = data.conversation.method === 'context_unavailable'
+      ? '직전 답변을 이어받지 못했어요. 무엇에 대한 질문인지 함께 적어 주세요.'
+      : `직전 대화를 이어 이렇게 처리했어요 · ${data.conversation.effective_query}`;
+    article.insertBefore(element('p', note, 'answer-footnote'), article.children[1] ?? null);
+  }
   const labels = {n01:'관련 근거 검색',n02:'원문 문맥 연결',n04:'답변 초안',n03:'주장·근거 대조',n04_revision:'모순 주장 1회 보정',n03_recheck:'수정 주장 재검증', n07:'비교 기준 정리', n08:'비교 가능성 검사', n09:'비교 값과 계산'};
   Object.entries(data.trace || {n01:data.retrieval,n02:data.source_context}).forEach(([key,result]) => {
     if (!result) return; const row = element('div', undefined, 'run-step'); row.classList.toggle('failed', result.status === 'error');
@@ -801,7 +803,7 @@ async function ask(query) {
     turn.answer_text = appendAnswer(data).innerText.trim();
     turn.status = 'received';
     if (data.kind === 'evidence_audit' || data.kind === 'clarification') return;
-    lastQaAnswer = data.kind === 'workflow' ? data : undefined;
+    lastQaAnswer = ['workflow', 'comparison'].includes(data.kind) ? data : undefined;
     const firstClaim = data.workflow_result?.verified_claims[0];
     const firstCitation = firstClaim?.evidence_refs[0];
     const firstSource = data.sources.find(source => source.chunk_id === firstCitation) || data.sources[0];
