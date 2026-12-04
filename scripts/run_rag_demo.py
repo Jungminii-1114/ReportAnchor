@@ -289,7 +289,8 @@ def make_handler(demo):
             parsed = urlsplit(self.path)
             allowed = {"/api/search", "/api/draft"}
             if manager:
-                allowed |= {"/api/documents/upload", "/api/documents/update", "/api/model", "/api/qa", "/api/compare", "/api/review", "/api/verify", "/api/summary"}
+                allowed |= {"/api/documents/upload", "/api/documents/update", "/api/model", "/api/ask",
+                            "/api/qa", "/api/compare", "/api/review", "/api/verify", "/api/summary"}
             if parsed.path not in allowed:
                 self.send_json({"error": "경로를 찾을 수 없습니다."}, 404)
                 return
@@ -325,8 +326,17 @@ def make_handler(demo):
                     self.send_json(manager.decide_review(body.get("document_id"), body.get("chunk_id"),
                         body.get("fingerprint"), body.get("approved"), table_scope=body.get("table_scope"),
                         focus_regions=body.get("focus_regions")))
-                elif parsed.path in ("/api/qa", "/api/compare", "/api/verify", "/api/summary"):
-                    run = {"/api/qa": manager.qa, "/api/compare": manager.compare, "/api/verify": manager.verify,
+                elif parsed.path == "/api/ask":
+                    routed = manager.ask(body.get("query"), body.get("top_k", 3),
+                        body.get("document_ids"), body.get("request_ref"),
+                        previous_request_ref=body.get("previous_request_ref"))
+                    self.send_json(routed, 202 if "job_id" in routed else 200)
+                elif parsed.path == "/api/qa":
+                    self.send_json(manager.qa(body.get("query"), body.get("top_k", 3),
+                        body.get("document_ids"), body.get("request_ref"),
+                        previous_request_ref=body.get("previous_request_ref")), 202)
+                elif parsed.path in ("/api/compare", "/api/verify", "/api/summary"):
+                    run = {"/api/compare": manager.compare, "/api/verify": manager.verify,
                            "/api/summary": manager.summary}[parsed.path]
                     self.send_json(run(body.get("query"), body.get("top_k", 3),
                         body.get("document_ids"), body.get("request_ref")), 202)

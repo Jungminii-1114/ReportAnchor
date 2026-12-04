@@ -12,6 +12,8 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from rag.nodes.draft_answer import DraftAnswerNode
+from rag.web.conversation import evidence_question
+from rag.web.query_router import route_question
 from rag.web.workspace import Workspace, MAX_UPLOAD_BYTES
 from scripts.run_rag_demo import Demo, make_handler
 
@@ -32,6 +34,50 @@ def fixture(root):
     chunks.write_text(json.dumps(chunk, ensure_ascii=False) + "\n", encoding="utf-8")
     blocks.write_text(json.dumps(block, ensure_ascii=False) + "\n", encoding="utf-8")
     return Demo(chunks, blocks, None)
+
+
+class QueryRoutingTests(unittest.TestCase):
+    def test_common_questions_choose_the_intended_workflow(self):
+        cases = {
+            "2025년 경상운영비는 얼마야? 근거 페이지도 알려줘.": "qa",
+            "2025년 경상운영비를 확인해줘.": "qa",
+            "그럼 2024년은?": "qa",
+            "112페이지는 왜 근거에 포함되지 않은 거지?": "qa",
+            "직전 검색 후보와 최종 인용 보여줘.": "qa",
+            "2024년과 2025년 경상운영비를 비교해줘.": "comparison",
+            "2024년 대비 2025년 경상운영비 증가액과 증가율을 알려줘.": "comparison",
+            "2024년과 2025년 경상운영비 금액을 나란히 보여줘.": "comparison",
+            "이 문서 전체를 핵심 위주로 요약해줘.": "summary",
+            "이 문서에 대해서 간략히 설명해줘.": "summary",
+            "2025년 경상운영비 관련 단락만 요약해줘.": "qa",
+            "2025년 경상운영비는 4,566백만원이다. 이 주장을 검증해줘.": "claim_verification",
+            "2025년 경상운영비가 2024년보다 34백만원 증가했다는 말이 맞아?": "claim_verification",
+            "사업 계획과 예산을 구분해 요약하고, 경상운영비 표의 2024·2025 금액을 따로 적어줘.": "qa",
+            "보고서를 요약하고 2024년과 2025년 경상운영비를 비교해줘.": "clarification",
+        }
+        for query, kind in cases.items():
+            with self.subTest(query=query):
+                self.assertEqual(route_question(query)[0], kind)
+
+    def test_search_keywords_and_claim_statements_preserve_requested_subject(self):
+        self.assertEqual(route_question("조달재원 출연금 관련 원문만 찾아줘."), ("search", "조달재원 출연금"))
+        with self.assertRaisesRegex(ValueError, "키워드"):
+            route_question("검색만 해줘.")
+        self.assertEqual(route_question("2025년 경상운영비가 5,000백만원이라는 말이 맞아? 원문으로 확인해줘."),
+                         ("claim_verification", "2025년 경상운영비가 5,000백만원이다."))
+        self.assertEqual(route_question("다음 문장 검증:\nA이다.\nB이다."), ("claim_verification", "A이다.\nB이다."))
+        self.assertEqual(route_question("경상운영비는 4,566백만원이 맞아?"),
+                         ("claim_verification", "경상운영비는 4,566백만원이다."))
+        self.assertEqual(route_question("요약은 빼고 출연금 찾아줘"), ("search", "출연금"))
+
+    def test_page_content_questions_are_not_evidence_audits(self):
+        for query in ("115쪽에서 제외 대상 사업은 뭐야?", "p.40에 누락된 항목이 있어?", "113쪽 표에서 빠진 연도는?"):
+            with self.subTest(query=query):
+                self.assertIsNone(evidence_question(query))
+        for query in ("112쪽 근거가 왜 빠졌어?", "1페이지와 112페이지는 왜 근거에 포함되지 않은거지?",
+                      "직전 답변 근거 보여줘", "최종 인용은?"):
+            with self.subTest(query=query):
+                self.assertIsNotNone(evidence_question(query))
 
 
 class WorkspaceTests(unittest.TestCase):
@@ -217,6 +263,84 @@ d=pymupdf.open();p=d.new_page();p.insert_text((60,80),'Project Aurora budget 200
         self.assertEqual(result["verified_claims"][0]["sources"][0]["document_version"],self.manager.info(key)["version"])
         self.assertNotEqual(result["verified_claims"][0]["sources"][0]["document_id"],"seed")
 
+    def test_qa_uses_previous_year_context_only_for_followups(self):
+        scope = [self.seed_id]
+        with patch.object(self.generator.client, "chat", side_effect=self.model) as model:
+            first = self.wait(self.manager.qa("2025년 budget 사업비를 알려줘", 3, scope, "first")["id"])
+            followup = self.wait(self.manager.qa("그럼 2024년은?", 3, scope, "followup",
+                                               previous_request_ref="first")["id"])
+            fresh = self.wait(self.manager.qa("budget", 3, scope, "fresh",
+                                            previous_request_ref="first")["id"])
+        self.assertEqual(first["status"], "completed", first.get("error"))
+        self.assertEqual(followup["result"]["conversation"], dict(previous_request_ref="first",
+            effective_query="2024년 budget 사업비를 알려줘", method="year_reference"))
+        self.assertIn("2024", followup["result"]["query_tokens"])
+        self.assertNotIn("2025", followup["result"]["query_tokens"])
+        self.assertNotIn("conversation", fresh["result"])
+        self.assertFalse(any("followup" in json.loads(call.kwargs["messages"][-1]["content"])
+                             for call in model.call_args_list))
+
+    def test_qa_rewrites_general_followup_and_recovers_from_invalid_model_output(self):
+        scope = [self.seed_id]
+        with patch.object(self.generator.client, "chat", side_effect=self.model):
+            self.wait(self.manager.qa("budget 사업비를 알려줘", 3, scope, "first")["id"])
+
+        def model(*, messages, **kwargs):
+            payload = json.loads(messages[-1]["content"])
+            if "followup" in payload:
+                self.assertEqual(payload["previous_question"], "budget 사업비를 알려줘")
+                self.assertEqual(payload["previous_answer"], ["모의 budget 답변"])
+                if "올해" in payload["followup"]:
+                    return '{"query":"올해 budget 사업비는 얼마야?"}'
+                return "malformed JSON"
+            return self.model(messages=messages, **kwargs)
+
+        with patch.object(self.generator.client, "chat", side_effect=model):
+            rewritten = self.wait(self.manager.qa("그럼 올해는?", 3, scope, "rewrite",
+                                                previous_request_ref="first")["id"])["result"]
+            fallback = self.wait(self.manager.qa("그럼 작년은?", 3, scope, "fallback",
+                                               previous_request_ref="first")["id"])["result"]
+        self.assertEqual(rewritten["conversation"]["effective_query"], "올해 budget 사업비는 얼마야?")
+        self.assertEqual(fallback["conversation"]["method"], "combined_question")
+        self.assertIn("budget 사업비를 알려줘", fallback["conversation"]["effective_query"])
+
+    def test_qa_evidence_audit_reads_actual_rank_and_citation_without_running_model(self):
+        scope = [self.seed_id]
+        with patch.object(self.generator.client, "chat", side_effect=self.model):
+            first = self.wait(self.manager.qa("budget 근거와 함께 알려줘", 3, scope, "first")["id"])["result"]
+        self.assertEqual(first["evidence_report"]["candidates"][0]["rank"], 1)
+        self.assertEqual(first["evidence_report"]["citations"][0]["pages"], [1])
+        with patch.object(self.generator.client, "chat", side_effect=AssertionError("No model for audit")) as model:
+            query = "1페이지와 112페이지는 왜 근거에 포함되지 않은거지?"
+            audit = self.wait(self.manager.qa(query, 1, scope, "audit",
+                                             previous_request_ref="first")["id"])["result"]["evidence_audit"]
+            unavailable = self.wait(self.manager.qa("직전 검색 후보 보여줘", 1, scope, "audit-missing",
+                previous_request_ref="unknown")["id"])["result"]["evidence_audit"]
+        model.assert_not_called()
+        self.assertEqual(audit["previous_request_ref"], "first")
+        self.assertEqual(audit["candidates"], first["evidence_report"]["candidates"])
+        self.assertEqual(audit["citations"], first["evidence_report"]["citations"])
+        self.assertIn("최종 인용에 포함됐어요", audit["checks"][0]["message"])
+        self.assertIn("목록에 없어요", audit["checks"][1]["message"])
+        self.assertEqual(unavailable["status"], "unavailable")
+        with self.assertRaises(ValueError):
+            self.manager.qa(query, 1, scope, "audit", previous_request_ref="unknown")
+
+    def test_qa_does_not_read_previous_turn_from_another_scope(self):
+        other = self.upload()
+        with patch.object(self.generator.client, "chat", side_effect=self.model):
+            self.wait(self.manager.qa("budget", 3, [self.seed_id], "first")["id"])
+            followup = self.wait(self.manager.qa("그럼 2024년은?", 3, [other], "other-followup",
+                previous_request_ref="first")["id"])["result"]
+        self.assertEqual(followup["conversation"], dict(previous_request_ref="first",
+            effective_query="그럼 2024년은?", method="context_unavailable"))
+        with patch.object(self.generator.client, "chat", side_effect=self.model):
+            standalone = self.wait(self.manager.qa("budget", 3, [other], "other-standalone",
+                previous_request_ref="first")["id"])["result"]
+        self.assertNotIn("conversation", standalone)
+        audit = self.manager.qa("검색 후보 보여줘", 3, [other], "other-audit", previous_request_ref="first")
+        self.assertEqual(audit["result"]["evidence_audit"]["status"], "unavailable")
+
     def test_empty_search_qa_has_no_model_calls(self):
         with patch.object(self.generator.client,"chat") as model:
             job=self.wait(self.manager.qa("zzzxqv999xxx",3,[self.seed_id],"empty-search")["id"])
@@ -234,6 +358,27 @@ d=pymupdf.open();p=d.new_page();p.insert_text((60,80),'Project Aurora budget 200
     def test_bounded_job_queue_rejects_overflow(self):
         for _ in range(4): self.manager._new_job("test")
         with self.assertRaises(ValueError): self.manager._new_job("extra")
+
+    def test_auto_ask_reuses_qa_history_and_search_can_run_without_a_model(self):
+        scope = [self.seed_id]
+        with patch.object(self.generator.client, "chat", side_effect=self.model) as model:
+            first = self.manager.ask("2025년 budget 사업비를 알려줘", 3, scope, "auto-first")
+            self.assertEqual(first["route"], "qa")
+            self.assertEqual(self.wait(first["job_id"])["status"], "completed")
+            model.reset_mock()
+            audit = self.manager.ask("1페이지가 최종 인용에 포함됐어?", 3, scope, "auto-audit",
+                                     previous_request_ref="auto-first")
+            self.assertEqual(audit["route"], "evidence_audit")
+            self.assertEqual(self.wait(audit["job_id"])["result"]["evidence_audit"]["previous_request_ref"],
+                             "auto-first")
+            model.assert_not_called()
+        self.manager.draft_node = None
+        search = self.manager.ask("검색: budget", 3, scope, "auto-search")
+        self.assertEqual(search["route"], "search")
+        self.assertEqual(search["result"]["sources"][0]["pages"], [1])
+        summary = self.manager.ask("문서 전체 요약", 3, scope, "auto-summary")
+        self.assertEqual(summary["route"], "summary")
+        self.assertEqual(self.wait(summary["job_id"])["result"]["kind"], "summary")
 
     def test_http_routes_upload_and_origin_checks(self):
         server=ThreadingHTTPServer(("127.0.0.1",0),make_handler(self.manager))
@@ -257,6 +402,16 @@ d=pymupdf.open();p=d.new_page();p.insert_text((60,80),'Project Aurora budget 200
                 self.assertEqual(self.wait(job["id"])["status"],"completed")
             with urlopen(base+"/") as response:
                 self.assertIn("문서와 대화",response.read().decode())
+            body = json.dumps(dict(query="검색: budget", document_ids=[self.seed_id], request_ref="auto-http")).encode()
+            with urlopen(Request(base+"/api/ask", data=body, headers={"Content-Type": "application/json"})) as response:
+                self.assertEqual(response.status, 200)
+                self.assertEqual(json.load(response)["route"], "search")
+            body = json.dumps(dict(query="문서 전체 요약", document_ids=[self.seed_id], request_ref="auto-summary")).encode()
+            with urlopen(Request(base+"/api/ask", data=body, headers={"Content-Type": "application/json"})) as response:
+                self.assertEqual(response.status, 202)
+                response_job = json.load(response)
+                self.assertEqual(response_job["route"], "summary")
+            self.assertEqual(self.wait(response_job["job_id"])["result"]["kind"], "summary")
         finally:
             server.shutdown();server.server_close();thread.join()
 

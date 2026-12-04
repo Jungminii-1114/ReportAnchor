@@ -30,6 +30,8 @@ from rag.workflows.comparative_analysis import ComparativeAnalysisWorkflow
 from rag.workflows.claim_verification import ClaimReviewTask, ClaimVerificationWorkflow
 from rag.workflows.document_summary import SummaryDocument, split_summary_and_amounts, summarize_document
 from rag.nodes._claim_guards import asks_for_whole_document
+from rag.web.conversation import audit_evidence, evidence_question, is_followup, resolve_followup, summarize_evidence
+from rag.web.query_router import route_question
 
 ROOT = Path(__file__).resolve().parents[2]
 MAX_UPLOAD_BYTES = 30 * 1024 * 1024
@@ -586,11 +588,32 @@ class Workspace:
                 result = session["draft"]
             return dict(request_ref=request_ref, draft=asdict(result), generation=self.generation_info())
 
-    def qa(self, query, top_k, ids, request_ref):
+    def ask(self, query, top_k, ids, request_ref, *, previous_request_ref=None):
+        self._validate_query(query, top_k)
+        route, text = route_question(query)
+        if route == "search":
+            return dict(route=route, result=self.search(text, top_k, ids))
+        if route == "clarification":
+            self._selected_demos(ids)
+            return dict(route=route, result=dict(kind=route, query=query, sources=[], elapsed_ms=0,
+                message="문서 전체 요약과 정량 비교가 함께 요청됐어요. 먼저 할 작업을 한 가지 골라 주세요."))
+        if route == "qa":
+            job = self.qa(text, top_k, ids, request_ref, previous_request_ref=previous_request_ref)
+        else:
+            run = {"comparison": self.compare, "claim_verification": self.verify, "summary": self.summary}[route]
+            job = run(text, top_k, ids, request_ref)
+        return dict(route=job["kind"], job_id=job["id"])
+
+    def qa(self, query, top_k, ids, request_ref, *, previous_request_ref=None):
+        self._validate_query(query, top_k)
+        pages = evidence_question(query)
+        if pages is not None:
+            return self._submit_review("evidence_audit", query, top_k, ids, request_ref,
+                                       previous_request_ref=previous_request_ref, audit_pages=pages)
         explicit_summary = isinstance(query, str) and asks_for_whole_document(query)
         if explicit_summary and not split_summary_and_amounts(query):
             return self.summary(query, top_k, ids, request_ref)
-        return self._submit_review("qa", query, top_k, ids, request_ref)
+        return self._submit_review("qa", query, top_k, ids, request_ref, previous_request_ref=previous_request_ref)
 
     def summary(self, query, top_k, ids, request_ref):
         if not isinstance(query, str):
@@ -612,28 +635,38 @@ class Workspace:
             raise ValueError("한 줄에 한 문장씩, 최대 8개를 입력하세요. 문장당 최대 1,000자입니다.")
         return self._submit_review("claim_verification", query, top_k, ids, request_ref)
 
-    def _submit_review(self, kind, query, top_k, ids, request_ref):
+    def _submit_review(self, kind, query, top_k, ids, request_ref, *, previous_request_ref=None, audit_pages=None):
         self._validate_query(query, top_k)
-        if not isinstance(request_ref, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", request_ref):
+        refs = [request_ref] if previous_request_ref is None else [request_ref, previous_request_ref]
+        if any(not isinstance(ref, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", ref) for ref in refs):
             raise ValueError("요청 식별자가 올바르지 않습니다.")
         self._selected_demos(ids)  # Reject archived/unknown IDs before enqueueing.
-        if self.draft_node is None and kind != "summary":
+        if self.draft_node is None and kind not in ("summary", "evidence_audit"):
             raise ValueError("왼쪽 모델 설정에서 Ollama 모델을 적용하세요.")
         if kind == "comparison" and self.draft_node.provider != "local":
             raise ValueError("정량 비교는 로컬 Ollama 모델을 사용합니다.")
         with self.lock:
             fingerprint = hashlib.sha256(json.dumps(
-                [kind, query, top_k, ids, self.review_revision], ensure_ascii=False).encode()).hexdigest()
+                [kind, query, top_k, ids, self.review_revision, previous_request_ref], ensure_ascii=False).encode()).hexdigest()
             existing = next((job for job in self.jobs.values() if job.get("request_ref") == request_ref), None)
             if existing:
                 if existing.get("fingerprint") != fingerprint:
                     raise ValueError("같은 요청 ID로 다른 질문을 실행할 수 없습니다.")
                 return self.job(existing["id"])
+            previous = next((job["result"] for job in self.jobs.values()
+                             if job.get("request_ref") == previous_request_ref and job["kind"] == "qa"
+                             and job["status"] == "completed" and set(job["result"]["document_ids"]) == set(ids)), None)
             key = self._new_job(kind)
             self.jobs[key].update(request_ref=request_ref, fingerprint=fingerprint)
+            if kind == "evidence_audit":
+                response = dict(kind=kind, query=query, request_ref=request_ref, document_ids=ids,
+                    evidence_audit=audit_evidence(previous, audit_pages), sources=[], elapsed_ms=0)
+                self._update_job(key, status="completed", stage="직전 근거 조회 완료", result=response)
+                return self.job(key)
         worker = {"qa": self._qa_worker, "comparison": self._comparison_worker,
                   "claim_verification": self._claim_worker, "summary": self._summary_worker}[kind]
-        self.qa_pool.submit(worker, key, query, top_k, list(ids), request_ref)
+        context_args = (previous, previous_request_ref) if kind == "qa" else ()
+        self.qa_pool.submit(worker, key, query, top_k, list(ids), request_ref, *context_args)
         return self.job(key)
 
     def _summary_payload(self, demos, approvals, *, plan_budget=False):
@@ -706,7 +739,7 @@ class Workspace:
         except Exception:
             self._update_job(key, status="error", stage="실행 실패", error="주장 검증을 완료하지 못했습니다.")
 
-    def _qa_worker(self, key, query, top_k, ids, request_ref):
+    def _qa_worker(self, key, query, top_k, ids, request_ref, previous, previous_request_ref=None):
         started = time.monotonic()
         try:
             with self.model_lock:
@@ -716,7 +749,8 @@ class Workspace:
                 workflow = DocumentQAWorkflow(retriever, chunks, blocks, self.draft_node, top_k=top_k,
                     context_profiles={"fixed-context-v1": self.context_config}, human_approvals=approvals)
                 subrequests = split_summary_and_amounts(query)
-                qa_query = subrequests[1] if subrequests else query
+                qa_query, method = resolve_followup(subrequests[1] if subrequests else query,
+                                                     previous, self.draft_node.client)
                 task = RoutedTask(request_ref, qa_query, scope, "bm25-baseline-v1", "fixed-context-v1")
                 state = {"task": task, "revision_attempted": False}
                 labels = {"validate_input": "입력 확인 완료", "N-01": "검색 완료 · 원문 문맥 조회 중",
@@ -727,10 +761,10 @@ class Workspace:
                         if update is not None:
                             state.update(update)
                         self._update_job(key, stage=labels.get(node, "처리 중"))
-                tokens = tokenize(query)
+                tokens = tokenize(qa_query)
                 sources = self._sources(demos, state.get("n01"), state.get("n02"), tokens)
                 present = {source["chunk_id"] for source in sources}
-                sources.extend(source for source in self._review_sources(demos, query, top_k, request_ref, tokens)
+                sources.extend(source for source in self._review_sources(demos, qa_query, top_k, request_ref, tokens)
                                if source["chunk_id"] not in present)
                 public_result = asdict(state["result"])
                 for item in public_result["unconfirmed_items"]:
@@ -738,12 +772,22 @@ class Workspace:
                         item["claim_text"] = None
                         if item["reason_code"] == "insufficient":
                             item["reason"] = "확보한 원문으로는 이 항목을 확인하지 못했습니다."
+                documents = {(demo.doc_id, demo.version): (doc_key, self.records[doc_key]["title"])
+                             for doc_key, demo in demos}
+                report = summarize_evidence(state.get("n01"), chunks, public_result["verified_claims"], documents)
                 response = dict(kind="workflow", query=query, request_ref=request_ref, document_ids=ids,
                     query_tokens=tokens, workflow_result=public_result,
-                    sources=sources,
+                    sources=sources, evidence_report=report,
                     generation=self.generation_info(), elapsed_ms=round((time.monotonic() - started) * 1000),
                     trace={name: asdict(state[name]) for name in
                         ("n01", "n02", "n04", "n03", "n04_revision", "n03_recheck") if name in state})
+                if method:
+                    response["conversation"] = dict(previous_request_ref=previous["request_ref"],
+                                                    effective_query=qa_query, method=method)
+                elif previous is None and previous_request_ref is not None and is_followup(qa_query):
+                    # The UI sent a prior turn, but it ran on other documents or did not finish.
+                    response["conversation"] = dict(previous_request_ref=previous_request_ref,
+                                                    effective_query=qa_query, method="context_unavailable")
                 if subrequests:
                     summary, summary_sources = self._summary_payload(demos, approvals,
                         plan_budget="사업계획" in "".join(subrequests[0].split()) and "예산" in subrequests[0])
