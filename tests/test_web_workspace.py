@@ -12,7 +12,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from rag.nodes.draft_answer import DraftAnswerNode
-from rag.web.conversation import evidence_question
+from rag.web.conversation import comparison_followup, evidence_question
 from rag.web.query_router import route_question
 from rag.web.workspace import Workspace, MAX_UPLOAD_BYTES
 from scripts.run_rag_demo import Demo, make_handler
@@ -47,6 +47,7 @@ class QueryRoutingTests(unittest.TestCase):
             "2024년과 2025년 경상운영비를 비교해줘.": "comparison",
             "2024년 대비 2025년 경상운영비 증가액과 증가율을 알려줘.": "comparison",
             "2024년과 2025년 경상운영비 금액을 나란히 보여줘.": "comparison",
+            "몇 퍼센트 차이가 나는거지?": "comparison",
             "이 문서 전체를 핵심 위주로 요약해줘.": "summary",
             "이 문서에 대해서 간략히 설명해줘.": "summary",
             "2025년 경상운영비 관련 단락만 요약해줘.": "qa",
@@ -69,6 +70,21 @@ class QueryRoutingTests(unittest.TestCase):
         self.assertEqual(route_question("경상운영비는 4,566백만원이 맞아?"),
                          ("claim_verification", "경상운영비는 4,566백만원이다."))
         self.assertEqual(route_question("요약은 빼고 출연금 찾아줘"), ("search", "출연금"))
+
+    def test_change_followup_reuses_previous_comparison_metric_and_periods(self):
+        previous = dict(kind="comparison", comparison_result=dict(spec=dict(metric="경상운영비",
+            baseline_target_id=None, targets=[dict(target_id="t1", period=dict(label="2024년")),
+                                              dict(target_id="t2", period=dict(label="2025년"))])))
+        self.assertEqual(comparison_followup("몇 퍼센트 차이가 나는거지?", previous),
+                         "2024년 대비 2025년 경상운영비 증감률을 알려줘")
+        self.assertEqual(comparison_followup("얼마나 늘었어?", previous),
+                         "2024년 대비 2025년 경상운영비 증감액을 알려줘")
+        self.assertEqual(comparison_followup("증감은?", previous),
+                         "2024년 대비 2025년 경상운영비 증감액과 증감률을 알려줘")
+        for query in ("2023년과 비교하면 몇 퍼센트야?", "출연금은 얼마야?"):
+            with self.subTest(query=query):
+                self.assertIsNone(comparison_followup(query, previous))
+        self.assertIsNone(comparison_followup("몇 퍼센트 차이야?", dict(kind="workflow")))
 
     def test_page_content_questions_are_not_evidence_audits(self):
         for query in ("115쪽에서 제외 대상 사업은 뭐야?", "p.40에 누락된 항목이 있어?", "113쪽 표에서 빠진 연도는?"):
@@ -325,6 +341,27 @@ d=pymupdf.open();p=d.new_page();p.insert_text((60,80),'Project Aurora budget 200
         self.assertEqual(unavailable["status"], "unavailable")
         with self.assertRaises(ValueError):
             self.manager.qa(query, 1, scope, "audit", previous_request_ref="unknown")
+
+    def test_auto_ask_continues_a_comparison_with_the_same_metric(self):
+        scope = [self.seed_id]
+        spec = dict(metric="budget", baseline_target_id=None,
+                    targets=[dict(target_id="t1", period=dict(label="2024년")),
+                             dict(target_id="t2", period=dict(label="2025년"))])
+        with self.manager.lock:
+            key = self.manager._new_job("comparison")
+            self.manager.jobs[key].update(request_ref="cmp-first", status="completed", result=dict(
+                kind="comparison", document_ids=scope, comparison_result=dict(spec=spec)))
+        with patch.object(self.manager, "compare", return_value=dict(kind="comparison", id="job")) as compare:
+            routed = self.manager.ask("몇 퍼센트 차이가 나는거지?", 3, scope, "cmp-next",
+                                      previous_request_ref="cmp-first")
+            other = self.upload()
+            fresh = self.manager.ask("몇 퍼센트 차이가 나는거지?", 3, [other], "cmp-other",
+                                     previous_request_ref="cmp-first")
+        self.assertEqual(routed, dict(route="comparison", job_id="job"))
+        self.assertEqual(compare.call_args_list[0].args[0], "2024년 대비 2025년 budget 증감률을 알려줘")
+        self.assertEqual(compare.call_args_list[0].kwargs["conversation"]["method"], "comparison_reference")
+        self.assertEqual(fresh["route"], "comparison")
+        self.assertEqual(compare.call_args_list[1].args[0], "몇 퍼센트 차이가 나는거지?")
 
     def test_qa_does_not_read_previous_turn_from_another_scope(self):
         other = self.upload()

@@ -30,7 +30,8 @@ from rag.workflows.comparative_analysis import ComparativeAnalysisWorkflow
 from rag.workflows.claim_verification import ClaimReviewTask, ClaimVerificationWorkflow
 from rag.workflows.document_summary import SummaryDocument, split_summary_and_amounts, summarize_document
 from rag.nodes._claim_guards import asks_for_whole_document
-from rag.web.conversation import audit_evidence, evidence_question, is_followup, resolve_followup, summarize_evidence
+from rag.web.conversation import (audit_evidence, comparison_followup, evidence_question, is_followup,
+                                  resolve_followup, summarize_evidence)
 from rag.web.query_router import route_question
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -590,6 +591,11 @@ class Workspace:
 
     def ask(self, query, top_k, ids, request_ref, *, previous_request_ref=None):
         self._validate_query(query, top_k)
+        rewritten = comparison_followup(query, self._previous_result(previous_request_ref, ids, ("comparison",)))
+        if rewritten:
+            job = self.compare(rewritten, top_k, ids, request_ref, conversation=dict(
+                previous_request_ref=previous_request_ref, effective_query=rewritten, method="comparison_reference"))
+            return dict(route=job["kind"], job_id=job["id"])
         route, text = route_question(query)
         if route == "search":
             return dict(route=route, result=self.search(text, top_k, ids))
@@ -620,12 +626,21 @@ class Workspace:
             raise ValueError("문서 요약 요청을 확인하세요.")
         return self._submit_review("summary", query.strip() or "문서 전체 요약", top_k, ids, request_ref)
 
-    def compare(self, query, top_k, ids, request_ref):
+    def compare(self, query, top_k, ids, request_ref, *, conversation=None):
         if not isinstance(query, str) or len(query) > 1000:
             raise ValueError("정량 비교 질문을 1~1,000자로 입력하세요.")
         if not isinstance(ids, list) or len(ids) != 1:
             raise ValueError("정량 비교에서는 PDF 한 개를 선택하세요.")
-        return self._submit_review("comparison", query, top_k, ids, request_ref)
+        return self._submit_review("comparison", query, top_k, ids, request_ref, conversation=conversation)
+
+    def _previous_result(self, request_ref, ids, kinds):
+        """The completed result of an earlier turn on the same documents, or None."""
+        if not isinstance(request_ref, str) or not isinstance(ids, list):
+            return None
+        with self.lock:
+            return next((job["result"] for job in self.jobs.values()
+                         if job.get("request_ref") == request_ref and job["kind"] in kinds
+                         and job["status"] == "completed" and set(job["result"]["document_ids"]) == set(ids)), None)
 
     def verify(self, query, top_k, ids, request_ref):
         if not isinstance(query, str):
@@ -635,7 +650,8 @@ class Workspace:
             raise ValueError("한 줄에 한 문장씩, 최대 8개를 입력하세요. 문장당 최대 1,000자입니다.")
         return self._submit_review("claim_verification", query, top_k, ids, request_ref)
 
-    def _submit_review(self, kind, query, top_k, ids, request_ref, *, previous_request_ref=None, audit_pages=None):
+    def _submit_review(self, kind, query, top_k, ids, request_ref, *, previous_request_ref=None, audit_pages=None,
+                       conversation=None):
         self._validate_query(query, top_k)
         refs = [request_ref] if previous_request_ref is None else [request_ref, previous_request_ref]
         if any(not isinstance(ref, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", ref) for ref in refs):
@@ -665,7 +681,8 @@ class Workspace:
                 return self.job(key)
         worker = {"qa": self._qa_worker, "comparison": self._comparison_worker,
                   "claim_verification": self._claim_worker, "summary": self._summary_worker}[kind]
-        context_args = (previous, previous_request_ref) if kind == "qa" else ()
+        context_args = ((previous, previous_request_ref) if kind == "qa"
+                        else (conversation,) if kind == "comparison" else ())
         self.qa_pool.submit(worker, key, query, top_k, list(ids), request_ref, *context_args)
         return self.job(key)
 
@@ -799,7 +816,7 @@ class Workspace:
         except Exception:
             self._update_job(key, status="error", stage="실행 실패", error="검토를 완료하지 못했습니다. 서버 실행 창을 확인하세요.")
 
-    def _comparison_worker(self, key, query, top_k, ids, request_ref):
+    def _comparison_worker(self, key, query, top_k, ids, request_ref, conversation=None):
         started = time.monotonic()
         try:
             with self.model_lock:
@@ -858,6 +875,8 @@ class Workspace:
                     elapsed_ms=round((time.monotonic() - started) * 1000),
                     trace={name: dict(status=state[name].status, outcome=state[name].outcome)
                            for name in ("n07", "n08", "n09", "n03") if name in state})
+                if conversation:
+                    response["conversation"] = conversation
                 self._update_job(key, status="completed", stage="비교 완료", result=response)
         except (TypeError, ValueError):
             self._update_job(key, status="error", stage="실행 실패", error="비교할 문서와 로컬 모델 설정을 확인하세요.")

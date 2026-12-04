@@ -17,6 +17,10 @@ _OMISSION = re.compile(r"왜|포함되지|포함\s*안|빠졌|누락|제외|인�
 _EVIDENCE_TERMS = re.compile(r"근거|인용|후보")
 _PRIOR_ANSWER = re.compile(r"(?:직전|이전|방금|앞선|아까)\s*(?:의\s*)?(?:질문|답변|검색|근거|인용)")
 _SHOW = re.compile(r"보여|알려|뭐|어떤|무엇|목록|조회|확인|^.*[?？]$")
+_ANY_YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}\s*년|[’'‘]\d{2}\s*년")
+_CHANGE_ASK = re.compile(r"퍼센트|%|증감|증가|감소|변화|차이|차액|늘었|줄었|비율|률|몇\s*배")
+_RATE_ASK = re.compile(r"퍼센트|%|률|비율|몇\s*배")
+_AMOUNT_ASK = re.compile(r"증감액|증가액|감소액|차액|얼마나\s*(?:차이|늘|줄|증가|감소|올|내)|몇\s*(?:백만\s*원|천\s*원|억\s*원|원)")
 _REWRITE_SCHEMA = {
     "type": "object",
     "properties": {"query": {"type": "string"}},
@@ -43,6 +47,26 @@ def is_followup(query):
     """Whether the question leaves out a subject that only the previous turn supplies."""
     text = query.strip()
     return bool(_YEAR_ONLY.fullmatch(text) or _FOLLOWUP.search(text))
+
+
+def comparison_followup(query, previous):
+    """Rewrite "몇 퍼센트 차이야?" after a comparison into a request for the same metric and periods."""
+    if not previous or previous.get("kind") != "comparison":
+        return None
+    text = query.strip()
+    if len(text) > 80 or _ANY_YEAR.search(text) or not _CHANGE_ASK.search(text):
+        return None
+    spec = previous["comparison_result"].get("spec") or {}
+    targets = spec.get("targets") or []
+    if not spec.get("metric") or len(targets) != 2:
+        return None
+    baseline = spec.get("baseline_target_id")
+    if baseline == targets[1]["target_id"]:
+        targets = targets[::-1]
+    labels = [target["period"]["label"] for target in targets]
+    rate, amount = bool(_RATE_ASK.search(text)), bool(_AMOUNT_ASK.search(text))
+    operation = "증감률" if rate and not amount else "증감액" if amount and not rate else "증감액과 증감률"
+    return f"{labels[0]} 대비 {labels[1]} {spec['metric']} {operation}을 알려줘"
 
 
 def resolve_followup(query, previous, client):
