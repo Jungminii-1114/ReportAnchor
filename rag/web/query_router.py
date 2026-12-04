@@ -1,0 +1,90 @@
+"""Route a single web question to an existing ReportAnchor workflow."""
+
+import re
+
+from rag.nodes._claim_guards import asks_for_whole_document, is_request_not_statement
+from rag.web.conversation import evidence_question
+from rag.workflows.document_summary import split_summary_and_amounts
+
+
+_SEARCH_PREFIX = re.compile(r"^검색(?:\s*만)?\s*[:：]\s*")
+_SEARCH_SUFFIX = re.compile(
+    r"\s*(?:관련\s*)?(?:(?:원문|근거|출처|페이지|검색\s*결과)\s*만|검색\s*만)"
+    r"(?:\s*(?:검색|찾아|보여|알려|해)\s*(?:줘|주세요|줄래요?))?\s*[.!?？]*$"
+)
+_NO_ANSWER = re.compile(r"(?:답변|생성|요약)(?:은|는|을)?\s*(?:빼고|없이|하지\s*말고)")
+_CLAIM_PREFIX = re.compile(
+    r"^(?:(?:다음\s*)?(?:주장|문장)(?:을)?\s*(?:검증(?:해\s*(?:줘|주세요))?)?"
+    r"|검증(?:해\s*(?:줘|주세요))?)\s*[:：]\s*"
+)
+_CLAIM_SUFFIX = re.compile(
+    r"\s*(?:이\s*주장(?:을)?\s*)?(?:원문(?:으로|과\s*대조해)\s*)?검증\s*해\s*(?:줘|주세요|줄래요?)\s*[.!?？]*$"
+)
+_CONFIRMATION = re.compile(
+    r"\s*(?:맞아(?:요)?|맞지|맞나요|맞나|맞습니까|사실이야|사실인가요|맞는지\s*확인해\s*(?:줘|주세요))\s*[.!?？]*"
+    r"(?:\s*원문으로\s*확인해\s*(?:줘|주세요)\s*[.!?？]*)?$"
+)
+_QUOTATIVE = re.compile(r"(?:이?라는|는)\s*(?:말|주장|설명)(?:이|은|는)?$|이?라고\s*(?:했는데|하는데)?$")
+_QUANTITY = r"\d\s*(?:백만\s*원|천\s*원|억\s*원|원|%|건|명|개)"
+_FACT = re.compile(_QUANTITY + r"|[가-힣]다[.]?$")
+_QUANTITY_END = re.compile(_QUANTITY + "$")
+# "4,566백만원이 맞아?" leaves a subject particle after the amount; drop it before closing the sentence.
+_QUANTITY_PARTICLE = re.compile("(" + _QUANTITY + r")\s*(?:이|가)$")
+# "출연금 찾아줘" keeps only the subject as search keywords.
+_SEARCH_VERB = re.compile(r"\s*(?:을|를)?\s*(?:찾아|검색해|보여|알려)\s*(?:줘|주세요|줄래요?)\s*[.!?？]*$")
+_COMPARISON = re.compile(
+    r"비교\s*(?:해|부탁|하고\s*싶|[?？.!]*$)"
+    r"|(?:증감률|변화율|증감액|차액|차이|증감)(?:을|를|은|는|가)?\s*(?:얼마|계산|알려|보여)"
+    r"|(?:증감률|변화율|증감액)\s*[?？.!]*$|전년\s*대비[^.\n]{0,30}(?:얼마나|어떻게)"
+)
+_YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}\s*년|[’'‘]\d{2}\s*년")
+_CHANGE = re.compile(r"대비|차이|차액|증감|늘었|줄었|증가|감소|변화|나란히")
+_DOCUMENT_SUMMARY = re.compile(
+    r"(?:문서|보고서|계획서|자료)(?:를|을|의)?\s*(?:한눈에\s*)?(?:요약|핵심\s*(?:내용|요약|정리))"
+    r"|(?:문서|보고서|계획서|자료)에\s*(?:대해(?:서)?|관해(?:서)?)\s*(?:간단히|간략히)\s*(?:설명|정리|소개)"
+    r"|^(?:간단히\s*)?요약(?:해\s*(?:줘|주세요|줄래요?))?\s*[.!?？]*$"
+)
+
+
+def route_question(query: str) -> tuple[str, str]:
+    """Choose one workflow and its input, keeping the question for QA and comparisons."""
+    text = query.strip()
+    if evidence_question(text) is not None:
+        return "qa", text
+
+    prefix = _SEARCH_PREFIX.search(text)
+    suffix = _SEARCH_SUFFIX.search(text)
+    if prefix or suffix or _NO_ANSWER.search(text):
+        keywords = _SEARCH_PREFIX.sub("", text)
+        keywords = _SEARCH_SUFFIX.sub("", _NO_ANSWER.sub("", keywords)).strip(" ,，:：")
+        keywords = _SEARCH_VERB.sub("", keywords).strip(" ,，:：")
+        if not keywords:
+            raise ValueError("검색할 항목이나 키워드를 함께 적어 주세요.")
+        return "search", keywords
+
+    if split_summary_and_amounts(text):
+        return "qa", text
+
+    claim_prefix = _CLAIM_PREFIX.search(text)
+    claim_suffix = _CLAIM_SUFFIX.search(text)
+    if claim_prefix or claim_suffix:
+        statement = _CLAIM_SUFFIX.sub("", _CLAIM_PREFIX.sub("", text)).strip(" ,，:：")
+        return "claim_verification", statement
+    confirmation = _CONFIRMATION.search(text)
+    if confirmation:
+        statement = _QUOTATIVE.sub("", text[:confirmation.start()].strip(" ,，\"“”")).strip()
+        if _FACT.search(statement) and not is_request_not_statement(statement):
+            statement = _QUANTITY_PARTICLE.sub(r"\1", statement)
+            if _QUANTITY_END.search(statement):
+                statement += "이다."
+            return "claim_verification", statement
+
+    summary = asks_for_whole_document(text) or _DOCUMENT_SUMMARY.search(text)
+    comparison = _COMPARISON.search(text) or (len(set(_YEAR.findall(text))) >= 2 and _CHANGE.search(text))
+    if summary and comparison:
+        return "clarification", text
+    if summary:
+        return "summary", text
+    if comparison:
+        return "comparison", text
+    return "qa", text
