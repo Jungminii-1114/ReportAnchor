@@ -1,7 +1,12 @@
 const $ = id => document.getElementById(id);
 const SVG = 'http://www.w3.org/2000/svg';
 let library, info, activeDocument, response, selectedSource, currentTab = 'pdf';
-let selectedIds = new Set(), mode = 'search', busy = false, uploadBusy = false, editingDocument;
+let lastQaAnswer;
+const conversationTurns = [];
+let selectedIds = new Set(), busy = false, uploadBusy = false, editingDocument;
+const routeNames = {qa:'질의·검증', workflow:'질의·검증', comparison:'정량 비교',
+  claim_verification:'주장 검증', summary:'문서 요약', search:'검색만',
+  evidence_audit:'직전 근거 조회', clarification:'추가 확인'};
 let documentVersion = 0, currentPage = 1, pageSheets = [], highlightPages = new Map();
 let pendingScrollFrame;
 let reviewDocument, currentReview, reviewOffset = 0, reviewImageReady = false, reviewRequest = 0;
@@ -40,38 +45,23 @@ function notice(message, error = false) {
 }
 function syncControls() {
   const blocked = busy || uploadBusy;
-  const model = library?.generation;
-  const requiresModel = mode !== 'search' && mode !== 'summary';
-  $('search-button').disabled = blocked || !selectedIds.size || (requiresModel && !model?.enabled)
-    || (mode === 'comparison' && (selectedIds.size !== 1 || model?.provider !== 'local'));
-  $('export').disabled = blocked || !response;
+  $('search-button').disabled = blocked || !selectedIds.size;
+  $('export').disabled = blocked || !conversationTurns.length;
+  $('export-result').disabled = blocked || !response;
   $('upload-button').disabled = blocked || !library?.upload.enabled;
   $('reset').disabled = blocked;
-  $('top-k').disabled = blocked || mode === 'summary';
+  $('top-k').disabled = blocked;
   $('model-apply').disabled = blocked;
   $('select-all').disabled = blocked;
   document.querySelectorAll('.document-row button, .document-row input, .sample').forEach(n => n.disabled = blocked);
   $('scope-caption').textContent = selectedIds.size ? `${selectedIds.size}개 자료를 검색 범위로 선택했어요.` : '검색할 자료의 체크박스를 선택하세요.';
   $('chat-scope').textContent = selectedIds.size ? `선택한 자료 ${selectedIds.size}개에서 근거를 확인합니다.` : '자료를 추가하거나 검색 범위를 선택하세요.';
-  let hint = '질문은 선택한 자료에서 새로 검토합니다.';
-  if (requiresModel && !model?.enabled) hint = '왼쪽 모델 설정에서 Ollama 모델을 적용하세요.';
-  else if (mode === 'comparison') hint = model.provider !== 'local' ? '정량 비교에는 로컬 Ollama 모델이 필요합니다.'
-    : selectedIds.size !== 1 ? '정량 비교에서는 PDF 한 개를 선택하세요.' : '같은 PDF에서 지표 하나의 두 연도 값을 비교합니다.';
-  else if (mode === 'summary') hint = '선택한 PDF의 모든 페이지에서 읽을 수 있는 원문을 요약합니다.';
-  else if (mode === 'verify') hint = '검증할 평서문을 한 줄에 하나씩 입력하세요.';
-  $('composer-hint').textContent = hint;
-  ['qa','comparison','verify','summary','search'].forEach(name => $('mode-' + name).disabled = blocked);
-}
-function setMode(value) {
-  mode = value;
-  ['qa','comparison','verify','summary','search'].forEach(name => {
-    $('mode-' + name).classList.toggle('active', name === mode);
-    $('mode-' + name).setAttribute('aria-pressed', String(name === mode));
-  });
-  if (mode !== 'search' && mode !== 'summary' && !library?.generation.enabled) $('model-settings').open = true;
-  syncControls();
+  $('composer-hint').textContent = lastQaAnswer ? '후속 질문이나 직전 근거를 물어보세요.'
+    : '질문에 맞는 기능을 자동으로 선택해요.';
 }
 function clearConversation() {
+  lastQaAnswer = undefined;
+  conversationTurns.length = 0;
   response = undefined; $('chat-log').replaceChildren(); $('chat-intro').hidden = false;
   selectedSource = undefined; $('source-context-header').hidden = true; setHighlights([]);
   $('source-text').textContent = '오른쪽에서 질문을 실행하고 근거를 선택하세요.';
@@ -393,18 +383,50 @@ function showTab(name) {
     $('zoom').disabled = true;
   }
 }
-function selectSource(source, data, claim = null) {
+function selectSource(source, data, claim = null, page = null) {
   response = data; $('raw-json').textContent = JSON.stringify(data, null, 2); syncControls();
   showTab('pdf');
-  showDocument(source.document_key, source, focusedHighlights(source, data, claim));
+  const highlights = focusedHighlights(source, data, claim);
+  showDocument(source.document_key, page === null ? source : {...source, pages:[page]},
+    page === null ? highlights : highlights.filter(item => item.locator.pdf_page === page));
   if (innerWidth <= 580) document.querySelector('.evidence-panel').scrollIntoView({behavior:'smooth', block:'start'});
 }
-function addCitation(container, ref, data, source = data.sources.find(item => item.chunk_id === ref), claim = null) {
+function addCitation(container, ref, data, source = data.sources.find(item => item.chunk_id === ref), claim = null, page = null) {
   if (!source) return;
   const button = element('button', undefined, 'citation-button'); button.type = 'button';
-  button.append(icon('file'), element('span', `${source.title} · p.${source.pages.join(', ')}`
+  button.append(icon('file'), element('span', `${source.title} · p.${page ?? source.pages.join(', ')}`
     + (source.review_required ? ' · 추출 검토 필요' : source.human_review ? ' · 원문 대조 승인' : '')));
-  button.title = source.review_required ? 'OCR·VLM으로 읽은 미검증 추출입니다. 원문 이미지와 대조하세요.' : '원문 근거 보기'; button.addEventListener('click', () => selectSource(source, data, claim)); container.append(button);
+  button.title = source.review_required ? 'OCR·VLM으로 읽은 미검증 추출입니다. 원문 이미지와 대조하세요.' : '원문 근거 보기'; button.addEventListener('click', () => selectSource(source, data, claim, page)); container.append(button);
+}
+function addRecordedPages(container, row, data) {
+  const source = data?.sources.find(item => item.chunk_id === row.chunk_id) || {
+    ...row, source_spans:[], context_source_spans:[], verification_status:'unverified',
+  };
+  const claim = data?.workflow_result?.verified_claims[row.claim_index];
+  if (!row.pages.length) container.append(element('span', row.title + ' · 연결된 PDF 페이지 없음'));
+  for (const page of row.pages) {
+    addCitation(container, row.chunk_id, data || {kind:'evidence_audit', sources:[]}, source, claim, page);
+  }
+}
+function appendEvidenceReport(article, report, base, open = false) {
+  const details = element('details', undefined, 'run-details evidence-report');
+  details.open = open;
+  details.append(element('summary', '검색 후보 · 최종 인용 보기'));
+  const searchLabel = report.search_status === 'partial' ? '검색 후보 (일부)' : '검색 후보 (N-01)';
+  for (const [label, rows, empty] of [
+    [searchLabel, report.candidates, ['success','partial'].includes(report.search_status) ? '검색 후보가 없어요.' : '완료된 검색 기록이 없어요.'],
+    ['최종 인용', report.citations, '검증을 통과한 답변에 붙은 인용이 없어요.'],
+  ]) {
+    details.append(element('p', label, 'evidence-label'));
+    if (!rows.length) details.append(element('p', empty, 'answer-footnote'));
+    for (const row of rows) {
+      const line = element('div', undefined, 'citation-row');
+      if (row.rank) line.append(element('span', `${row.rank}위`, 'evidence-rank'));
+      addRecordedPages(line, row, base);
+      details.append(line);
+    }
+  }
+  article.append(details);
 }
 function appendReviewSources(article, data, cited = new Set()) {
   const sources = data.sources.filter(source => source.review_required && !cited.has(source.chunk_id));
@@ -519,7 +541,10 @@ function openReviewQueue(documentId) {
 function answerHeader(article, label, cls, elapsed) {
   const heading = element('div', undefined, 'assistant-heading');
   const avatar = element('span', undefined, 'assistant-avatar'); avatar.append(icon('anchor'));
-  heading.append(avatar, element('strong', '앵커'), element('span', label, 'answer-badge ' + cls),
+  heading.append(avatar, element('strong', '앵커'));
+  const routeName = routeNames[article.dataset.route];
+  if (routeName && routeName !== label) heading.append(element('span', routeName, 'answer-kind'));
+  heading.append(element('span', label, 'answer-badge ' + cls),
     element('span', `${(elapsed / 1000).toFixed(1)}s`, 'answer-time'));
   article.append(heading);
 }
@@ -640,7 +665,24 @@ function appendDocumentSummary(article, data) {
 }
 function appendAnswer(data) {
   const article = element('article', undefined, 'assistant-message');
-  if (data.kind === 'summary') {
+  article.dataset.route = data.kind;
+  if (data.kind === 'clarification') {
+    answerHeader(article, '추가 확인', 'partial', data.elapsed_ms);
+    article.append(element('p', data.message, 'verified-claim'));
+    $('chat-log').append(article); $('chat-scroll').scrollTop = $('chat-scroll').scrollHeight;
+    return article;
+  }
+  if (data.kind === 'evidence_audit') {
+    const audit = data.evidence_audit;
+    answerHeader(article, '직전 근거 기록', '', data.elapsed_ms);
+    if (audit.status === 'available') {
+      article.append(element('p', `직전 질문 · ${audit.previous_query}`, 'answer-footnote'));
+      for (const check of audit.checks) article.append(element('p', check.message, 'verified-claim'));
+      appendEvidenceReport(article, audit, lastQaAnswer, true);
+    } else article.append(element('p', audit.message, 'verified-claim'));
+    $('chat-log').append(article); $('chat-scroll').scrollTop = $('chat-scroll').scrollHeight;
+    return article;
+  } else if (data.kind === 'summary') {
     answerHeader(article, '문서 전체 요약', '', data.elapsed_ms);
     appendDocumentSummary(article, data);
   } else if (data.kind === 'claim_verification') {
@@ -672,9 +714,14 @@ function appendAnswer(data) {
       box.append(element('strong', formatError ? '모델 응답 구조를 확인하지 못했어요.' : '검토를 완료하지 못했어요.'), element('p', formatError ? '모델은 응답했지만 답변 형식이나 근거 참조 검사를 통과하지 못했습니다. 서버를 최신 코드로 재시작한 뒤 다시 시도하세요.' : '선택한 자료와 Ollama 서버·모델 설정을 확인한 뒤 다시 시도하세요.'),
         element('p', `${result.error.node} · ${result.error.error_code}`)); article.append(box);
     }
-    result.verified_claims.forEach(claim => {
+    result.verified_claims.forEach((claim, index) => {
       const row = element('div', undefined, 'verified-claim'); row.append(element('p', claim.claim_text));
-      const citations = element('div', undefined, 'citation-row'); claim.evidence_refs.forEach(ref => addCitation(citations, ref, data, undefined, claim)); row.append(citations); article.append(row);
+      const citations = element('div', undefined, 'citation-row');
+      if (data.evidence_report) {
+        data.evidence_report.citations.filter(item => item.claim_index === index)
+          .forEach(item => addRecordedPages(citations, item, data));
+      } else claim.evidence_refs.forEach(ref => addCitation(citations, ref, data, undefined, claim));
+      row.append(citations); article.append(row);
     });
     if (!result.verified_claims.length && result.status !== 'error') article.append(element('p', '확보한 자료에서는 질문에 답할 내용을 충분히 확인하지 못했어요.', 'verified-claim'));
     result.unconfirmed_items.forEach(item => {
@@ -685,6 +732,7 @@ function appendAnswer(data) {
       const citations = element('div', undefined, 'citation-row'); item.evidence_refs.forEach(ref => addCitation(citations, ref, data)); box.append(citations); article.append(box);
     });
     if (data.summary_result) appendDocumentSummary(article, data);
+    if (data.evidence_report) appendEvidenceReport(article, data.evidence_report, data);
     appendReviewSources(article, data, new Set(result.unconfirmed_items.flatMap(item => item.evidence_refs)));
     if (result.evidence_incomplete) article.append(element('p', '일부 자료 수집이 누락되었어요. 확보한 근거 범위에서만 검토한 결과입니다.', 'evidence-warning'));
     article.append(element('p', data.generation.test_response ? '화면 검사에 사용한 모의 모델 응답입니다. 실제 사실 검증 결과가 아닙니다.'
@@ -702,6 +750,10 @@ function appendAnswer(data) {
     });
   }
   const details = element('details', undefined, 'run-details'); details.append(element('summary', '실행 과정과 JSON 보기'));
+  if (data.conversation?.method === 'context_unavailable') {
+    article.insertBefore(element('p', '직전 답변을 이어받지 못했어요. 자료 선택이 바뀌었거나 이전 답변 기록이 없어요. 무엇에 대한 질문인지 함께 적어 주세요.',
+      'answer-footnote'), article.children[1] ?? null);
+  } else if (data.conversation) details.append(element('p', `맥락을 반영한 검색 질문 · ${data.conversation.effective_query}`, 'answer-footnote'));
   const labels = {n01:'관련 근거 검색',n02:'원문 문맥 연결',n04:'답변 초안',n03:'주장·근거 대조',n04_revision:'모순 주장 1회 보정',n03_recheck:'수정 주장 재검증', n07:'비교 기준 정리', n08:'비교 가능성 검사', n09:'비교 값과 계산'};
   Object.entries(data.trace || {n01:data.retrieval,n02:data.source_context}).forEach(([key,result]) => {
     if (!result) return; const row = element('div', undefined, 'run-step'); row.classList.toggle('failed', result.status === 'error');
@@ -709,6 +761,7 @@ function appendAnswer(data) {
   });
   details.append(element('pre', JSON.stringify(data.claim_result ?? data.comparison_result ?? data.workflow_result ?? data.summary_result ?? data.retrieval,null,2))); article.append(details);
   $('chat-log').append(article); $('chat-scroll').scrollTop = $('chat-scroll').scrollHeight;
+  return article;
 }
 async function pollJob(id, update) {
   while (true) {
@@ -720,32 +773,52 @@ async function pollJob(id, update) {
   }
 }
 async function ask(query) {
-  if (!query.trim() && mode === 'summary') query = '문서 전체 요약';
   if (busy || uploadBusy || !query.trim()) return;
   if (!selectedIds.size) { notice('왼쪽에서 검색할 자료를 선택하세요.'); return; }
-  if (mode !== 'search' && mode !== 'summary' && !library.generation.enabled) { $('model-settings').open = true; $('model-input').focus(); return; }
-  if (mode === 'comparison' && (selectedIds.size !== 1 || library.generation.provider !== 'local' || query.length > 1000)) {
-    notice('정량 비교는 로컬 모델과 PDF 한 개, 1,000자 이하 질문을 사용합니다.', true); return;
-  }
+  const body = {query, top_k:Number($('top-k').value), document_ids:[...selectedIds],
+    request_ref:'web_' + crypto.randomUUID().replaceAll('-','')};
+  if (lastQaAnswer) body.previous_request_ref = lastQaAnswer.request_ref;
+  const {enabled, model, provider} = library.generation;
+  const turn = {submitted_at:new Date().toISOString(), request:body, model:{enabled, model, provider},
+    documents:library.documents.filter(doc => selectedIds.has(doc.id))
+      .map(({id, doc_id, title, version}) => ({id, doc_id, title, version})),
+    route:null};
   busy = true; syncControls(); notice(''); $('chat-intro').hidden = true;
   $('chat-log').append(element('div', query, 'user-message'));
-  const progress = element('div', undefined, 'status-card'); progress.append(element('span',undefined,'spinner'),element('span','선택한 자료에서 근거를 찾고 있어요…'));
+  const progress = element('div', undefined, 'status-card'); progress.append(element('span',undefined,'spinner'),element('span','질문을 확인하고 있어요…'));
   $('chat-log').append(progress); $('query').value = ''; $('chat-scroll').scrollTop = $('chat-scroll').scrollHeight;
-  const ids = [...selectedIds]; const topK = Number($('top-k').value);
   try {
-    let data;
-    if (mode !== 'search') {
-      const job = await post(({comparison:'/api/compare', qa:'/api/qa', verify:'/api/verify', summary:'/api/summary'})[mode], {query,top_k:topK,document_ids:ids,request_ref:'web_' + crypto.randomUUID().replaceAll('-','')});
-      data = await pollJob(job.id, state => { progress.lastElementChild.textContent = state.stage + '…'; });
-    } else data = await post('/api/search', {query,top_k:topK,document_ids:ids});
-    response = data; $('raw-json').textContent = JSON.stringify(data,null,2); appendAnswer(data);
+    const routed = await post('/api/ask', body);
+    turn.route = routed.route;
+    if (routed.job_id) turn.job_id = routed.job_id;
+    const data = routed.job_id ? await pollJob(routed.job_id, state => {
+      turn.last_stage = state.stage;
+      progress.lastElementChild.textContent = `${routeNames[routed.route]} · ${state.stage}…`;
+    }) : routed.result;
+    response = data;
+    turn.result = data;
+    $('raw-json').textContent = JSON.stringify(data,null,2);
+    turn.answer_text = appendAnswer(data).innerText.trim();
+    turn.status = 'received';
+    if (data.kind === 'evidence_audit' || data.kind === 'clarification') return;
+    lastQaAnswer = data.kind === 'workflow' ? data : undefined;
     const firstClaim = data.workflow_result?.verified_claims[0];
     const firstCitation = firstClaim?.evidence_refs[0];
     const firstSource = data.sources.find(source => source.chunk_id === firstCitation) || data.sources[0];
-    if (firstSource) selectSource(firstSource, data, firstCitation === firstSource.chunk_id ? firstClaim : null);
+    if (firstSource) selectSource(firstSource, data, firstCitation === firstSource.chunk_id ? firstClaim : null,
+      data.evidence_report?.citations.find(row => row.chunk_id === firstSource.chunk_id)?.pages[0] ?? null);
     else setHighlights([]);
-  } catch (error) { notice(error.message, true); }
-  finally { progress.remove(); busy = false; syncControls(); $('query').focus(); }
+  } catch (error) {
+    turn.status = 'error';
+    turn.error = error.message;
+    if (!$('query').value) $('query').value = query;
+    notice(error.message, true);
+  }
+  finally {
+    turn.finished_at = new Date().toISOString();
+    conversationTurns.push(turn);
+    progress.remove(); busy = false; syncControls(); $('query').focus();
+  }
 }
 async function uploadFiles(files) {
   if (busy || uploadBusy || !files.length || !library?.upload.enabled) return;
@@ -769,7 +842,6 @@ $('search-form').addEventListener('submit', event => { event.preventDefault(); a
 $('query').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); ask($('query').value); } });
 document.querySelectorAll('.sample').forEach(button => button.addEventListener('click', () => ask(button.dataset.query)));
 document.querySelectorAll('[data-tab]').forEach(button => button.addEventListener('click', () => showTab(button.dataset.tab)));
-['qa','comparison','verify','summary','search'].forEach(name => $('mode-' + name).addEventListener('click', () => setMode(name)));
 $('document-filter').addEventListener('input', renderDocuments);
 $('select-all').addEventListener('click', () => { const ids = library.documents.filter(d => d.active).map(d => d.id); selectedIds = selectedIds.size === ids.length ? new Set() : new Set(ids); clearConversation(); renderDocuments(); });
 $('upload-button').addEventListener('click', () => $('upload-input').click());
@@ -837,7 +909,7 @@ $('archive-document').addEventListener('click', async () => {
 $('model-form').addEventListener('submit', async event => {
   event.preventDefault(); if (busy || uploadBusy) return;
   busy = true; syncControls(); $('model-state').textContent = '모델 설정을 적용하고 있어요…';
-  try { library.generation = await post('/api/model',{model:$('model-input').value,provider:$('provider').value}); renderModel(); clearConversation(); setMode('qa'); $('model-state').textContent = '설정 저장 완료 · 실제 실행 시 모델 연결을 확인합니다.'; }
+  try { library.generation = await post('/api/model',{model:$('model-input').value,provider:$('provider').value}); renderModel(); clearConversation(); $('model-state').textContent = '설정 저장 완료 · 실제 실행 시 모델 연결을 확인합니다.'; }
   catch (error) { $('model-state').textContent = error.message; }
   finally { busy = false; syncControls(); }
 });
@@ -875,10 +947,22 @@ $('zoom').addEventListener('click', () => {
 });
 $('close-dialog').addEventListener('click', () => $('pdf-dialog').close());
 $('reset').addEventListener('click', clearConversation);
+function downloadJson(data, filename) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], {type:'application/json'}));
+  const anchor = element('a');
+  anchor.href = url; anchor.download = filename;
+  document.body.append(anchor); anchor.click(); anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 $('export').addEventListener('click', () => {
-  if (!response) return; const url = URL.createObjectURL(new Blob([JSON.stringify(response,null,2)],{type:'application/json'}));
-  const anchor = element('a'); anchor.href = url; anchor.download = `reportanchor-${response.request_ref || 'result'}.json`; document.body.append(anchor); anchor.click(); anchor.remove(); setTimeout(() => URL.revokeObjectURL(url),1000);
+  if (!conversationTurns.length) return;
+  const exportedAt = new Date().toISOString();
+  downloadJson({schema_version:'reportanchor.conversation.v1', exported_at:exportedAt, turns:conversationTurns},
+    `reportanchor-conversation-${exportedAt.replace(/[:.]/g, '-')}.json`);
+});
+$('export-result').addEventListener('click', () => {
+  if (response) downloadJson(response, `reportanchor-${response.request_ref || 'result'}.json`);
 });
 $('library-toggle').addEventListener('click', () => { document.body.classList.toggle('library-open'); $('library-toggle').setAttribute('aria-expanded', String(document.body.classList.contains('library-open'))); });
 $('close-library').addEventListener('click', closeLibrary);
-refreshLibrary().then(() => setMode(library.generation.enabled ? 'qa' : 'search')).catch(error => { notice('자료함 연결 실패: '+error.message,true); });
+refreshLibrary().catch(error => { notice('자료함 연결 실패: '+error.message,true); });
