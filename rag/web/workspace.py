@@ -39,6 +39,17 @@ from rag.web.chat import confirms_reference, conversational_reply, is_document_r
 from rag.web.query_router import route_question
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def _context_source_spans(item, blocks):
+    """Map an N-02 context window back to its source blocks for the viewer."""
+    spans = []
+    for span in item.context_spans:
+        end = span.source_start + span.context_end - span.context_start
+        spans.append(dict(block_id=span.block_id, start_char=span.source_start, end_char=end,
+                          text=blocks[span.block_id]["text"][span.source_start:end],
+                          source_locator=span.source_locator))
+    return spans
 MAX_UPLOAD_BYTES = 30 * 1024 * 1024
 
 
@@ -940,6 +951,9 @@ class Workspace:
                 state = workflow.run_with_state(CriteriaReviewTask(request_ref, query, [query], scope))
                 result = asdict(state["result"])
                 documents = {(demo.doc_id, demo.version): doc_key for doc_key, demo in demos}
+                contexts = {item.chunk_id: item for record in state["records"]
+                            if (n02 := record.get("n02")) is not None and n02.data is not None
+                            for item in n02.data.evidence_items}
                 sources = []
                 for finding in result["findings"]:
                     for condition in finding["conditions"]:
@@ -951,10 +965,16 @@ class Workspace:
                             spans = [dict(ref, text=blocks[ref["block_id"]]["text"]
                                           [ref["start_offset"]:ref["end_offset"]]) for ref in source["source_refs"]]
                             text = "\n".join(span["text"] for span in spans)
+                            # source_spans are the verified quote; the context fields keep N-02's wider window
+                            # so units and footnotes around the quote stay visible.
+                            item = contexts.get(source["chunk_id"])
+                            context_text = item.context_text if item else text
+                            context_spans = _context_source_spans(item, blocks) if item else spans
                             sources.append(dict(claim_id=condition["claim_id"], document_key=doc_key,
                                 document_version=source["document_version"], title=self.records[doc_key]["title"],
                                 chunk_id=source["chunk_id"], pages=sorted({s["source_locator"]["pdf_page"] for s in spans}),
-                                text=text, context_text=text, source_spans=spans, context_source_spans=spans,
+                                text=text, context_text=context_text, source_spans=spans,
+                                context_source_spans=context_spans,
                                 human_review=approvals.get(source["chunk_id"])))
                 n05 = state.get("n05")
                 trace = {"n05": dict(status=n05.status, outcome=n05.outcome)} if n05 else {}
@@ -1013,7 +1033,8 @@ class Workspace:
                     query_tokens=tokens, workflow_result=public_result,
                     sources=sources, evidence_report=report,
                     generation=self.generation_info(), elapsed_ms=round((time.monotonic() - started) * 1000),
-                    trace={name: asdict(state[name]) for name in
+                    # Status only: N-04 drafts include sentences N-03 rejected, which must not reach the UI or exports.
+                    trace={name: dict(status=state[name].status, outcome=state[name].outcome) for name in
                         ("n01", "n02", "n04", "n03", "n04_revision", "n03_recheck") if name in state})
                 if method:
                     response["conversation"] = dict(previous_request_ref=previous["request_ref"],
