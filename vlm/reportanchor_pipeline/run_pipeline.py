@@ -1,6 +1,7 @@
 """Whole PDF extraction, frozen selection, optional supplements and provenance export."""
 import argparse
 import base64
+import copy
 import getpass
 import hashlib
 import html
@@ -22,6 +23,8 @@ from docling_runtime import DoclingRunner
 from rag_selection import select_records, VERSION as RAG_POLICY_VERSION
 
 from table_structure import prepare_tables, apply_table_routing, VERSION as TABLE_VERSION
+from table_split import (plan_table_split, render_part, part_prompt, canonical_part,
+                         merge_parts, VERSION as TABLE_SPLIT_VERSION)
 
 RULE = POLICY_VERSION + '-table-structure-1'
 HERE = Path(__file__).resolve().parent
@@ -93,7 +96,10 @@ def region_context(raw, page, bbox):
                 'column_header': cell.get('column_header', False), 'verification_status': 'unverified'})
     return result
 
-def prompt_for(region, context, ocr):
+def prompt_for(region, context, ocr, *, compact_table_context=False):
+    compact = compact_table_context and region['kind'] == 'table'
+    if compact:
+        context = [item for item in context if 'row_range' not in item or item.get('column_header')]
     b = region['input_bbox']; t = region['target_bbox']
     target = [(t[0]-b[0])/(b[2]-b[0]), (t[1]-b[1])/(b[3]-b[1]),
               (t[2]-b[0])/(b[2]-b[0]), (t[3]-b[1])/(b[3]-b[1])]
@@ -136,6 +142,8 @@ def prompt_for(region, context, ocr):
             '흰색으로 가린 이웃 행 표지는 추출하지 마세요. 인식된 연도만으로 누락 연도를 만들어 채우지 마세요. '
             '화면 인접 관계는 visual_adjacent, 시간순 관계는 chronological_next로 구분하고 '
             '근거가 모호하면 relationships를 비우세요. 다음 행의 사건을 섞지 마세요.\n')
+    if compact:
+        recovery_instruction += 'Docling 문맥에서는 표 본문 셀 문자열을 생략했습니다. 이미지의 모든 행과 열을 읽으세요.\n'
     return (recovery_instruction + '한국어 PDF 영역을 추출하세요. 대상 좌표(현재 이미지 기준 0~1): ' + json.dumps(target) +
             '\n입력 이미지의 제목·단위·기준일·각주는 context 유형의 items로도 보존하세요. '
             '공통 기준일을 특정 하위 그래프 하나에만 귀속시키지 마세요. '
@@ -235,6 +243,7 @@ def reusable_external_result(previous, region, prompt, model):
     """Reuse only identical rendered input, target, prompt and model; never by page alone."""
     vlm=previous.get('vlm',{})
     return (vlm.get('status')=='schema_valid_content_unverified'
+            and 'parts' not in vlm
             and vlm.get('model')==model
             and vlm.get('prompt_sha256')==digest(prompt.encode())
             and previous.get('crop_sha256')==region.get('crop_sha256')
@@ -284,6 +293,53 @@ def compatible(old, fingerprint, model=None):
     return (old.get('fingerprint') == fingerprint and old.get('status') in
             ('extracted_unverified', 'schema_valid_content_unverified') and
             (model is None or old.get('model') == model))
+
+
+def process_table_parts(region, parts, context, prior, fingerprint, args, options,
+                        request, checkpoint):
+    """Resume per-part calls, exposing the existing extraction schema only when complete."""
+    prompts = [part_prompt(part, context,
+                           compact_table_context=getattr(args, 'compact_table_context', False))
+               for part in parts]
+    fingerprint = digest(json.dumps(dict(base=fingerprint, version=TABLE_SPLIT_VERSION,
+        parts=parts, prompts=prompts, model=args.model, num_predict=args.num_predict,
+        timeout=args.timeout, options=options, audit=AUDIT_VERSION), sort_keys=True,
+        ensure_ascii=False).encode())
+    saved = prior.get('parts', []) if prior.get('fingerprint') == fingerprint else []
+    if (len(saved) != len(parts) or any(
+            any(saved[i].get(key) != value for key, value in part.items())
+            for i, part in enumerate(parts))):
+        saved = []
+    states = copy.deepcopy(saved) if saved else [{**part, 'status': 'not_run'} for part in parts]
+    # A failed merge needs an explicit retry; retry all parts to recheck header disagreement.
+    if prior.get('merge_error') and args.retry_failed:
+        states = [{**part, 'status': 'not_run'} for part in parts]
+    result = region['vlm'] = dict(status='not_run', model=args.model, fingerprint=fingerprint,
+        requested_num_predict=args.num_predict, split_version=TABLE_SPLIT_VERSION,
+        endpoint='local' if is_local_endpoint(options['base_url']) else 'cloud', parts=states)
+    for state, part, prompt in zip(states, parts, prompts):
+        if state['status'] == 'schema_valid_content_unverified':
+            continue
+        if state['status'] == 'failed' and not args.retry_failed:
+            continue
+        response = request(part, prompt, fingerprint)
+        if response is None:
+            break
+        state.pop('error', None)
+        state.update(response)
+        checkpoint()
+    if any(state['status'] == 'failed' for state in states):
+        result.update(status='failed', error='One or more table parts failed; see vlm.parts.')
+    elif any(state['status'] == 'not_run' for state in states):
+        return
+    else:
+        try:
+            extraction = merge_parts(parts, states)
+        except (ValueError, KeyError, TypeError) as exc:
+            result.update(status='failed', merge_error=True, error=str(exc)[:400])
+        else:
+            result.update(vlm_result_fields(region, extraction))
+            attach_quality_audit(region, context)
 
 def table_export_fields(entry, ref):
     check = next((x for x in entry.get('table_structure', []) if x['source_ref'] == ref), None)
@@ -404,6 +460,8 @@ def main():
     ap.add_argument('--docling-timeout',type=float,default=600)
     ap.add_argument('--docling-mode',choices=['isolated','persistent'],default='persistent',help='Reuse Docling models across uncached pages; isolated starts a fresh worker per page for diagnosis')
     ap.add_argument('--docling-backend',choices=['default','pypdfium2'],default='default',help='PDF backend for uncached pages only; keep existing caches')
+    ap.add_argument('--no-docling-backend-fallback', action='store_true',
+                    help='Disable automatic one-time pypdfium2 retry after default-backend conversion failures')
     ap.add_argument('--docling-no-quantize',action='store_true',help='Diagnostic EasyOCR profile; disable dynamic quantization in the child only')
     ap.add_argument('--docling-threads',type=int,default=1)
     ap.add_argument('--docling-retries',type=int,default=0,help='Bounded worker restart retries per uncached page')
@@ -421,11 +479,19 @@ def main():
     ap.add_argument('--vlm-base-url',default=CLOUD_URL,
                     help='로컬 실행: http://localhost:11434 (이미지가 외부로 전송되지 않고 API 키 불필요)')
     ap.add_argument('--model',default='deepseek-v4.1-flash')
+    ap.add_argument('--compact-table-context', action='store_true',
+                    help='Omit duplicated Docling body cell text in full-table and split-table prompts; keep images, source slots and headers')
     ap.add_argument('--max-vlm-calls',type=int,default=3)
+    ap.add_argument('--split-large-tables', action='store_true',
+                    help='Optional source-cell table splitting; default OFF. Each part uses one VLM call.')
+    ap.add_argument('--table-rows-per-part', type=int, default=3,
+                    help='Target source body rows per part; merged cells can require larger parts')
     ap.add_argument('--num-predict',type=int,default=32768,help='Generation budget; may include model reasoning tokens')
     ap.add_argument('--timeout',type=float,default=300)
     ap.add_argument('--retry-failed',action='store_true',help='Explicitly retry failed supplements; no automatic API retries')
     args=ap.parse_args()
+    if args.table_rows_per_part < 1:
+        ap.error('--table-rows-per-part must be positive')
     if not is_local_endpoint(args.vlm_base_url) and args.vlm_base_url.rstrip('/') != CLOUD_URL:
         ap.error('VLM address must be loopback HTTP or the official Ollama Cloud endpoint')
     if args.docling_threads<1 or args.docling_retries<0:
@@ -460,6 +526,11 @@ def main():
               'text_crop_sha256':digest((HERE/'text_crop.py').read_bytes()),
               'mixed_page_recovery_sha256':digest((HERE/'mixed_page_recovery.py').read_bytes()),
               'rag_selection_sha256':digest((HERE/'rag_selection.py').read_bytes())}
+    if args.split_large_tables:
+        manifest['table_split'] = dict(version=TABLE_SPLIT_VERSION,
+            rows_per_part=args.table_rows_per_part, code_sha256=digest((HERE/'table_split.py').read_bytes()))
+    if args.compact_table_context:
+        manifest['compact_table_context'] = True
     if manifest_path.exists() and read(manifest_path)!=manifest:
         raise SystemExit('Output PDF/rules changed. Use a new --output directory.')
     save(manifest_path,manifest)
@@ -502,6 +573,7 @@ def main():
     result={'document':{'doc_id':docid,'sha256':sha,'file_name':pdf.name,'page_count':count},
             'docling_execution_settings':{'mode':args.docling_mode,'no_quantize':args.docling_no_quantize,
                 'pdf_backend':args.docling_backend,
+                'pdf_backend_fallback_enabled':not args.no_docling_backend_fallback,
                 'threads':args.docling_threads,'retries':args.docling_retries,
                 'cached_pages_preserve_original_settings':True},
             'rule_version':RULE,'coordinate_system':'pymupdf_unrotated_page_pt',
@@ -527,13 +599,21 @@ def main():
             failed_vlm_regions=sum(r.get('vlm',{}).get('status')=='failed' for r in all_regions),
             unresolved_regions=sum(r['decision']=='review_unresolved' for r in all_regions),
             quality_review_regions=sum(r.get('vlm',{}).get('quality_audit',{}).get('status')=='review_required' or r.get('vlm',{}).get('status')=='content_unreadable_requires_review' for r in all_regions))
+        if args.split_large_tables:
+            parts = [p for r in all_regions for p in r.get('vlm', {}).get('parts', [])]
+            result['progress'].update(
+                split_table_regions=sum(bool(r.get('vlm', {}).get('parts')) for r in all_regions),
+                pending_vlm_parts=sum(p['status'] == 'not_run' for p in parts),
+                failed_vlm_parts=sum(p['status'] == 'failed' for p in parts),
+                completed_vlm_parts=sum(p['status'] == 'schema_valid_content_unverified' for p in parts))
         result['quality_status']='unverified_requires_source_review'
         result['partial']=len(by_page)!=count or bool(result['progress']['failed_pages'])
         export(out,result)
     with pymupdf.open(pdf) as doc, DoclingRunner(args.docling_python,HERE/'docling_page_worker.py',
             out/'docling_diagnostics',mode=args.docling_mode,timeout=args.docling_timeout,
             threads=args.docling_threads,no_quantize=args.docling_no_quantize,
-            retries=args.docling_retries,pdf_backend=args.docling_backend) as docling:
+            retries=args.docling_retries,pdf_backend=args.docling_backend,
+            backend_fallback=not args.no_docling_backend_fallback) as docling:
         for pn in requested_pages:
             print('PAGE',pn,'/',count,flush=True)
             page=doc[pn-1]; raw_path=dc/f'p{pn:03d}.json'
@@ -619,7 +699,60 @@ def main():
                             r['ocr']={'status':'failed','fingerprint':fp,'error':str(exc)[:400]}
                         r['ocr']['seconds']=round(time.monotonic()-started,3)
                     elif r['decision'] in ('vlm_candidate','review_required'):
-                        prompt=prompt_for(r,context,[])
+                        if args.split_large_tables and r['kind'] == 'table':
+                            matches = [table for table in raw.get('tables', [])
+                                       if table.get('self_ref') in r.get('source_refs', [])]
+                            parts = []
+                            if len(matches) == 1 and not (r.get('separate_text_regions') or r.get('context_masks')):
+                                parts = plan_table_split(matches[0].get('data', {}),
+                                                         r['target_bbox'], page, args.table_rows_per_part)
+                            r['table_split'] = dict(status='planned' if parts else 'fallback_unsplit',
+                                planned_parts=len(parts), rows_per_part=args.table_rows_per_part,
+                                geometry_verification='unverified_source_grid_not_semantic_accuracy')
+                            if parts:
+                                for part in parts:
+                                    part['source_ref'] = matches[0]['self_ref']
+                                options = dict(base_url=args.vlm_base_url.rstrip('/'),
+                                    num_ctx=args.vlm_num_ctx if is_local_endpoint(args.vlm_base_url) else None,
+                                    think={'off': False, 'on': True}.get(args.vlm_think)
+                                          if is_local_endpoint(args.vlm_base_url) else None)
+
+                                def request_part(part, prompt, fingerprint):
+                                    nonlocal auth_blocked
+                                    if not args.run_cloud or calls['vlm'] >= args.max_vlm_calls or auth_blocked:
+                                        return None
+                                    started = time.monotonic()
+                                    rawfile = out/'responses'/(name+'_'+part['part_id']+'_'+
+                                        fingerprint[:12]+'_'+str(time.time_ns())+'.json')
+                                    rawfile.parent.mkdir(exist_ok=True)
+                                    response = dict(prompt_sha256=digest(prompt.encode()))
+                                    try:
+                                        part_image = render_part(page, part)
+                                        part_crop = crops/(name+'_'+part['part_id']+'.png')
+                                        part_crop.write_bytes(part_image)
+                                        response.update(crop_path=part_crop.relative_to(out).as_posix(),
+                                                        crop_sha256=digest(part_image))
+                                        calls['vlm'] += 1
+                                        parsed = call_cloud(part_image, prompt, key, args.model, args.timeout,
+                                                            rawfile, args.num_predict, **options)
+                                        response.update(status='schema_valid_content_unverified',
+                                                        extraction=canonical_part(part, parsed))
+                                    except Exception as exc:
+                                        error = str(exc)[:400]
+                                        response.update(status='failed', error=error)
+                                        if any('HTTP '+str(code) in error for code in (401,403,429)):
+                                            auth_blocked = True
+                                    if rawfile.is_file():
+                                        response['raw_response_path'] = rawfile.relative_to(out).as_posix()
+                                    response['seconds'] = round(time.monotonic()-started, 3)
+                                    return response
+
+                                by_page[pn] = entry
+                                process_table_parts(r, parts, context, old.get('vlm', {}), fp,
+                                                    args, options, request_part, checkpoint)
+                                checkpoint()
+                                continue
+                        prompt=prompt_for(r,context,[],compact_table_context=args.compact_table_context)
                         vfp=digest((fp+digest(prompt.encode())+args.model+AUDIT_VERSION).encode())
                         prior=old.get('vlm',{})
                         external=reuse_regions.get((pn,name),{})
@@ -687,3 +820,4 @@ def main():
 
 if __name__=='__main__':
     main()
+
