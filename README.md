@@ -4,15 +4,13 @@
 
 **English** | [한국어](README/readme/README-korean.md)
 
-[Introduction](#introduction) · [Key Features](#key-features) · [How to install](#how-to-install) · [Usage Examples](#usage-examples)
+[Introduction](#introduction) · [Key Features](#key-features) · [How to install](#how-to-install) · [Usage Examples](#usage-examples) · [Documentation](#documentation)
 
 > Find the evidence a review needs, inspect it in the original report, and distinguish supported findings from unresolved conditions.
 
-**Development status:** The current JM working tree supports PDF text extraction, chunking, BM25 retrieval, fixed-length source-context expansion, a local source-inspection UI, and N-04 answer drafts with source citations. Generation supports local Ollama or optional Ollama Cloud; cloud mode sends the question and selected evidence to the cloud. T-01 Document QA now connects N-01/N-02/N-04/N-03 in LangGraph, with one correction/recheck pass for contradicted claims and structured verified/unconfirmed results. The current baseline uses BM25. The local web workspace now runs T-01 and supports PDF uploads, document selection, renaming, and reversible removal. The main-agent harness remains separate work. See the [T-01 guide](docs/t01-document-qa.md). Implemented features and MVP designs are distinguished below.
+**Development status:** This `integration` branch combines the `ReportAnchor-v2` RAG engine (`T-01` Document QA, `T-02` Criteria Review, `T-03` Comparative Analysis, BM25 + source context + N-03 verification), the `NW` VLM/Docling table extraction pipeline, and the `JS` local web app (`prototype/` — React 19 + FastAPI + N-10 B안 single-entry router) and architecture docs (`docs/`, `design/`).
 
-See the [current JM contracts and migration notes](docs/js-contract-migration.md) for the 2026-11-05 schema and API changes.
-
-This integration branch also contains the NW PDF extraction pipeline (PyMuPDF, Docling, optional OCR/VLM). See the [VLM integration guide](docs/vlm-integration.md) for how extracted tables and figures reach retrieval, verification, and the web library.
+See the [current JM contracts and migration notes](docs/js-contract-migration.md) for schema and API details, and the [VLM integration guide](docs/vlm-integration.md) for how extracted tables and figures reach retrieval, verification, and the web library.
 
 ## Introduction
 
@@ -22,9 +20,9 @@ ReportAnchor is a local document-review agent for **planning, research, and proj
 
 Reviewing a report involves more than summarizing it. Reviewers move between passages, tables, charts, and footnotes to establish the **subject, year, unit, and measurement conditions** behind each value. Copying information across documents can separate a number from those conditions and lead to an invalid comparison. Sharing a finding also requires explaining which page or table supports it.
 
-Internal plans and unpublished research may additionally be subject to restrictions on external transfer. Adopting a document AI system therefore requires control over where source files, extracted content, questions, indexes, and logs are processed.
+ReportAnchor is designed so that review takes place within the organization's own environment. In production, document processing, retrieval, and indexing run on the user's PC, while LLM and VLM inference runs on an approved central Ollama server inside the organization's network (extensible to OpenAI-compatible APIs). During development and testing only, public documents may be processed with an external API/cloud model.
 
-ReportAnchor began as an attempt to connect **repeated evidence search, source rechecking, explicit review conditions, and local processing** in one workflow. It aims to run document processing, retrieval, and model inference locally, returning findings alongside the evidence and unresolved conditions. The user retains the final decision. Local execution alone does not establish enterprise security assurance.
+ReportAnchor connects **repeated evidence search, source rechecking, explicit review conditions, and local processing** in one workflow. The user retains the final decision. Local execution alone does not establish enterprise security assurance.
 
 ### Who it is for
 
@@ -35,115 +33,87 @@ ReportAnchor began as an attempt to connect **repeated evidence search, source r
 
 ### Available in the current implementation
 
-- **PDF text extraction and chunking:** Extract native text, blocks, page numbers, and coordinates with PyMuPDF, then construct searchable chunks. OCR, table-structure interpretation, and HWP support are not completed in this extraction demo.
+- **PDF text extraction and chunking:** Extract native text, blocks, page numbers, and coordinates with PyMuPDF, plus optional Docling/OCR/VLM table splitting in `vlm/`.
 - **Korean BM25 retrieval:** Apply the same Kiwi tokenization policy to documents and queries, returning ranked chunks and retrieval scores.
-- **Traceable source context:** Reconstruct chunks from original blocks, expand nearby text within the same page, and keep one evidence item per chunk while preserving document versions, block IDs, character spans, and PDF locations. Overlapping contexts remain separate. N-02 returns a typed `EvidenceBundle` with scope, integrity, and text-budget checks.
-- **Grounded answer drafts (N-04):** Generate sentence-level claims with chunk references and unanswered items. Validate JSON structure and reference IDs; support a targeted correction call that preserves claim IDs. N-03 verification and the bounded T-01 correction loop are implemented; model accuracy evaluation remains pending.
-- **Document QA workflow (T-01):** Return supported claims with document versions and source locations, separate unresolved items, and correct/recheck contradicted claims at most once. Available through Python and CLI. The local web workspace can run the complete T-01 flow.
-- **Criteria Review (T-02):** Structure explicit user criteria with N-05, evaluate conditions with N-06, reuse retrieval/source lookup/N-03, and return grounded met/not_met/undetermined findings. Flat AND/OR and independent partially unsupported criteria are supported through Python/CLI. The existing web QA mode remains T-01. See the [T-02 guide](docs/t02-criteria-review.md).
-- **Local source-inspection UI:** View document settings, ranked results, and the source PDF side by side. Inspect referenced block regions, extracted text, and the N-01 response JSON, or download the result.
+- **Traceable source context:** Reconstruct chunks from original blocks, expand nearby text within the same page, and preserve document versions, block IDs, character spans, and PDF locations.
+- **Grounded answer drafts (N-04) & verification (N-03):** Generate sentence-level claims with chunk references, verify against original evidence, and correct/recheck contradicted claims at most once.
+- **Task workflows:**
+  - **T-01 · Document QA:** Answer specific document questions with claim-level evidence and inline source jumps. See [T-01 guide](docs/t01-document-qa.md).
+  - **T-02 · Criteria Review:** Check explicit user criteria (`met` / `not_met` / `undetermined`) with grounded evidence. See [T-02 guide](docs/t02-criteria-review.md).
+  - **T-03 · Comparative Analysis:** Compare documents, periods, or indicators with verified values and formulas.
+- **Local Web App (`prototype/`) & Source-Inspection UI:** Single local FastAPI daemon + React 19 M3 web workspace alongside the source PDF reader.
 
 ![ReportAnchor retrieval results beside the source PDF](docs/images/rag-demo-source-context.png)
 
-*This screenshot shows the N-01/N-02 inspection view. The updated UI also offers optional N-04 draft generation and clickable citations. Green PDF highlights indicate full referenced source blocks, not exact quote characters.*
+*This screenshot shows the N-01/N-02 inspection view. Green PDF highlights indicate referenced source block regions.*
 
-### MVP under development
+### MVP Architecture
 
-The latest JS design follows **request intake and routing → one task-specific fixed workflow → result delivery**. Each valid request selects one of three tasks.
+The agent follows **request intake and routing (N-10) → one task-specific fixed workflow (T-01 / T-02 / T-03) → verified result delivery (N-11)**.
 
 | Task | Intended request | Target output |
 | --- | --- | --- |
-| **T-01 · Document QA** | Find an answer to a specific document question | Answer, claim-level evidence, unresolved information |
-| **T-02 · Criteria Review** | Check explicit user-provided review criteria | Criterion-level findings, evidence, and reasons |
-| **T-03 · Comparative Analysis** | Compare documents, periods, or indicators | Comparability checks, quantitative or qualitative differences, sources, and limitations |
+| **T-01 · Document QA** | Find an answer to a specific document question | Natural answer with clickable `[1]`, `[2]` citations and unresolved notices |
+| **T-02 · Criteria Review** | Check explicit user-provided review criteria | Criterion-level checklist (`met`/`not_met`/`undetermined`) with `[1]`, `[2]` citations |
+| **T-03 · Comparative Analysis** | Compare documents, periods, or indicators | Grounded comparison summary, collapsible formula, and `[1]`, `[2]` citations |
 
-Planned components include **hybrid parser/VLM document processing**, **Dense + BM25 + RRF with optional reranking**, **claim, numerical, and citation checks**, and **harness-managed execution status, budgets, and artifacts**. N-02 fixed-length context expansion is implemented in the current text demo; expansion based on table, header, and footnote relationships remains a later improvement.
-
-The agent follows predefined steps and branches. T-01 performs no retrieval retries and permits at most one targeted correction/recheck pass. A failed search must not be treated as proof that the document lacks the information, and insufficient evidence must be distinguished from execution failure. T-04 verifies statements supplied by the user, line by line, against the selected documents. Choose **Claim Verification** in the web demo. In **Document Summary**, T-05 walks the physical pages, groups cited excerpts by section and reports pages with missing extracted text or pending review. It can run without a model.
-
-Design references: [JS Query Agent MVP](https://github.com/Jungminii-1114/ReportAnchor/blob/9a54b0e687b9bcd993941492151e02bae3b9d656/docs/query-agent-mvp.md) and [document pipeline](https://github.com/Jungminii-1114/ReportAnchor/blob/9a54b0e687b9bcd993941492151e02bae3b9d656/docs/document-pipeline.md). Current code contracts and remaining nodes are documented in the [RAG development guide](rag/retrieval/README.md).
+Design references: [Query Agent MVP](docs/query-agent-mvp.md) and [document pipeline](docs/document-pipeline.md). Current code contracts and remaining nodes are documented in the [RAG development guide](rag/retrieval/README.md).
 
 ## How to install
 
-### 1. Prepare the code and environment
-
-These instructions use a checkout containing `scripts/run_rag_demo.py`, the `rag/` package, and the `vlm/` pipeline.
+### 1. Prepare the code and environment (Python 3.13 + `uv`)
 
 ```bash
 git clone https://github.com/Jungminii-1114/ReportAnchor.git ReportAnchor
 cd ReportAnchor
 ```
 
-Install the Python 3.11 runtime with `uv`. One checkout-local environment runs PyMuPDF, RAG, Docling and optional OCR/VLM.
+Install the unified **Python 3.13 (`>=3.13.9`)** runtime with [`uv`](https://docs.astral.sh/uv/):
 
-```bash
-python3 scripts/setup_runtime.py
+```powershell
+$env:UV_LINK_MODE = "copy"
+uv sync --locked
 ```
 
-Use `--rag-only` for PDF text extraction and retrieval. If an older checkout uses links to another checkout's environments, run `python3 scripts/setup_runtime.py --replace-links`. See the integrated extraction options in the [VLM integration guide](docs/vlm-integration.md).
+> On Windows where the `uv` cache (`C:`) and repository (`D:`) are on different drives, `UV_LINK_MODE=copy` avoids hardlink warnings. Heavy optional VLM/OCR dependencies (`docling`, `easyocr`, `torch`) stay isolated in a separate VLM environment (see [VLM integration guide](docs/vlm-integration.md)).
 
-### 2. Prepare document data
+### 2. Run the Integrated Local Web App (`prototype/`)
 
-Source PDFs and processed data are excluded from the repository. This example uses a public [KISTEP document](https://www.kistep.re.kr/boardDownload.es?bid=0017&list_no=16371&seq=2), saved as `data/raw/kistep_2025_plan.pdf`. The project is not limited to this document or to budget review.
-
-```bash
-mkdir -p data/raw
-# Save the PDF at the path above before running extraction.
-python 01_extract_pdf.py --pdf data/raw/kistep_2025_plan.pdf
-
-python 02_build_chunks.py \
-  --input-dir data/processed/pymupdf_demo/kistep_2025_plan_0530d100e085 \
-  --out data/processed/rag/demo
+```powershell
+.\prototype\start-local.ps1
 ```
 
-The extraction folder includes a prefix of the source-file hash. For another document or a revised download, replace the example path with the extraction command's `output_dir`. Skip this step if you already have the extracted data and chunks.
+This builds/serves the React 19 UI and starts the FastAPI daemon on <http://127.0.0.1:8765>. See [prototype/README.md](prototype/README.md) for options (`-NoBrowser`, model configuration).
 
-### 3. Start the local web demo
+### 3. Legacy RAG Demo CLI (Optional)
+
+You can also run the standalone `v2` demo directly against extracted chunks or a local library:
 
 ```bash
-python scripts/run_rag_demo.py \
-  --chunks data/processed/rag/demo/chunks.jsonl \
-  --blocks data/processed/pymupdf_demo/kistep_2025_plan_0530d100e085/blocks.jsonl \
-  --pdf data/raw/kistep_2025_plan.pdf
+python scripts/run_rag_demo.py
 ```
 
-After the ready message, open <http://127.0.0.1:8765>. Stop the server with `Ctrl+C`. See the [demo guide](docs/rag-demo-ui.md) for other data paths, a separate PyMuPDF environment, or a different port. Search-only mode requires neither an LLM API key nor an Ollama model. To enable answer drafts, add `--provider local --model "YOUR_LOCAL_MODEL"`, or set `OLLAMA_API_KEY` in the server shell and add `--provider cloud --model "gemma4:31b"`. Generation runs only after clicking its button. See the [N-04 guide](docs/n04-draft-answer.md).
+See the [demo guide](docs/rag-demo-ui.md) and [web workspace guide](docs/web-workspace.md) for CLI options and data paths.
 
 ## Usage Examples
 
 ### Inspect retrieval results against the source
 
-1. Confirm the connected document and select three results in the left panel.
-2. Search for `조달재원 출연금`.
-3. Select a result card, then inspect the right panel's **PDF 원문** (source PDF), **추출 텍스트** (extracted text), and **상세 정보** (details) tabs.
-4. Check the physical PDF page, block spans, and document version. Use **JSON 저장** to download the result when needed.
+1. Upload or select PDF documents in the left sidebar.
+2. Ask a document question or run search-only mode (no LLM required).
+3. Click inline citations `[1]`, `[2]` or page links to jump straight to the referenced PDF page and highlighted block.
 
-The current sample document produces these results.
+For example, on the public KISTEP 2025 sample plan (`조달재원 출연금`, PDF page 109), you can verify **2024: 2,607 / 2025: 2,638 / change: 31 million KRW** directly against the source table.
 
-| Rank | Physical PDF page | BM25 score | Referenced source spans |
-| --- | --- | --- | --- |
-| 1 | 109 | Approximately 9.944 | 21 |
-| 2 | 110 | Approximately 9.290 | 31 |
-| 3 | 105 | Approximately 9.043 | 28 |
+## Documentation
 
-For example, compare the contribution-funding row on PDF page 109: **2024: 2,607 / 2025: 2,638 / change: 31 million KRW**. Physical PDF pages may differ from printed page labels. BM25 scores rank relevance; they are not accuracy estimates or probabilities.
+Design documents are written in Korean.
 
-**Reconstruction match** means that the stored block spans reproduce the chunk text. It does not establish PDF extraction accuracy, correct table structure, or factual answer generation. Standalone N-03 verification is implemented; actual model judgment accuracy has not been evaluated, and the updated web workspace runs N-03 through T-01.
-
-The November 2, 2026 record of 26 web/API checks and 12 existing BM25/contract tests is described in the [demo check record](docs/reports/rag-demo-ui-checks.json) and [source-inspection guide](docs/rag-demo-ui.md). These are functional checks, not retrieval-accuracy evaluations.
-
-For the completed N-02 context contract, CLI options, and node order, see the [source-context guide](docs/n02-source-context.md). The [N-02 validation record](docs/reports/n02-validation.json) covers the new implementation separately from the original demo checks.
-
-### Generate an evidence-based draft
-
-Start the server with model options, search for `2025년 경상운영비는 얼마인가?`, and click **근거로 답변 생성**. Each citation opens its source text and highlights the quoted passage. The UI labels the result as a draft pending N-03 semantic verification. JSON download includes the N-01, N-02, and N-04 results.
-
-See the [N-04 implementation and execution guide](docs/n04-draft-answer.md) for contracts, local/cloud modes, error handling, and validation limits.
-
-### Run T-01 Document QA
-
-The [T-01 guide](docs/t01-document-qa.md) provides the complete CLI, explicit document/version scope, Python harness interface, result fields, and execution limits. Run this workflow through the CLI or the updated web workspace QA/verification mode. Model judgment quality is not established by the mocked integration tests.
-
-### Local document library and verified QA
-
-Run `python scripts/run_rag_demo.py`, add PDFs in the left sidebar, select the documents to search, and set an Ollama model to use QA with verification. The [web workspace guide](docs/web-workspace.md) describes persistence, upload limits, model setup, and reversible removal. Search-only mode needs no model.
+| Document | Contents |
+|---|---|
+| [Query Agent MVP](docs/query-agent-mvp.md) | Top-level N-10 → Big Node → N-11 execution structure |
+| [Document pipeline](docs/document-pipeline.md) | Parsing, chunking, indexing, retrieval, and stored data per stage |
+| [Local daemon, intranet AI, DB and backup](docs/local-daemon-and-deployment.md) | Web app, single local Python daemon, intranet Ollama/API, SQLite and backup |
+| [Idea backlog](docs/idea-backlog.md) | Harness decisions, benchmark framework, conversation context, and follow-up work |
+| [Design risks and mitigations](docs/design-risks-and-mitigations.md) | Known weaknesses and how they are handled |
+| [Prototype Guide](prototype/README.md) | Local React 19 + FastAPI web app guide |
