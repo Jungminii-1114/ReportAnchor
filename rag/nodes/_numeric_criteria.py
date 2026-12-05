@@ -84,6 +84,7 @@ class NumericComparison:
     fact: str | None
     reason: str
     source_value: str | None = None
+    table_source: tuple[str, int, int] | None = None
 
 
 def explicit_numeric_limits(original: str) -> tuple[str, list[str]] | None:
@@ -158,7 +159,7 @@ def _actual_values(year, metric, unit, items: list[EvidenceItem]):
         for item in items:
             for amount, source_unit in pattern.findall(item.context_text):
                 add(amount, source_unit)
-        return values
+        return values, None
     target = ComparisonTarget("target_001", ComparisonPeriod(f"{year}년", year), "doc", "version")
     other = ComparisonTarget("target_002", ComparisonPeriod(f"{year - 1}년", year - 1), "doc", "version")
     spec = ComparisonSpec("criterion", metric, metric, [target, other], [], None, None, [])
@@ -171,7 +172,7 @@ def _actual_values(year, metric, unit, items: list[EvidenceItem]):
         add(total.amount, total.unit)
     for row in find_row_value(year, metric, items):
         add(*row)
-    return values
+    return values, total
 
 
 def compare_condition(criterion: Criterion, condition: CriterionCondition,
@@ -183,7 +184,7 @@ def compare_condition(criterion: Criterion, condition: CriterionCondition,
     if parsed is False:
         return NumericComparison(None, None, "수치 조건을 코드로 해석할 수 없어 판정을 보류했다.")
     year, metric, limit, unit, comparator = parsed
-    values = _actual_values(year, metric, unit, items)
+    values, total = _actual_values(year, metric, unit, items)
     if len(values) != 1:
         reason = "인용한 근거에서 실제값을 확인하지 못해" if not values else "인용한 근거에 서로 다른 값이 있어"
         return NumericComparison(None, None, reason + " 수치 판정을 보류했다.")
@@ -193,5 +194,9 @@ def compare_condition(criterion: Criterion, condition: CriterionCondition,
            "초과": actual > limit, "미만": actual < limit}[comparator]
     subject = f"{year}년 {metric}" if year is not None else metric
     particle = "은" if (ord(metric[-1]) - 0xAC00) % 28 and "가" <= metric[-1] <= "힣" else "는"
+    table_source = None
+    if total and total.context_range and _UNITS[total.unit][0] == _UNITS[unit][0]:
+        table_source = (total.chunk_id, *total.context_range)
     return NumericComparison(CriterionVerdict.MET if met else CriterionVerdict.NOT_MET,
-                             f"{subject}{particle} {shown}이다.", f"원문 값 {shown}을 기준과 코드로 비교했다.", shown)
+                             f"{subject}{particle} {shown}이다.", f"원문 값 {shown}을 기준과 코드로 비교했다.",
+                             shown, table_source)

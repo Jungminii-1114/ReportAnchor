@@ -221,6 +221,18 @@ class CriteriaReviewTests(unittest.TestCase):
         self.assertEqual((r.status,r.findings[0].verdict),("partial",CriterionVerdict.MET))
         self.assertTrue(r.evidence_incomplete)
 
+    def test_page_edge_alone_is_not_reported_as_missing_evidence(self):
+        self.bundle.evidence_items[0].context_truncated = True
+        result = self.execute()[0]["result"]
+        self.assertEqual(result.findings[0].verdict, CriterionVerdict.MET)
+        self.assertFalse(result.evidence_incomplete)
+
+    def test_candidate_excluded_by_context_budget_is_reported_as_missing_evidence(self):
+        context = NodeResult("success", self.bundle, {
+            "context_budget": StepDiagnostic("skipped", excluded_refs=["budget-excluded"]),
+        }, None)
+        self.assertTrue(self.execute(context=context)[0]["result"].evidence_incomplete)
+
     def test_evaluation_unknown_skips_verifier_and_is_success(self):
         self.proposed="undetermined"
         state,_,_,call=self.execute()

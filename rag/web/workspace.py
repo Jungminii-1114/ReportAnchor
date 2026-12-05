@@ -1,4 +1,4 @@
-"""문서 목록·업로드·범위 선택·T-01·T-03 비동기 실행을 관리하는 로컬 어댑터."""
+"""문서 목록·업로드·범위 선택과 비동기 검토 실행을 관리하는 로컬 어댑터."""
 from __future__ import annotations
 
 from collections import OrderedDict
@@ -18,7 +18,7 @@ import threading
 import time
 from uuid import uuid4
 
-from rag.contracts import ComparisonTask, ContextExpansionConfig, DocumentRef, RetrievalRequest, RoutedTask
+from rag.contracts import ComparisonTask, ContextExpansionConfig, CriteriaReviewTask, DocumentRef, RetrievalRequest, RoutedTask
 from rag.nodes.draft_answer import DraftAnswerNode
 from rag.nodes.get_source_context import build_chunk_lookup, get_source_context, load_block_lookup
 from rag.nodes.retrieve_evidence import retrieve_evidence
@@ -27,6 +27,7 @@ from rag.retrieval.bm25 import BM25Retriever
 from rag.retrieval.tokenizer import tokenize
 from rag.workflows.document_qa import DocumentQAWorkflow
 from rag.workflows.comparative_analysis import ComparativeAnalysisWorkflow
+from rag.workflows.criteria_review import CriteriaReviewWorkflow
 from rag.workflows.claim_verification import ClaimReviewTask, ClaimVerificationWorkflow
 from rag.workflows.document_summary import SummaryDocument, split_summary_and_amounts, summarize_document
 from rag.nodes._claim_guards import asks_for_whole_document
@@ -34,9 +35,21 @@ from rag.web.conversation import (audit_evidence, comparison_followup, evidence_
                                   resolve_followup, summarize_evidence)
 from rag.web.comparison_context import (comparison_memory, describe_spec, followup_request, load_history,
                                         prepare_spec, rank_candidates)
+from rag.web.chat import confirms_reference, conversational_reply, is_document_request, is_social, load_turns, lookup_history
 from rag.web.query_router import route_question
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def _context_source_spans(item, blocks):
+    """Map an N-02 context window back to its source blocks for the viewer."""
+    spans = []
+    for span in item.context_spans:
+        end = span.source_start + span.context_end - span.context_start
+        spans.append(dict(block_id=span.block_id, start_char=span.source_start, end_char=end,
+                          text=blocks[span.block_id]["text"][span.source_start:end],
+                          source_locator=span.source_locator))
+    return spans
 MAX_UPLOAD_BYTES = 30 * 1024 * 1024
 
 
@@ -591,17 +604,42 @@ class Workspace:
                 result = session["draft"]
             return dict(request_ref=request_ref, draft=asdict(result), generation=self.generation_info())
 
-    def ask(self, query, top_k, ids, request_ref, *, previous_request_ref=None, comparison_context=None):
+    def ask(self, query, top_k, ids, request_ref, *, previous_request_ref=None, comparison_context=None,
+            conversation_history=None):
         self._validate_query(query, top_k)
+        turns = None if conversation_history is None else load_turns(conversation_history)
+        if turns is not None:
+            if not isinstance(ids, list):
+                raise ValueError("선택 자료의 형식을 확인하세요.")
+            if recall := lookup_history(query.strip(), turns):
+                message, questions = recall
+                return dict(route="history", result=dict(kind="history", query=query, request_ref=request_ref,
+                    sources=[], elapsed_ms=0, message=message, questions=questions))
+            if (turns and confirms_reference(query.strip())
+                    and turns[-1].kind in ("workflow", "comparison", "criteria_review", "claim_verification")):
+                previous = self._previous_result(previous_request_ref, ids, ("qa",))
+                claims = previous["workflow_result"]["verified_claims"] if previous else []
+                if turns[-1].kind == "workflow" and len(claims) == 1:
+                    job = self.verify(claims[0]["claim_text"], top_k, ids, request_ref)
+                    return dict(route=job["kind"], job_id=job["id"])
+                return dict(route="clarification", result=dict(kind="clarification", query=query,
+                    request_ref=request_ref, sources=[], elapsed_ms=0,
+                    message="앞선 답변 중 어떤 문장이나 수치가 맞는지 확인할까요?"))
         route, text = route_question(query)
-        if route in ("qa", "comparison") and evidence_question(text) is None:
+        audit = evidence_question(text) is not None
+        turn = None
+        if route in ("qa", "comparison") and not audit:
             if comparison_context is not None:
                 turn, history, choice, baseline = load_history(comparison_context)
-                followup = followup_request(text, history)
-                if choice or (followup and (history or route == "comparison")):
+                followup = followup_request(text, history, turn=turn)
+                if choice or (followup and (history or route == "comparison" or followup.result_request)):
+                    if turns is not None and not ids:
+                        return self._document_required(query, request_ref)
                     return self._comparison_from_history(query, top_k, ids, request_ref,
                                                          turn, history, followup, choice, baseline)
-                if route == "comparison":
+                if route == "comparison" and (turns is None or is_document_request(text, route, turns)):
+                    if turns is not None and not ids:
+                        return self._document_required(query, request_ref)
                     return self._new_browser_comparison(query, top_k, ids, request_ref, turn)
             else:
                 followup = followup_request(text, [])
@@ -611,6 +649,16 @@ class Workspace:
                         job = self.compare(rewritten, top_k, ids, request_ref, conversation=dict(
                             previous_request_ref=previous_request_ref, effective_query=rewritten, method="comparison_reference"))
                         return dict(route=job["kind"], job_id=job["id"])
+        if turns is not None:
+            direct_chat = is_social(text)
+            qa_followup = (route == "qa" and previous_request_ref and is_followup(text)
+                           and turns and turns[-1].kind == "workflow")
+            if direct_chat or not (audit or qa_followup or is_document_request(text, route, turns)):
+                job = self._submit_review("chat", query, top_k, ids, request_ref,
+                    previous_request_ref=previous_request_ref, chat_context=(turns, direct_chat, route, text, turn))
+                return dict(route=job["kind"], job_id=job["id"])
+            if not ids:
+                return self._document_required(query, request_ref)
         if route == "search":
             return dict(route=route, result=self.search(text, top_k, ids))
         if route == "clarification":
@@ -620,13 +668,19 @@ class Workspace:
         if route == "qa":
             job = self.qa(text, top_k, ids, request_ref, previous_request_ref=previous_request_ref)
         else:
-            run = {"comparison": self.compare, "claim_verification": self.verify, "summary": self.summary}[route]
+            run = {"comparison": self.compare, "claim_verification": self.verify, "summary": self.summary,
+                   "criteria_review": self.review_criteria}[route]
             job = run(text, top_k, ids, request_ref)
         return dict(route=job["kind"], job_id=job["id"])
 
     def _comparison_clarification(self, query, request_ref, reason, message, *, candidates=()):
         return dict(route="clarification", result=dict(kind="clarification", request_ref=request_ref, query=query,
             sources=[], elapsed_ms=0, message=message, comparison_context=dict(reason=reason, candidates=list(candidates))))
+
+    @staticmethod
+    def _document_required(query, request_ref):
+        return dict(route="clarification", result=dict(kind="clarification", query=query, request_ref=request_ref,
+            sources=[], elapsed_ms=0, message="어느 자료를 확인할까요? 왼쪽에서 문서를 추가하거나 선택해 주세요."))
 
     def _new_browser_comparison(self, query, top_k, ids, request_ref, turn):
         demos = self._selected_demos(ids)
@@ -666,6 +720,10 @@ class Workspace:
             recent = [record for record, _, _ in ranked if record.turn == turn - 1]
             if followup.explicitly_previous and recent:
                 chosen = recent[0]
+            elif (followup.result_request and followup.explicitly_previous
+                  and any(record.turn == turn - 1 for record in history)):
+                return self._comparison_clarification(query, request_ref, "context_unavailable",
+                    "방금 비교한 문서가 검색 범위에 없어요. 해당 문서를 다시 선택해 주세요.")
             elif len(ranked) == 1:
                 chosen = ranked[0][0]
             else:
@@ -729,21 +787,29 @@ class Workspace:
             raise ValueError("한 줄에 한 문장씩, 최대 8개를 입력하세요. 문장당 최대 1,000자입니다.")
         return self._submit_review("claim_verification", query, top_k, ids, request_ref)
 
+    def review_criteria(self, query, top_k, ids, request_ref):
+        return self._submit_review("criteria_review", query, top_k, ids, request_ref)
+
     def _submit_review(self, kind, query, top_k, ids, request_ref, *, previous_request_ref=None, audit_pages=None,
-                       conversation=None, resolved_spec=None):
+                       conversation=None, resolved_spec=None, chat_context=None):
         self._validate_query(query, top_k)
         refs = [request_ref] if previous_request_ref is None else [request_ref, previous_request_ref]
         if any(not isinstance(ref, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", ref) for ref in refs):
             raise ValueError("요청 식별자가 올바르지 않습니다.")
-        self._selected_demos(ids)  # Reject archived/unknown IDs before enqueueing.
+        if kind != "chat" or ids:
+            self._selected_demos(ids)  # Reject archived/unknown IDs before enqueueing.
         if self.draft_node is None and kind not in ("summary", "evidence_audit"):
             raise ValueError("왼쪽 모델 설정에서 Ollama 모델을 적용하세요.")
         if kind == "comparison" and self.draft_node.provider != "local":
             raise ValueError("정량 비교는 로컬 Ollama 모델을 사용합니다.")
         with self.lock:
+            chat_key = None
+            if chat_context is not None:
+                turns, *routing = chat_context
+                chat_key = [[asdict(turn) for turn in turns], *routing]
             fingerprint = hashlib.sha256(json.dumps(
                 [kind, query, top_k, ids, self.review_revision, previous_request_ref, conversation,
-                 asdict(resolved_spec) if resolved_spec else None], ensure_ascii=False).encode()).hexdigest()
+                 asdict(resolved_spec) if resolved_spec else None, chat_key], ensure_ascii=False).encode()).hexdigest()
             existing = next((job for job in self.jobs.values() if job.get("request_ref") == request_ref), None)
             if existing:
                 if existing.get("fingerprint") != fingerprint:
@@ -760,11 +826,48 @@ class Workspace:
                 self._update_job(key, status="completed", stage="직전 근거 조회 완료", result=response)
                 return self.job(key)
         worker = {"qa": self._qa_worker, "comparison": self._comparison_worker,
-                  "claim_verification": self._claim_worker, "summary": self._summary_worker}[kind]
+                  "claim_verification": self._claim_worker, "summary": self._summary_worker,
+                  "criteria_review": self._criteria_worker, "chat": self._chat_worker}[kind]
         context_args = ((previous, previous_request_ref) if kind == "qa"
-                        else (conversation, resolved_spec) if kind == "comparison" else ())
+                        else (conversation, resolved_spec) if kind == "comparison"
+                        else (chat_context, previous, previous_request_ref) if kind == "chat" else ())
         self.qa_pool.submit(worker, key, query, top_k, list(ids), request_ref, *context_args)
         return self.job(key)
+
+    def _chat_worker(self, key, query, top_k, ids, request_ref, context, previous, previous_request_ref):
+        started = time.monotonic()
+        turns, direct, hint, tool_query, turn = context
+        try:
+            self._update_job(key, status="running", stage="대화 내용 확인 중")
+            with self.model_lock:
+                provider = self.draft_node.provider
+                route, answer = conversational_reply(self.draft_node.client, query, turns, direct=direct,
+                                                      documents_selected=bool(ids))
+            if route == "document":
+                if not ids:
+                    answer = self._document_required(query, request_ref)["result"]["message"]
+                elif hint == "comparison" and (len(ids) != 1 or provider != "local" or len(query) > 1000):
+                    answer = "비교할 PDF 한 개를 선택하고 로컬 모델을 연결한 뒤, 두 기간과 항목을 알려주세요."
+                else:
+                    selected = hint if hint in ("comparison", "claim_verification", "summary") else "qa"
+                    self._update_job(key, kind=selected)
+                    if selected == "comparison":
+                        context = dict(original_query=query, turn=turn) if turn else None
+                        return self._comparison_worker(key, query, top_k, ids, request_ref, conversation=context)
+                    if selected == "claim_verification":
+                        if len(tool_query) > 1000:
+                            raise ValueError("Claim is too long")
+                        return self._claim_worker(key, tool_query, top_k, ids, request_ref)
+                    if selected == "summary":
+                        return self._summary_worker(key, query, top_k, ids, request_ref)
+                    return self._qa_worker(key, query, top_k, ids, request_ref, previous, previous_request_ref)
+                route = "clarification"
+            response = dict(kind=route, query=query, request_ref=request_ref, document_ids=ids, sources=[],
+                elapsed_ms=round((time.monotonic() - started) * 1000))
+            response["answer" if route == "chat" else "message"] = answer
+            self._update_job(key, status="completed", stage="대화 완료", result=response)
+        except (OSError, ValueError, TypeError, KeyError):
+            self._update_job(key, status="error", stage="대화 실패", error="모델 응답을 받지 못했어요. 연결 상태를 확인해 주세요.")
 
     def _summary_payload(self, demos, approvals, *, plan_budget=False):
         summaries = []
@@ -836,6 +939,60 @@ class Workspace:
         except Exception:
             self._update_job(key, status="error", stage="실행 실패", error="주장 검증을 완료하지 못했습니다.")
 
+    def _criteria_worker(self, key, query, top_k, ids, request_ref):
+        started = time.monotonic()
+        try:
+            with self.model_lock:
+                self._update_job(key, status="running", stage="검토 기준과 원문을 대조하는 중")
+                approvals = {}
+                demos, retriever, chunks, blocks, scope = self._inputs(ids, "primary", approval_snapshot=approvals)
+                workflow = CriteriaReviewWorkflow(retriever, chunks, blocks, self.draft_node.client,
+                    top_k=top_k, context_profiles={"fixed-context-v1": self.context_config}, human_approvals=approvals)
+                state = workflow.run_with_state(CriteriaReviewTask(request_ref, query, [query], scope))
+                result = asdict(state["result"])
+                documents = {(demo.doc_id, demo.version): doc_key for doc_key, demo in demos}
+                contexts = {item.chunk_id: item for record in state["records"]
+                            if (n02 := record.get("n02")) is not None and n02.data is not None
+                            for item in n02.data.evidence_items}
+                sources = []
+                for finding in result["findings"]:
+                    for condition in finding["conditions"]:
+                        if condition["verdict"] == "undetermined":
+                            condition.update(quotes=[], sources=[], evidence_refs=[], verification=None)
+                            continue
+                        for source in condition["sources"]:
+                            doc_key = documents[(source["document_id"], source["document_version"])]
+                            spans = [dict(ref, text=blocks[ref["block_id"]]["text"]
+                                          [ref["start_offset"]:ref["end_offset"]]) for ref in source["source_refs"]]
+                            text = "\n".join(span["text"] for span in spans)
+                            # source_spans are the verified quote; the context fields keep N-02's wider window
+                            # so units and footnotes around the quote stay visible.
+                            item = contexts.get(source["chunk_id"])
+                            context_text = item.context_text if item else text
+                            context_spans = _context_source_spans(item, blocks) if item else spans
+                            sources.append(dict(claim_id=condition["claim_id"], document_key=doc_key,
+                                document_version=source["document_version"], title=self.records[doc_key]["title"],
+                                chunk_id=source["chunk_id"], pages=sorted({s["source_locator"]["pdf_page"] for s in spans}),
+                                text=text, context_text=context_text, source_spans=spans,
+                                context_source_spans=context_spans,
+                                human_review=approvals.get(source["chunk_id"])))
+                n05 = state.get("n05")
+                trace = {"n05": dict(status=n05.status, outcome=n05.outcome)} if n05 else {}
+                criteria_trace = []
+                for record in state["records"]:
+                    stages = {name: dict(status=node.status, outcome=node.outcome)
+                              for name in ("n01", "n02", "n06", "n03") if (node := record.get(name)) is not None}
+                    context = record.get("n02")
+                    criteria_trace.append(dict(criterion_id=record["criterion"].criterion_id, stages=stages,
+                        context_truncated_count=sum(item.context_truncated for item in context.data.evidence_items)
+                        if context and context.data else 0))
+                response = dict(kind="criteria_review", query=query, request_ref=request_ref, document_ids=ids,
+                    criteria_result=result, sources=sources, trace=trace, criteria_trace=criteria_trace,
+                    elapsed_ms=round((time.monotonic() - started) * 1000))
+                self._update_job(key, status="completed", stage="기준 검토 완료", result=response)
+        except Exception:
+            self._update_job(key, status="error", stage="실행 실패", error="기준 검토를 완료하지 못했습니다.")
+
     def _qa_worker(self, key, query, top_k, ids, request_ref, previous, previous_request_ref=None):
         started = time.monotonic()
         try:
@@ -876,7 +1033,8 @@ class Workspace:
                     query_tokens=tokens, workflow_result=public_result,
                     sources=sources, evidence_report=report,
                     generation=self.generation_info(), elapsed_ms=round((time.monotonic() - started) * 1000),
-                    trace={name: asdict(state[name]) for name in
+                    # Status only: N-04 drafts include sentences N-03 rejected, which must not reach the UI or exports.
+                    trace={name: dict(status=state[name].status, outcome=state[name].outcome) for name in
                         ("n01", "n02", "n04", "n03", "n04_revision", "n03_recheck") if name in state})
                 if method:
                     response["conversation"] = dict(previous_request_ref=previous["request_ref"],

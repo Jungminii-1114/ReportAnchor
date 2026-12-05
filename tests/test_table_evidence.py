@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from rag.contracts import ContextSpan, DraftClaim, EvidenceBundle, EvidenceItem, ReviewDraft, Verdict
 from rag.nodes._table_evidence import (
-    direct_table_values, direct_total_lookups, table_year_rows, verify_explicit_table_row,
+    direct_table_values, direct_total_lookups, find_explicit_total, table_year_rows, verify_explicit_table_row,
     verify_explicit_table_total,
 )
 from rag.nodes.draft_answer import DraftAnswerNode
@@ -93,6 +93,8 @@ class TableEvidenceTests(unittest.TestCase):
             ("’25년\n증감내역", 112), ("합 계(B)\n+34", 112), ("’25년 경상운영비(A+B)\n4,566", 112),
         )
         item = evidence(*blocks)
+        total = find_explicit_total("2025", "경상운영비", [item])
+        self.assertEqual(item.context_text[slice(*total.context_range)], blocks[-1][0])
         item.source_refs = [{"block_id": "6", "source_locator": {"pdf_page": 112}}]
         draft = DraftAnswerNode("mock", "http://localhost:11434")
         question = "문서에 나온 2025년 경상운영비 총액은 얼마야? 근거 페이지도 알려줘."

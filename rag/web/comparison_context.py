@@ -12,6 +12,15 @@ _INTENT_PREFIX = re.compile(r"(?:그럼|그러면|아까(?:의)?|앞서|방금|�
 _COMPARISON_REFERENCE = re.compile(
     r"(?:비교(?:한|했던)(?:건|거|것|내용)|(?:그|해당)비교|그차이)(?:은|는|이|가)?"
 )
+_RESULT_FILLER = re.compile(r"^(?:(?:아니(?:요)?|그래서|그럼|그러면)[,，]*)+")
+_RESULT_TIME = re.compile(r"^(?:아까(?:의)?|앞서|방금|직전(?:에)?|이전(?:에)?)[,，]?")
+_RESULT_REQUEST = re.compile(
+    r"(?:비교만(?:하지|보여주지)말고)?(?:(?:네가|너가|니가))?"
+    r"(?:비교(?:한|했던|의)?)?(?:결과|결론)(?:는|은|이|가|를|도|만)?"
+    r"(?:(?:한문장으로|말로|쉽게|자연스럽게)?(?:설명해|말(?:을)?해|정리해|알려|보여)"
+    r"(?:줘(?:야지)?|주세요|줄래(?:요)?|달라고)"
+    r"|뭐(?:야|예요|였어|였지)|무엇(?:이야|인가요)|어떻게됐(?:어|나요))"
+)
 _RATE = re.compile(
     r"(?:몇(?:퍼센트|%)"
     r"(?:(?:차이|증가|감소)(?:가|는|가나|가나는|였|였는지|가났|나)?|늘었|줄었|였)?"
@@ -63,6 +72,7 @@ class Followup:
     unit: str | None
     explicitly_previous: bool
     unsupported: bool = False
+    result_request: bool = False
 
 
 def _text(value, maximum):
@@ -125,9 +135,15 @@ def load_history(context):
     return turn, parsed, choice, baseline
 
 
-def followup_request(query, history):
+def followup_request(query, history, *, turn=None):
     """Only add context to a recognized elliptical comparison request."""
     query = query.strip().rstrip(" ?？.!。")
+    compact_result = _RESULT_FILLER.sub("", "".join(query.split()), count=1)
+    result_stem = _RESULT_TIME.sub("", compact_result, count=1)
+    if _RESULT_REQUEST.fullmatch(result_stem) and (
+            "비교" in result_stem or (turn is not None and any(record.turn == turn - 1 for record in history))):
+        earlier = bool(re.match(r"^(?:아까|앞서|이전)", compact_result))
+        return Followup(None, None, None, not earlier, result_request=True)
     immediate = bool(re.match(r"^(?:방금|직전에?)(?=\s|[,，])", query))
     stem = _INTENT_PREFIX.sub("", query, count=1)
     # Strip one of the known metrics only when the rest is a comparison request.
@@ -188,6 +204,10 @@ def prepare_spec(record, followup, request_ref, query, document_id, baseline_yea
     explicit_baseline = baseline_year is not None
     year = baseline_year if explicit_baseline else record.baseline_year
     source = "explicit" if explicit_baseline else record.baseline_source
+    if year is None and operations == ["difference"]:
+        # N-07 rule: a plain difference uses the earlier period and shows "later − earlier".
+        # A rate still needs an explicit baseline because its value depends on it.
+        year, source = min(years), "default_earlier_period"
     if operations and (year not in years or (source != "explicit" and "percent_change" in operations)):
         return None
     baseline = next((t.target_id for t in targets if t.period.value == year), None) if operations else None

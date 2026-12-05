@@ -14,11 +14,16 @@ from urllib.request import Request, urlopen
 from rag.nodes.draft_answer import DraftAnswerNode
 from rag.web.conversation import comparison_followup, evidence_question
 from rag.web.query_router import route_question
-from rag.web.workspace import Workspace, MAX_UPLOAD_BYTES
+from rag.web.workspace import Workspace, MAX_UPLOAD_BYTES, _context_source_spans
+from rag.web.chat import is_document_request
+from rag.contracts import ContextSpan
+from types import SimpleNamespace
 from scripts.run_rag_demo import Demo, make_handler
 
 ROOT = Path(__file__).resolve().parents[1]
-PDF_PYTHON = ROOT / ".venv/bin/python"
+# The checkout runtime lives in bin/ on macOS·Linux and in Scripts/ on Windows.
+PDF_PYTHON = next((path for path in (ROOT / ".venv/bin/python", ROOT / ".venv/Scripts/python.exe")
+                   if path.exists()), ROOT / ".venv/bin/python")
 
 
 def fixture(root):
@@ -41,6 +46,12 @@ class QueryRoutingTests(unittest.TestCase):
         cases = {
             "2025년 경상운영비는 얼마야? 근거 페이지도 알려줘.": "qa",
             "2025년 경상운영비를 확인해줘.": "qa",
+            "경상운영비 5,000백만원 이상 기준에 맞아?": "criteria_review",
+            "2025년 경상운영비가 5,000백만원 이상이어야 한다는 기준을 충족해?": "criteria_review",
+            "출연금이 2,500백만원 이상인지 검토해줘": "criteria_review",
+            "4,500백만원을 넘는지 확인해줘": "criteria_review",
+            "이 사업계획서가 평가 기준을 충족해?": "criteria_review",
+            "2025년 경상운영비는 4,566백만원이 맞아?": "claim_verification",
             "그럼 2024년은?": "qa",
             "112페이지는 왜 근거에 포함되지 않은 거지?": "qa",
             "직전 검색 후보와 최종 인용 보여줘.": "qa",
@@ -252,6 +263,107 @@ d=pymupdf.open();p=d.new_page();p.insert_text((60,80),'Project Aurora budget 200
         self.assertEqual(job["status"],"error")
         self.assertEqual(len(self.manager.list_documents()["documents"]),1)
 
+    def test_criteria_review_asks_for_missing_metric_without_running_model(self):
+        query = "4,500백만원을 넘는지 확인해줘"
+        with patch.object(self.generator.client, "chat") as model:
+            routed = self.manager.ask(query, 3, [self.seed_id], "threshold-without-metric")
+            data = self.wait(routed["job_id"])["result"]
+        self.assertEqual(routed["route"], "criteria_review")
+        self.assertEqual(data["criteria_result"]["outcome"], "needs_clarification")
+        self.assertEqual(data["criteria_result"]["unprocessed_criteria"][0]["original_text"], query)
+        self.assertEqual(data["sources"], [])
+        model.assert_not_called()
+
+    def test_history_lookup_recalls_question_before_the_named_turn_without_documents_or_model(self):
+        first = "2024년과 2025년 경상운영비를 비교해줘."
+        history = [dict(query=first, kind="comparison"),
+                   dict(query="혹시 2026년도 경상운영비도 있나?", kind="workflow")]
+        with patch.object(self.generator.client, "chat") as model, patch.object(self.manager, "_inputs") as inputs:
+            routed = self.manager.ask("내가 2026년도 경상운영비 물어보기 전에 뭘 물어봤더라?", 3, [],
+                                      "recall", conversation_history=history)
+        self.assertEqual(routed["route"], "history")
+        self.assertEqual(routed["result"]["questions"], [first])
+        self.assertEqual(routed["result"]["sources"], [])
+        model.assert_not_called()
+        inputs.assert_not_called()
+
+    def test_general_chat_can_use_history_without_a_document_index(self):
+        history = [dict(query="내 별명은 별빛이야.", kind="chat", answer="별빛이라고 부를게요.")]
+        model_output = ['{"route":"chat","answer":""}', "별빛이라고 하셨어요."]
+        with patch.object(self.generator.client, "chat", side_effect=model_output) as model, \
+                patch.object(self.manager, "_inputs") as inputs:
+            job = self.manager.ask("내 별명은 뭐였지?", 3, [], "nickname", conversation_history=history)
+            result = self.wait(job["job_id"])["result"]
+        self.assertEqual(result["kind"], "chat")
+        self.assertEqual(result["answer"], "별빛이라고 하셨어요.")
+        sent = json.loads(model.call_args.args[0][-1]["content"])
+        self.assertEqual(sent["history"], [{"user": history[0]["query"], "assistant": history[0]["answer"], "kind": "chat"}])
+        self.assertEqual(model.call_count, 2)
+        self.assertIn("response_format", model.call_args_list[0].kwargs)
+        self.assertNotIn("response_format", model.call_args_list[1].kwargs)
+        inputs.assert_not_called()
+
+    def test_clear_greeting_uses_one_conversational_call_without_search(self):
+        with patch.object(self.generator.client, "chat", return_value="안녕하세요! 무엇을 도와드릴까요?") as model, \
+                patch.object(self.manager, "_inputs") as inputs:
+            job = self.manager.ask("안녕하세요!", 3, [self.seed_id], "chat_greeting",
+                                   conversation_history=[])
+            result = self.wait(job["job_id"])["result"]
+        self.assertEqual(result["kind"], "chat")
+        self.assertEqual(result["answer"], "안녕하세요! 무엇을 도와드릴까요?")
+        model.assert_called_once()
+        self.assertNotIn("response_format", model.call_args.kwargs)
+        inputs.assert_not_called()
+
+    def test_explicit_and_model_routed_document_queries_keep_the_qa_workflow(self):
+        history = []
+        docs = [self.seed_id]
+        with patch.object(self.manager, "_qa_worker") as tool:
+            routed = self.manager.ask("이 문서에서 budget이 얼마야?", 3, docs, "explicit", conversation_history=history)
+            self.assertEqual(routed["route"], "qa")
+        with patch.object(self.generator.client, "chat", side_effect=lambda *a, **kw:
+                '{"route":"document","answer":""}' if a else self.model(**kw)):
+            routed = self.manager.ask("budget 금액은?", 3, docs, "classify", conversation_history=history)
+            final = self.wait(routed["job_id"])
+        self.assertEqual(final["kind"], "qa")
+        self.assertEqual(final["result"]["kind"], "workflow")
+        self.assertTrue(final["result"]["sources"])
+
+    def test_history_uncertainty_and_missing_document_do_not_search(self):
+        history = [dict(query="2026년 경상운영비는?", kind="workflow"),
+                   dict(query="혹시 2026년도 경상운영비도 있나?", kind="workflow")]
+        with patch.object(self.generator.client, "chat") as model, patch.object(self.manager, "_inputs") as inputs:
+            recall = self.manager.ask("내가 2026년도 경상운영비 물어보기 전에 뭘 물어봤더라?", 3, [],
+                                      "multiple", conversation_history=history)
+            missing = self.manager.ask("이 PDF 전체를 요약해줘.", 3, [], "missing-pdf", conversation_history=history)
+        self.assertEqual(len(recall["result"]["questions"]), 2)
+        self.assertEqual(missing["route"], "clarification")
+        model.assert_not_called()
+        inputs.assert_not_called()
+
+    def test_document_fact_questions_never_fall_back_to_small_talk(self):
+        history = [dict(query="2024년과 2025년 경상운영비를 비교해줘.", kind="comparison")]
+        for query, route in (("인건비는 몇 퍼센트 늘었어?", "comparison"),
+                             ("출연금이 맞다는 주장을 검증해줘: 출연금은 2,638백만원이다.", "claim_verification")):
+            with self.subTest(query=query), patch.object(self.generator.client, "chat") as model, \
+                    patch.object(self.manager, "_submit_review",
+                                 return_value=dict(kind=route, id="job")) as submit:
+                routed = self.manager.ask(query, 3, [self.seed_id], "fact-" + route, conversation_history=history)
+                self.assertEqual(routed["route"], route)
+                self.assertNotEqual(submit.call_args.args[0], "chat")
+                model.assert_not_called()
+        for query in ("인건비는 2024년에 얼마였어?", "연구장비 예산이 늘었어?", "기준을 충족해?"):
+            with self.subTest(query=query):
+                self.assertTrue(is_document_request(query, "qa", []))
+        self.assertFalse(is_document_request("내 별명은 뭐였지?", "qa", []))
+
+    def test_criteria_sources_keep_the_wider_n02_context(self):
+        span = ContextSpan("b1", 0, 9, 2, {"type": "pdf_page_bbox", "pdf_page": 3})
+        item = SimpleNamespace(context_spans=[span])
+        self.assertEqual(_context_source_spans(item, {"b1": {"text": "단위경상운영비 4,566"}}),
+                         [dict(block_id="b1", start_char=2, end_char=11, text="경상운영비 4,5",
+                               source_locator={"type": "pdf_page_bbox", "pdf_page": 3})])
+
     def test_search_never_calls_model(self):
         with patch.object(self.generator.client,"chat") as model:
             result=self.manager.search("budget",3,[self.seed_id])
@@ -267,6 +379,9 @@ d=pymupdf.open();p=d.new_page();p.insert_text((60,80),'Project Aurora budget 200
         data=job["result"]
         self.assertEqual(data["workflow_result"]["status"],"success")
         self.assertEqual(set(data["trace"]),{"n01","n02","n04","n03"})
+        # Rejected N-04 drafts stay out of the public response and conversation exports.
+        self.assertTrue(all(set(stage) == {"status", "outcome"} for stage in data["trace"].values()))
+        self.assertNotIn("모의 budget 답변", json.dumps(data["trace"], ensure_ascii=False))
         self.assertEqual(data["workflow_result"]["verified_claims"][0]["evidence_refs"],["source"])
         self.assertEqual(model.call_count,2)
         with self.assertRaises(ValueError): self.manager.qa("different",3,[self.seed_id],"web-request-1")
@@ -390,6 +505,43 @@ d=pymupdf.open();p=d.new_page();p.insert_text((60,80),'Project Aurora budget 200
         self.assertEqual(spec.baseline_source, "explicit")
         self.assertEqual(spec.constraints[0].value, "백만원")
 
+    def test_comparison_result_followup_resumes_the_immediately_previous_comparison(self):
+        scope = [self.seed_id]
+        query = "아니 그래서 비교만 하지 말고 너가 비교한 결과를 말을 해줘야지 "
+        history = dict(turn=3, records=[self.comparison_record("older", 1, "인건비"),
+                                       self.comparison_record("previous", 2, baseline=None)])
+        with patch.object(self.manager, "compare", return_value=dict(kind="comparison", id="job")) as compare:
+            result = self.manager.ask(query, 3, scope, "explain", comparison_context=history)
+        self.assertEqual(result["route"], "comparison")
+        self.assertEqual(compare.call_args.kwargs["resolved_spec"].metric, "경상운영비")
+        self.assertEqual(compare.call_args.kwargs["resolved_spec"].operations, [])
+        self.assertEqual(compare.call_args.kwargs["conversation"]["previous_request_ref"], "previous")
+
+    def test_unqualified_result_question_only_inherits_an_immediate_comparison(self):
+        scope = [self.seed_id]
+        query = "그래서 결과가 뭐야?"
+        history = dict(records=[self.comparison_record("earlier", 1)])
+        with patch.object(self.manager, "compare", return_value=dict(kind="comparison", id="compare-job")) as compare, \
+                patch.object(self.manager, "qa", return_value=dict(kind="qa", id="qa-job")):
+            now = self.manager.ask(query, 3, scope, "now", comparison_context=dict(history, turn=2))
+            later = self.manager.ask(query, 3, scope, "later", comparison_context=dict(history, turn=4))
+            new = self.manager.ask("2025년 감사 결과를 설명해줘.", 3, scope, "new",
+                                   comparison_context=dict(history, turn=2))
+        self.assertEqual(now["route"], "comparison")
+        self.assertEqual(later["route"], "qa")
+        self.assertEqual(new["route"], "qa")
+        compare.assert_called_once()
+
+    def test_result_followup_does_not_substitute_a_comparison_from_a_different_turn(self):
+        other = self.upload()
+        history = dict(turn=3, records=[self.comparison_record("older", 1),
+                       self.comparison_record("latest", 2, key=other)])
+        with patch.object(self.manager, "compare") as compare:
+            result = self.manager.ask("방금 비교한 결과를 설명해줘.", 3, [self.seed_id], "result",
+                                      comparison_context=history)
+        self.assertEqual(result["result"]["comparison_context"]["reason"], "context_unavailable")
+        compare.assert_not_called()
+
     def test_comparison_ema_changes_display_order_and_asks_before_selecting(self):
         queryset = "아까 비교한 건 몇 퍼센트였어?"
         scope = [self.seed_id]
@@ -418,6 +570,17 @@ d=pymupdf.open();p=d.new_page();p.insert_text((60,80),'Project Aurora budget 200
         candidates = result["result"]["comparison_context"]["candidates"]
         self.assertEqual([candidate["ref"] for candidate in candidates], ["first", "last"])
         self.assertEqual(candidates[1]["score"], 0)
+
+    def test_difference_without_baseline_uses_the_earlier_year(self):
+        records = [self.comparison_record("current", 1, baseline=None)]
+        with patch.object(self.manager, "compare", return_value=dict(kind="comparison", id="job")) as compare:
+            routed = self.manager.ask("차액은 얼마야?", 3, [self.seed_id], "difference",
+                                      comparison_context=dict(turn=2, records=records))
+        self.assertEqual(routed["route"], "comparison")
+        spec = compare.call_args.kwargs["resolved_spec"]
+        self.assertEqual(spec.operations, ["difference"])
+        self.assertEqual(spec.baseline_source, "default_earlier_period")
+        self.assertEqual(next(t.period.value for t in spec.targets if t.target_id == spec.baseline_target_id), 2024)
 
     def test_comparison_rejects_old_document_versions_and_asks_for_missing_baseline(self):
         query = "몇 퍼센트 차이야?"

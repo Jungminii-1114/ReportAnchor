@@ -117,7 +117,11 @@ class EvaluateCriterionNode:
         for condition in criterion.conditions:
             comparison = compare_condition(criterion, condition, bundle.evidence_items)
             quotes = []
-            if comparison and comparison.verdict is not None and comparison.source_value:
+            if comparison and comparison.table_source:
+                chunk_id, start, end = comparison.table_source
+                quotes = [q.quote_id for q in options if q.chunk_id == chunk_id
+                          and q.context_start < end and q.context_end > start]
+            if not quotes and comparison and comparison.verdict is not None and comparison.source_value:
                 # 각 후보 전체를 다시 읽어 해당 값이 확인된 청크에서만 수치가 있는 인용을 선택한다.
                 amount = re.match(r"[-+−]?[0-9,.]+", comparison.source_value)
                 if amount:

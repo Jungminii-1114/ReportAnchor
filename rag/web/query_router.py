@@ -26,6 +26,15 @@ _CONFIRMATION = re.compile(
 )
 _QUOTATIVE = re.compile(r"(?:이?라는|는)\s*(?:말|주장|설명)(?:이|은|는)?$|이?라고\s*(?:했는데|하는데)?$")
 _QUANTITY = r"\d\s*(?:백만\s*원|천\s*원|억\s*원|원|%|건|명|개)"
+_CRITERIA_REQUEST = re.compile(
+    r"기준(?:을|에|과)?\s*(?:충족|부합|맞|만족|검토)"
+    r"|(?:이어야|여야|해야|돼야|되어야)[^.!?\n]{0,30}(?:충족|부합|만족|기준)"
+    r"|(?:평가|검토)\s*기준[^.!?\n]{0,24}(?:충족|부합|만족|맞)"
+)
+_THRESHOLD_REQUEST = re.compile(
+    _QUANTITY + r"\s*(?:(?:이상|이하|초과|미만)인지"
+    r"|(?:을|를)?\s*(?:넘는지|웃도는지|밑도는지))\s*(?:검토|확인|알려|판정)"
+)
 _FACT = re.compile(_QUANTITY + r"|[가-힣]다[.]?$")
 _QUANTITY_END = re.compile(_QUANTITY + "$")
 # "4,566백만원이 맞아?" leaves a subject particle after the amount; drop it before closing the sentence.
@@ -71,6 +80,8 @@ def route_question(query: str) -> tuple[str, str]:
     if claim_prefix or claim_suffix:
         statement = _CLAIM_SUFFIX.sub("", _CLAIM_PREFIX.sub("", text)).strip(" ,，:：")
         return "claim_verification", statement
+    if _CRITERIA_REQUEST.search(text) or _THRESHOLD_REQUEST.search(text):
+        return "criteria_review", text
     confirmation = _CONFIRMATION.search(text)
     if confirmation:
         statement = _QUOTATIVE.sub("", text[:confirmation.start()].strip(" ,，\"“”")).strip()
