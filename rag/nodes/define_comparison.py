@@ -311,6 +311,20 @@ class DefineComparisonNode:
         except (ValueError, TypeError):
             return failure("validate_input", "INVALID_COMPARISON_TASK", "요청·질문·문서 범위를 확인하세요.")
 
+        if task.resolved_spec is not None:
+            try:
+                validate_spec(task.resolved_spec, task.request_ref)
+                allowed = {(doc.document_id, doc.document_version) for doc in task.document_scope}
+                if (task.resolved_spec.original_question != task.question
+                        or any((target.document_id, target.document_version) not in allowed
+                               for target in task.resolved_spec.targets)):
+                    raise ValueError
+            except (ValueError, TypeError):
+                return failure("validate_input", "INVALID_COMPARISON_TASK", "이어받은 비교 조건을 확인하세요.")
+            return NodeResult("success", ComparisonDefinition(task.request_ref, task.resolved_spec),
+                              {"validate_input": StepDiagnostic("success"), "bind_document": StepDiagnostic("success")},
+                              None)
+
         messages = [
             {"role": "system", "content": (
                 "정량 비교 질문에서 JSON을 추출한다. metric은 질문에 쓰인 정확한 지표명이고, 없으면 null이다."

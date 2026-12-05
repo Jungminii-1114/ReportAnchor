@@ -363,6 +363,95 @@ d=pymupdf.open();p=d.new_page();p.insert_text((60,80),'Project Aurora budget 200
         self.assertEqual(fresh["route"], "comparison")
         self.assertEqual(compare.call_args_list[1].args[0], "몇 퍼센트 차이가 나는거지?")
 
+    def comparison_record(self, ref, turn, metric="경상운영비", *, key=None, baseline=2024, version=None):
+        key = key or self.seed_id
+        return dict(turn=turn, request_ref=ref, document_key=key,
+            version=version if version is not None else self.manager.demo(key).version, metric=metric,
+            years=[2024, 2025], baseline_year=baseline, baseline_source="explicit" if baseline else None,
+            constraints=[dict(type="unit", value="백만원")], operations=["difference"] if baseline else [],
+            confirmed=True)
+
+    def test_comparison_uses_earlier_valid_context_across_scope_changes_without_server_history(self):
+        other = self.upload()
+        query = "아까 경상운영비는 몇 퍼센트 차이였어?"
+        history = dict(turn=5, records=[self.comparison_record("first", 1)])
+        with patch.object(self.manager, "compare", return_value=dict(kind="comparison", id="job")) as compare:
+            missing = self.manager.ask(query, 3, [other], "excluded", comparison_context=history)
+            self.assertEqual(missing["result"]["comparison_context"]["reason"], "context_unavailable")
+            compare.assert_not_called()
+            result = self.manager.ask(query, 3, [other, self.seed_id], "available", comparison_context=history)
+        self.assertEqual(result, dict(route="comparison", job_id="job"))
+        self.assertFalse(self.manager.jobs.get("first"))
+        self.assertEqual(compare.call_args.args[:4], (query, 3, [self.seed_id], "available"))
+        spec = compare.call_args.kwargs["resolved_spec"]
+        self.assertEqual(spec.metric, "경상운영비")
+        self.assertEqual([target.period.value for target in spec.targets], [2024, 2025])
+        self.assertEqual(spec.operations, ["percent_change"])
+        self.assertEqual(spec.baseline_source, "explicit")
+        self.assertEqual(spec.constraints[0].value, "백만원")
+
+    def test_comparison_ema_changes_display_order_and_asks_before_selecting(self):
+        queryset = "아까 비교한 건 몇 퍼센트였어?"
+        scope = [self.seed_id]
+        records = [self.comparison_record("old-one", 1), self.comparison_record("old-two", 2),
+                   self.comparison_record("recent", 3, "연구직접비")]
+        history = dict(turn=5, records=records)
+        with patch.object(self.manager, "compare", return_value=dict(kind="comparison", id="job")) as compare:
+            result = self.manager.ask(queryset, 3, scope, "choose", comparison_context=history)
+            comparison = result["result"]["comparison_context"]
+            self.assertEqual(comparison["reason"], "comparison_choice_required")
+            candidates = comparison["candidates"]
+            self.assertEqual([candidate["ref"] for candidate in candidates], ["old-two", "recent"])
+            self.assertEqual([candidate["recent_rank"] for candidate in candidates], [2, 1])
+            self.assertEqual([candidate["score"] for candidate in candidates], [.2304, .16])
+            compare.assert_not_called()
+            self.manager.ask(queryset, 3, scope, "selected",
+                             comparison_context=dict(history, turn=6, choice="recent"))
+            self.assertEqual(compare.call_args.kwargs["resolved_spec"].metric, "연구직접비")
+
+    def test_comparison_unconfirmed_turn_does_not_increase_score_and_bare_turn_remains_ambiguous(self):
+        scope = [self.seed_id]
+        records = [self.comparison_record("first", 1),
+                   dict(self.comparison_record("last", 2, "연구직접비"), confirmed=False)]
+        result = self.manager.ask("몇 퍼센트 차이야?", 3, scope, "ambiguous",
+                                  comparison_context=dict(turn=3, records=records))
+        candidates = result["result"]["comparison_context"]["candidates"]
+        self.assertEqual([candidate["ref"] for candidate in candidates], ["first", "last"])
+        self.assertEqual(candidates[1]["score"], 0)
+
+    def test_comparison_rejects_old_document_versions_and_asks_for_missing_baseline(self):
+        query = "몇 퍼센트 차이야?"
+        scope = [self.seed_id]
+        records = [self.comparison_record("old-version", 1, version="obsolete"),
+                   self.comparison_record("current", 2, baseline=None)]
+        with patch.object(self.manager, "compare", return_value=dict(kind="comparison", id="job")) as compare:
+            stale = self.manager.ask(query, 3, scope, "stale",
+                                    comparison_context=dict(turn=3, records=records, choice="old-version"))
+            self.assertEqual(stale["result"]["comparison_context"]["reason"], "choice_unavailable")
+            result = self.manager.ask(query, 3, scope, "baseline", comparison_context=dict(turn=4, records=records))
+            self.assertEqual(result["result"]["comparison_context"]["reason"], "baseline_required")
+            self.assertEqual([item["baseline_year"] for item in result["result"]["comparison_context"]["candidates"]],
+                             [2024, 2025])
+            compare.assert_not_called()
+            self.manager.ask(query, 3, scope, "selected",
+                             comparison_context=dict(turn=5, records=records, choice="current", baseline_year=2025))
+        spec = compare.call_args.kwargs["resolved_spec"]
+        self.assertEqual(spec.baseline_target_id, spec.targets[1].target_id)
+
+    def test_new_metric_explicit_search_and_year_qa_do_not_inherit_comparisons(self):
+        scope = [self.seed_id]
+        context = dict(turn=3, records=[self.comparison_record("prior", 1)])
+        with patch.object(self.manager, "compare", return_value=dict(kind="comparison", id="job")) as compare, \
+                patch.object(self.manager, "qa", return_value=dict(kind="qa", id="qa-job")) as qa:
+            query = "2024년 대비 2025년 인건비는 몇 퍼센트 늘었어?"
+            self.manager.ask(query, 3, scope, "fresh", comparison_context=context)
+            self.assertEqual(compare.call_args.args[0], query)
+            self.assertNotIn("resolved_spec", compare.call_args.kwargs)
+            search = self.manager.ask("검색: 경상운영비", 3, scope, "search", comparison_context=context)
+            self.assertEqual(search["route"], "search")
+            self.manager.ask("그럼 2024년은?", 3, scope, "qa", comparison_context=context)
+            qa.assert_called_once()
+
     def test_qa_does_not_read_previous_turn_from_another_scope(self):
         other = self.upload()
         with patch.object(self.generator.client, "chat", side_effect=self.model):

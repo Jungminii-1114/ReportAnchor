@@ -54,9 +54,13 @@ function syncControls() {
   $('model-apply').disabled = blocked;
   $('select-all').disabled = blocked;
   document.querySelectorAll('.document-row button, .document-row input, .sample').forEach(n => n.disabled = blocked);
+  document.querySelectorAll('.comparison-choice').forEach(button => {
+    button.disabled = blocked || !selectedIds.has(button.dataset.documentKey);
+  });
   $('scope-caption').textContent = selectedIds.size ? `${selectedIds.size}개 자료를 검색 범위로 선택했어요.` : '검색할 자료의 체크박스를 선택하세요.';
   $('chat-scope').textContent = selectedIds.size ? `선택한 자료 ${selectedIds.size}개에서 근거를 확인합니다.` : '자료를 추가하거나 검색 범위를 선택하세요.';
-  $('composer-hint').textContent = lastQaAnswer ? '후속 질문이나 직전 근거를 물어보세요.'
+  $('composer-hint').textContent = lastQaAnswer || conversationTurns.some(turn => turn.result?.comparison_memory)
+    ? '후속 질문이나 직전 근거를 물어보세요.'
     : '질문에 맞는 기능을 자동으로 선택해요.';
 }
 function clearConversation() {
@@ -81,13 +85,13 @@ function renderDocuments() {
     check.setAttribute('aria-label', `${doc.title} 검색 범위에 포함`);
     check.addEventListener('change', () => {
       check.checked ? selectedIds.add(doc.id) : selectedIds.delete(doc.id);
-      clearConversation(); syncControls();
+      setHighlights([]); syncControls();
     });
     const open = element('button', undefined, 'document-open'); open.type = 'button'; open.title = doc.title;
     const copy = element('span', undefined, 'document-copy');
     copy.append(element('strong', doc.title), element('small', `${doc.page_count}쪽 · ${doc.chunk_count}개 청크`));
     open.append(icon('file'), copy);
-    open.addEventListener('click', () => { clearConversation(); showDocument(doc.id); closeLibrary(); });
+    open.addEventListener('click', () => { showDocument(doc.id); closeLibrary(); });
     const manage = element('button', '⋯', 'document-manage'); manage.title = '자료 관리'; manage.setAttribute('aria-label', doc.title + ' 관리');
     manage.addEventListener('click', () => {
       editingDocument = doc.id; $('document-name').value = doc.title;
@@ -669,6 +673,20 @@ function appendAnswer(data) {
   if (data.kind === 'clarification') {
     answerHeader(article, '추가 확인', 'partial', data.elapsed_ms);
     article.append(element('p', data.message, 'verified-claim'));
+    const comparison = data.comparison_context;
+    for (const item of comparison?.candidates ?? []) {
+      const button = element('button', undefined, 'search-source comparison-choice');
+      button.type = 'button';
+      button.dataset.documentKey = item.document_key;
+      const conditions = [`${item.years.join('년 · ')}년`, item.baseline_year && `${item.baseline_year}년 기준`,
+        ...item.constraints.map(constraint => constraint.value)].filter(Boolean).join(' / ');
+      button.append(element('strong', `${item.title} · ${item.metric}`), element('p', conditions));
+      button.addEventListener('click', () => ask(data.query, {
+        choice:item.ref,
+        ...(comparison.reason === 'baseline_required' ? {baseline_year:item.baseline_year} : {}),
+      }));
+      article.append(button);
+    }
     $('chat-log').append(article); $('chat-scroll').scrollTop = $('chat-scroll').scrollHeight;
     return article;
   }
@@ -753,7 +771,9 @@ function appendAnswer(data) {
   if (data.conversation) {
     const note = data.conversation.method === 'context_unavailable'
       ? '직전 답변을 이어받지 못했어요. 무엇에 대한 질문인지 함께 적어 주세요.'
-      : `직전 대화를 이어 이렇게 처리했어요 · ${data.conversation.effective_query}`;
+      : data.conversation.method === 'comparison_reference' && data.conversation.document_title
+        ? `${data.conversation.document_title}의 앞선 비교를 이어갔어요 · ${data.conversation.effective_query}`
+        : `직전 대화를 이어 이렇게 처리했어요 · ${data.conversation.effective_query}`;
     article.insertBefore(element('p', note, 'answer-footnote'), article.children[1] ?? null);
   }
   const labels = {n01:'관련 근거 검색',n02:'원문 문맥 연결',n04:'답변 초안',n03:'주장·근거 대조',n04_revision:'모순 주장 1회 보정',n03_recheck:'수정 주장 재검증', n07:'비교 기준 정리', n08:'비교 가능성 검사', n09:'비교 값과 계산'};
@@ -774,14 +794,33 @@ async function pollJob(id, update) {
     await new Promise(resolve => setTimeout(resolve, 700));
   }
 }
-async function ask(query) {
+function comparisonContext(body, selection) {
+  const context = {turn:conversationTurns.length + 1, records:[], ...selection};
+  const records = conversationTurns.map(turn => turn.result?.comparison_memory).filter(Boolean);
+  const selected = selection && records.find(record => record.request_ref === selection.choice);
+  const latest = records.slice(-24).reverse();
+  const prioritized = selected ? [selected, ...latest.filter(record => record !== selected)] : latest;
+  const encoder = new TextEncoder();
+  for (const record of prioritized.slice(0, 24)) {
+    context.records.push(record);
+    if (encoder.encode(JSON.stringify({...body, comparison_context:context})).length > 31000) {
+      context.records.pop();
+      break;
+    }
+  }
+  return context;
+}
+async function ask(query, selection) {
   if (busy || uploadBusy || !query.trim()) return;
   if (!selectedIds.size) { notice('왼쪽에서 검색할 자료를 선택하세요.'); return; }
   const body = {query, top_k:Number($('top-k').value), document_ids:[...selectedIds],
     request_ref:'web_' + crypto.randomUUID().replaceAll('-','')};
   if (lastQaAnswer) body.previous_request_ref = lastQaAnswer.request_ref;
+  body.comparison_context = comparisonContext(body, selection);
   const {enabled, model, provider} = library.generation;
-  const turn = {submitted_at:new Date().toISOString(), request:body, model:{enabled, model, provider},
+  const {records, ...comparisonRequest} = body.comparison_context;
+  const turn = {submitted_at:new Date().toISOString(), request:{...body,
+    comparison_context:{...comparisonRequest, record_refs:records.map(record => record.request_ref)}}, model:{enabled, model, provider},
     documents:library.documents.filter(doc => selectedIds.has(doc.id))
       .map(({id, doc_id, title, version}) => ({id, doc_id, title, version})),
     route:null};
@@ -803,7 +842,7 @@ async function ask(query) {
     turn.answer_text = appendAnswer(data).innerText.trim();
     turn.status = 'received';
     if (data.kind === 'evidence_audit' || data.kind === 'clarification') return;
-    lastQaAnswer = ['workflow', 'comparison'].includes(data.kind) ? data : undefined;
+    lastQaAnswer = data.kind === 'workflow' ? data : undefined;
     const firstClaim = data.workflow_result?.verified_claims[0];
     const firstCitation = firstClaim?.evidence_refs[0];
     const firstSource = data.sources.find(source => source.chunk_id === firstCitation) || data.sources[0];
@@ -832,7 +871,7 @@ async function uploadFiles(files) {
       const job = await jsonFetch('/api/documents/upload?' + new URLSearchParams({filename:file.name}),
         {method:'POST',headers:{'Content-Type':'application/pdf'},body:file});
       const record = await pollJob(job.id, state => { $('upload-state').textContent = file.name + ' · ' + state.stage; });
-      clearConversation(); await refreshLibrary(record.id);
+      await refreshLibrary(record.id);
       $('upload-state').hidden = false; $('upload-state').textContent = file.name + ' · 자료 추가 완료';
     }
   } catch (error) { $('upload-state').hidden = false; $('upload-state').classList.add('error'); $('upload-state').textContent = error.message; }
@@ -845,7 +884,7 @@ $('query').addEventListener('keydown', event => { if (event.key === 'Enter' && !
 document.querySelectorAll('.sample').forEach(button => button.addEventListener('click', () => ask(button.dataset.query)));
 document.querySelectorAll('[data-tab]').forEach(button => button.addEventListener('click', () => showTab(button.dataset.tab)));
 $('document-filter').addEventListener('input', renderDocuments);
-$('select-all').addEventListener('click', () => { const ids = library.documents.filter(d => d.active).map(d => d.id); selectedIds = selectedIds.size === ids.length ? new Set() : new Set(ids); clearConversation(); renderDocuments(); });
+$('select-all').addEventListener('click', () => { const ids = library.documents.filter(d => d.active).map(d => d.id); selectedIds = selectedIds.size === ids.length ? new Set() : new Set(ids); setHighlights([]); renderDocuments(); });
 $('upload-button').addEventListener('click', () => $('upload-input').click());
 $('upload-input').addEventListener('change', () => uploadFiles([...$('upload-input').files]));
 ['dragenter','dragover'].forEach(type => $('drop-zone').addEventListener(type, event => { event.preventDefault(); $('drop-zone').classList.add('dragover'); }));
@@ -905,13 +944,13 @@ $('document-edit-form').addEventListener('submit', async event => {
   catch (error) { $('document-dialog').querySelector('.manage-description').textContent = error.message; }
 });
 $('archive-document').addEventListener('click', async () => {
-  try { await post('/api/documents/update',{document_id:editingDocument,active:false}); $('document-dialog').close(); clearConversation(); await refreshLibrary(); }
+  try { await post('/api/documents/update',{document_id:editingDocument,active:false}); $('document-dialog').close(); await refreshLibrary(); }
   catch (error) { $('document-dialog').querySelector('.manage-description').textContent = error.message; }
 });
 $('model-form').addEventListener('submit', async event => {
   event.preventDefault(); if (busy || uploadBusy) return;
   busy = true; syncControls(); $('model-state').textContent = '모델 설정을 적용하고 있어요…';
-  try { library.generation = await post('/api/model',{model:$('model-input').value,provider:$('provider').value}); renderModel(); clearConversation(); $('model-state').textContent = '설정 저장 완료 · 실제 실행 시 모델 연결을 확인합니다.'; }
+  try { library.generation = await post('/api/model',{model:$('model-input').value,provider:$('provider').value}); renderModel(); $('model-state').textContent = '설정 저장 완료 · 실제 실행 시 모델 연결을 확인합니다.'; }
   catch (error) { $('model-state').textContent = error.message; }
   finally { busy = false; syncControls(); }
 });

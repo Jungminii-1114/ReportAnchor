@@ -32,6 +32,8 @@ from rag.workflows.document_summary import SummaryDocument, split_summary_and_am
 from rag.nodes._claim_guards import asks_for_whole_document
 from rag.web.conversation import (audit_evidence, comparison_followup, evidence_question, is_followup,
                                   resolve_followup, summarize_evidence)
+from rag.web.comparison_context import (comparison_memory, describe_spec, followup_request, load_history,
+                                        prepare_spec, rank_candidates)
 from rag.web.query_router import route_question
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -589,14 +591,26 @@ class Workspace:
                 result = session["draft"]
             return dict(request_ref=request_ref, draft=asdict(result), generation=self.generation_info())
 
-    def ask(self, query, top_k, ids, request_ref, *, previous_request_ref=None):
+    def ask(self, query, top_k, ids, request_ref, *, previous_request_ref=None, comparison_context=None):
         self._validate_query(query, top_k)
-        rewritten = comparison_followup(query, self._previous_result(previous_request_ref, ids, ("comparison",)))
-        if rewritten:
-            job = self.compare(rewritten, top_k, ids, request_ref, conversation=dict(
-                previous_request_ref=previous_request_ref, effective_query=rewritten, method="comparison_reference"))
-            return dict(route=job["kind"], job_id=job["id"])
         route, text = route_question(query)
+        if route in ("qa", "comparison") and evidence_question(text) is None:
+            if comparison_context is not None:
+                turn, history, choice, baseline = load_history(comparison_context)
+                followup = followup_request(text, history)
+                if choice or (followup and (history or route == "comparison")):
+                    return self._comparison_from_history(query, top_k, ids, request_ref,
+                                                         turn, history, followup, choice, baseline)
+                if route == "comparison":
+                    return self._new_browser_comparison(query, top_k, ids, request_ref, turn)
+            else:
+                followup = followup_request(text, [])
+                if followup and not followup.unsupported:
+                    rewritten = comparison_followup(text, self._previous_result(previous_request_ref, ids, ("comparison",)))
+                    if rewritten:
+                        job = self.compare(rewritten, top_k, ids, request_ref, conversation=dict(
+                            previous_request_ref=previous_request_ref, effective_query=rewritten, method="comparison_reference"))
+                        return dict(route=job["kind"], job_id=job["id"])
         if route == "search":
             return dict(route=route, result=self.search(text, top_k, ids))
         if route == "clarification":
@@ -608,6 +622,70 @@ class Workspace:
         else:
             run = {"comparison": self.compare, "claim_verification": self.verify, "summary": self.summary}[route]
             job = run(text, top_k, ids, request_ref)
+        return dict(route=job["kind"], job_id=job["id"])
+
+    def _comparison_clarification(self, query, request_ref, reason, message, *, candidates=()):
+        return dict(route="clarification", result=dict(kind="clarification", request_ref=request_ref, query=query,
+            sources=[], elapsed_ms=0, message=message, comparison_context=dict(reason=reason, candidates=list(candidates))))
+
+    def _new_browser_comparison(self, query, top_k, ids, request_ref, turn):
+        demos = self._selected_demos(ids)
+        named = [(key, self.records[key]["title"]) for key, _ in demos if self.records[key]["title"] in query]
+        if len(named) > 1 or (not named and len(demos) != 1):
+            return self._comparison_clarification(query, request_ref, "document_required",
+                "선택한 자료 중 비교할 PDF 한 개의 이름을 질문에 적어 주세요.")
+        key = named[0][0] if named else demos[0][0]
+        effective = query.replace(named[0][1], "해당 문서") if named else query
+        job = self.compare(effective, top_k, [key], request_ref,
+                           conversation=dict(original_query=query, turn=turn))
+        return dict(route=job["kind"], job_id=job["id"])
+
+    def _comparison_from_history(self, query, top_k, ids, request_ref, turn, history, followup, choice, baseline):
+        demos = dict(self._selected_demos(ids))
+        ranked = rank_candidates(history, turn, {key: demo.version for key, demo in demos.items()},
+                                 followup.metric if followup else None)
+        if followup is None or (choice and all(item[0].request_ref != choice for item in ranked)):
+            return self._comparison_clarification(query, request_ref, "choice_unavailable",
+                "이 비교 선택을 현재 자료에서 사용할 수 없어요. 질문을 다시 실행해 주세요.")
+        if followup.unsupported:
+            return self._comparison_clarification(query, request_ref, "unsupported_operation",
+                "정량 비교에서 지원하는 계산은 두 값의 차이와 증감률이에요.")
+        if not ranked:
+            return self._comparison_clarification(query, request_ref, "context_unavailable",
+                "현재 선택한 자료에서 이어갈 비교를 찾지 못했어요. 비교할 지표와 두 연도를 알려 주세요.")
+
+        candidates = [
+            dict(ref=record.request_ref, document_key=record.document_key, title=self.records[record.document_key]["title"],
+                 version=record.version, metric=record.metric, years=list(record.years), baseline_year=record.baseline_year,
+                 constraints=[asdict(value) for value in record.constraints], score=score, recent_rank=recent_rank)
+            for record, score, recent_rank in ranked
+        ]
+        if choice:
+            chosen = next(record for record, _, _ in ranked if record.request_ref == choice)
+        else:
+            recent = [record for record, _, _ in ranked if record.turn == turn - 1]
+            if followup.explicitly_previous and recent:
+                chosen = recent[0]
+            elif len(ranked) == 1:
+                chosen = ranked[0][0]
+            else:
+                return self._comparison_clarification(query, request_ref, "comparison_choice_required",
+                    "어느 비교를 이어갈까요?", candidates=candidates)
+
+        if baseline is not None and baseline not in chosen.years:
+            raise ValueError("기준연도는 비교 기간에 포함되어야 합니다.")
+        key = chosen.document_key
+        spec = prepare_spec(chosen, followup, request_ref, query, demos[key].doc_id, baseline)
+        if spec is None:
+            options = [dict(next(c for c in candidates if c["ref"] == chosen.request_ref), baseline_year=year)
+                       for year in chosen.years]
+            return self._comparison_clarification(query, request_ref, "baseline_required",
+                "증감 계산에 사용할 기준연도를 골라 주세요.", candidates=options)
+        job = self.compare(query, top_k, [key], request_ref, resolved_spec=spec, conversation=dict(
+            original_query=query, turn=turn, method="comparison_reference", storage="request",
+            previous_request_ref=chosen.request_ref, effective_query=describe_spec(spec),
+            document_title=self.records[key]["title"], context_confirmed=bool(choice or followup.metric),
+            candidates=candidates))
         return dict(route=job["kind"], job_id=job["id"])
 
     def qa(self, query, top_k, ids, request_ref, *, previous_request_ref=None):
@@ -626,12 +704,13 @@ class Workspace:
             raise ValueError("문서 요약 요청을 확인하세요.")
         return self._submit_review("summary", query.strip() or "문서 전체 요약", top_k, ids, request_ref)
 
-    def compare(self, query, top_k, ids, request_ref, *, conversation=None):
+    def compare(self, query, top_k, ids, request_ref, *, conversation=None, resolved_spec=None):
         if not isinstance(query, str) or len(query) > 1000:
             raise ValueError("정량 비교 질문을 1~1,000자로 입력하세요.")
         if not isinstance(ids, list) or len(ids) != 1:
             raise ValueError("정량 비교에서는 PDF 한 개를 선택하세요.")
-        return self._submit_review("comparison", query, top_k, ids, request_ref, conversation=conversation)
+        return self._submit_review("comparison", query, top_k, ids, request_ref, conversation=conversation,
+                                   resolved_spec=resolved_spec)
 
     def _previous_result(self, request_ref, ids, kinds):
         """The completed result of an earlier turn on the same documents, or None."""
@@ -651,7 +730,7 @@ class Workspace:
         return self._submit_review("claim_verification", query, top_k, ids, request_ref)
 
     def _submit_review(self, kind, query, top_k, ids, request_ref, *, previous_request_ref=None, audit_pages=None,
-                       conversation=None):
+                       conversation=None, resolved_spec=None):
         self._validate_query(query, top_k)
         refs = [request_ref] if previous_request_ref is None else [request_ref, previous_request_ref]
         if any(not isinstance(ref, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", ref) for ref in refs):
@@ -663,7 +742,8 @@ class Workspace:
             raise ValueError("정량 비교는 로컬 Ollama 모델을 사용합니다.")
         with self.lock:
             fingerprint = hashlib.sha256(json.dumps(
-                [kind, query, top_k, ids, self.review_revision, previous_request_ref], ensure_ascii=False).encode()).hexdigest()
+                [kind, query, top_k, ids, self.review_revision, previous_request_ref, conversation,
+                 asdict(resolved_spec) if resolved_spec else None], ensure_ascii=False).encode()).hexdigest()
             existing = next((job for job in self.jobs.values() if job.get("request_ref") == request_ref), None)
             if existing:
                 if existing.get("fingerprint") != fingerprint:
@@ -682,7 +762,7 @@ class Workspace:
         worker = {"qa": self._qa_worker, "comparison": self._comparison_worker,
                   "claim_verification": self._claim_worker, "summary": self._summary_worker}[kind]
         context_args = ((previous, previous_request_ref) if kind == "qa"
-                        else (conversation,) if kind == "comparison" else ())
+                        else (conversation, resolved_spec) if kind == "comparison" else ())
         self.qa_pool.submit(worker, key, query, top_k, list(ids), request_ref, *context_args)
         return self.job(key)
 
@@ -816,7 +896,7 @@ class Workspace:
         except Exception:
             self._update_job(key, status="error", stage="실행 실패", error="검토를 완료하지 못했습니다. 서버 실행 창을 확인하세요.")
 
-    def _comparison_worker(self, key, query, top_k, ids, request_ref, conversation=None):
+    def _comparison_worker(self, key, query, top_k, ids, request_ref, conversation=None, resolved_spec=None):
         started = time.monotonic()
         try:
             with self.model_lock:
@@ -827,7 +907,7 @@ class Workspace:
                     raise ValueError("정량 비교는 로컬 Ollama 모델을 사용합니다.")
                 workflow = ComparativeAnalysisWorkflow(retriever, chunks, blocks, self.draft_node.client,
                                                        top_k=top_k, prefer_source_evidence=True, human_approvals=approvals)
-                task = ComparisonTask(request_ref, query, scope)
+                task = ComparisonTask(request_ref, query, scope, resolved_spec=resolved_spec)
                 state = dict(task=task, index=0, target_bundles=[], errors=[])
                 labels = {"N-07": "비교 기준 정리 완료", "N-01": "관련 근거 검색 완료",
                           "N-02": "원문 문맥 연결 완료", "N-08": "비교 가능성 검사 완료",
@@ -869,14 +949,22 @@ class Workspace:
                             title=self.records[doc_key]["title"], chunk_id=f'reported-{index}',
                             pages=[block["pdf_page"]], text=change.reported_text, context_text=change.reported_text,
                             source_spans=[span], context_source_spans=[span]))
-                sources.extend(self._review_sources(demos, query, top_k, request_ref, tokenize(query)))
-                response = dict(kind="comparison", query=query, request_ref=request_ref, document_ids=ids,
+                source_query = (conversation or {}).get("effective_query", query)
+                sources.extend(self._review_sources(demos, source_query, top_k, request_ref, tokenize(source_query)))
+                original = (conversation or {}).get("original_query", query)
+                response = dict(kind="comparison", query=original, request_ref=request_ref, document_ids=ids,
                     comparison_result=asdict(result), sources=sources,
                     elapsed_ms=round((time.monotonic() - started) * 1000),
                     trace={name: dict(status=state[name].status, outcome=state[name].outcome)
                            for name in ("n07", "n08", "n09", "n03") if name in state})
-                if conversation:
+                if conversation and conversation.get("method"):
                     response["conversation"] = conversation
+                if conversation and conversation.get("turn") and result.spec and result.status != "error":
+                    metric = "".join(result.spec.metric.split()).casefold()
+                    context_confirmed = conversation.get("context_confirmed") or (
+                        not conversation.get("previous_request_ref") and metric in "".join(original.split()).casefold())
+                    response["comparison_memory"] = comparison_memory(
+                        result.spec, ids[0], conversation["turn"], confirmed=bool(context_confirmed))
                 self._update_job(key, status="completed", stage="비교 완료", result=response)
         except (TypeError, ValueError):
             self._update_job(key, status="error", stage="실행 실패", error="비교할 문서와 로컬 모델 설정을 확인하세요.")

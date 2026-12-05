@@ -329,7 +329,8 @@ def make_handler(demo):
                 elif parsed.path == "/api/ask":
                     routed = manager.ask(body.get("query"), body.get("top_k", 3),
                         body.get("document_ids"), body.get("request_ref"),
-                        previous_request_ref=body.get("previous_request_ref"))
+                        previous_request_ref=body.get("previous_request_ref"),
+                        comparison_context=body.get("comparison_context"))
                     self.send_json(routed, 202 if "job_id" in routed else 200)
                 elif parsed.path == "/api/qa":
                     self.send_json(manager.qa(body.get("query"), body.get("top_k", 3),

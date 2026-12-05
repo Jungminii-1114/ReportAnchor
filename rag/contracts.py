@@ -483,6 +483,7 @@ class ComparisonTask:
     reference_period: int | None = None
     retrieval_profile: str = "bm25-baseline-v1"
     context_profile: str = "comparison-context-v1"
+    resolved_spec: "ComparisonSpec | None" = None
 
 
 @dataclass(frozen=True)
