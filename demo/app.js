@@ -6,7 +6,7 @@ const conversationTurns = [];
 let selectedIds = new Set(), busy = false, uploadBusy = false, editingDocument;
 const routeNames = {qa:'질의·검증', workflow:'질의·검증', comparison:'정량 비교',
   claim_verification:'주장 검증', criteria_review:'기준 검토', summary:'문서 요약', search:'검색만',
-  evidence_audit:'직전 근거 조회', clarification:'추가 확인'};
+  evidence_audit:'직전 근거 조회', clarification:'추가 확인', chat:'대화', history:'대화 기록'};
 let documentVersion = 0, currentPage = 1, pageSheets = [], highlightPages = new Map();
 let pendingScrollFrame;
 let reviewDocument, currentReview, reviewOffset = 0, reviewImageReady = false, reviewRequest = 0;
@@ -45,7 +45,7 @@ function notice(message, error = false) {
 }
 function syncControls() {
   const blocked = busy || uploadBusy;
-  $('search-button').disabled = blocked || !selectedIds.size;
+  $('search-button').disabled = blocked || !library;
   $('export').disabled = blocked || !conversationTurns.length;
   $('export-result').disabled = blocked || !response;
   $('upload-button').disabled = blocked || !library?.upload.enabled;
@@ -58,7 +58,7 @@ function syncControls() {
     button.disabled = blocked || !selectedIds.has(button.dataset.documentKey);
   });
   $('scope-caption').textContent = selectedIds.size ? `${selectedIds.size}개 자료를 검색 범위로 선택했어요.` : '검색할 자료의 체크박스를 선택하세요.';
-  $('chat-scope').textContent = selectedIds.size ? `선택한 자료 ${selectedIds.size}개에서 근거를 확인합니다.` : '자료를 추가하거나 검색 범위를 선택하세요.';
+  $('chat-scope').textContent = selectedIds.size ? `문서 질문은 선택한 자료 ${selectedIds.size}개에서 확인해요.` : '대화할 수 있어요. 문서 질문은 자료를 선택해 주세요.';
   $('composer-hint').textContent = lastQaAnswer || conversationTurns.some(turn => turn.result?.comparison_memory)
     ? '후속 질문이나 직전 근거를 물어보세요.'
     : '질문에 맞는 기능을 자동으로 선택해요.';
@@ -779,6 +779,19 @@ function appendCriteriaReview(article, data) {
 function appendAnswer(data) {
   const article = element('article', undefined, 'assistant-message');
   article.dataset.route = data.kind;
+  if (data.kind === 'chat' || data.kind === 'history') {
+    answerHeader(article, routeNames[data.kind], '', data.elapsed_ms);
+    const reply = element('div', undefined, 'verified-claim');
+    reply.append(element('p', data.kind === 'history' ? data.message : data.answer));
+    if (data.questions?.length) {
+      const questions = element('ol');
+      data.questions.forEach(question => questions.append(element('li', question)));
+      reply.append(questions);
+    }
+    article.append(reply);
+    $('chat-log').append(article); $('chat-scroll').scrollTop = $('chat-scroll').scrollHeight;
+    return article;
+  }
   if (data.kind === 'clarification') {
     answerHeader(article, '추가 확인', 'partial', data.elapsed_ms);
     article.append(element('p', data.message, 'verified-claim'));
@@ -914,24 +927,41 @@ function comparisonContext(body, selection) {
   const encoder = new TextEncoder();
   for (const record of prioritized.slice(0, 24)) {
     context.records.push(record);
-    if (encoder.encode(JSON.stringify({...body, comparison_context:context})).length > 31000) {
+    if (encoder.encode(JSON.stringify({...body, comparison_context:context})).length > 23000) {
       context.records.pop();
       break;
     }
   }
   return context;
 }
+function conversationHistory(body) {
+  const turns = [];
+  const encoder = new TextEncoder();
+  for (const item of conversationTurns.slice(-12).reverse()) {
+    const kind = item.result?.kind || 'error';
+    const turn = {query:item.request.query, kind};
+    if (kind === 'chat' && item.result.answer) turn.answer = item.result.answer.slice(0, 1200);
+    turns.unshift(turn);
+    if (encoder.encode(JSON.stringify({...body, conversation_history:turns})).length > 31000) {
+      turns.shift();
+      break;
+    }
+  }
+  return turns;
+}
 async function ask(query, selection) {
-  if (busy || uploadBusy || !query.trim()) return;
-  if (!selectedIds.size) { notice('왼쪽에서 검색할 자료를 선택하세요.'); return; }
+  if (busy || uploadBusy || !query.trim() || !library) return;
   const body = {query, top_k:Number($('top-k').value), document_ids:[...selectedIds],
     request_ref:'web_' + crypto.randomUUID().replaceAll('-','')};
   if (lastQaAnswer) body.previous_request_ref = lastQaAnswer.request_ref;
   body.comparison_context = comparisonContext(body, selection);
+  body.conversation_history = conversationHistory(body);
   const {enabled, model, provider} = library.generation;
   const {records, ...comparisonRequest} = body.comparison_context;
-  const turn = {submitted_at:new Date().toISOString(), request:{...body,
-    comparison_context:{...comparisonRequest, record_refs:records.map(record => record.request_ref)}}, model:{enabled, model, provider},
+  const {conversation_history:history, ...request} = body;
+  const turn = {submitted_at:new Date().toISOString(), request:{...request,
+    comparison_context:{...comparisonRequest, record_refs:records.map(record => record.request_ref)},
+    conversation_history_turns:history.length}, model:{enabled, model, provider},
     documents:library.documents.filter(doc => selectedIds.has(doc.id))
       .map(({id, doc_id, title, version}) => ({id, doc_id, title, version})),
     route:null};
@@ -947,12 +977,13 @@ async function ask(query, selection) {
       turn.last_stage = state.stage;
       progress.lastElementChild.textContent = `${routeNames[routed.route]} · ${state.stage}…`;
     }) : routed.result;
+    if (routed.route === 'chat' && data.kind !== 'chat') turn.route = data.kind === 'workflow' ? 'qa' : data.kind;
     response = data;
     turn.result = data;
     $('raw-json').textContent = JSON.stringify(data,null,2);
     turn.answer_text = appendAnswer(data).innerText.trim();
     turn.status = 'received';
-    if (data.kind === 'evidence_audit' || data.kind === 'clarification') return;
+    if (['evidence_audit', 'clarification', 'chat', 'history'].includes(data.kind)) return;
     lastQaAnswer = data.kind === 'workflow' ? data : undefined;
     const firstClaim = data.workflow_result?.verified_claims[0];
     const firstCitation = firstClaim?.evidence_refs[0];

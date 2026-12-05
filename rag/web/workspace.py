@@ -35,6 +35,7 @@ from rag.web.conversation import (audit_evidence, comparison_followup, evidence_
                                   resolve_followup, summarize_evidence)
 from rag.web.comparison_context import (comparison_memory, describe_spec, followup_request, load_history,
                                         prepare_spec, rank_candidates)
+from rag.web.chat import confirms_reference, conversational_reply, is_document_request, is_social, load_turns, lookup_history
 from rag.web.query_router import route_question
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -592,17 +593,42 @@ class Workspace:
                 result = session["draft"]
             return dict(request_ref=request_ref, draft=asdict(result), generation=self.generation_info())
 
-    def ask(self, query, top_k, ids, request_ref, *, previous_request_ref=None, comparison_context=None):
+    def ask(self, query, top_k, ids, request_ref, *, previous_request_ref=None, comparison_context=None,
+            conversation_history=None):
         self._validate_query(query, top_k)
+        turns = None if conversation_history is None else load_turns(conversation_history)
+        if turns is not None:
+            if not isinstance(ids, list):
+                raise ValueError("선택 자료의 형식을 확인하세요.")
+            if recall := lookup_history(query.strip(), turns):
+                message, questions = recall
+                return dict(route="history", result=dict(kind="history", query=query, request_ref=request_ref,
+                    sources=[], elapsed_ms=0, message=message, questions=questions))
+            if (turns and confirms_reference(query.strip())
+                    and turns[-1].kind in ("workflow", "comparison", "criteria_review", "claim_verification")):
+                previous = self._previous_result(previous_request_ref, ids, ("qa",))
+                claims = previous["workflow_result"]["verified_claims"] if previous else []
+                if turns[-1].kind == "workflow" and len(claims) == 1:
+                    job = self.verify(claims[0]["claim_text"], top_k, ids, request_ref)
+                    return dict(route=job["kind"], job_id=job["id"])
+                return dict(route="clarification", result=dict(kind="clarification", query=query,
+                    request_ref=request_ref, sources=[], elapsed_ms=0,
+                    message="앞선 답변 중 어떤 문장이나 수치가 맞는지 확인할까요?"))
         route, text = route_question(query)
-        if route in ("qa", "comparison") and evidence_question(text) is None:
+        audit = evidence_question(text) is not None
+        turn = None
+        if route in ("qa", "comparison") and not audit:
             if comparison_context is not None:
                 turn, history, choice, baseline = load_history(comparison_context)
                 followup = followup_request(text, history, turn=turn)
                 if choice or (followup and (history or route == "comparison" or followup.result_request)):
+                    if turns is not None and not ids:
+                        return self._document_required(query, request_ref)
                     return self._comparison_from_history(query, top_k, ids, request_ref,
                                                          turn, history, followup, choice, baseline)
-                if route == "comparison":
+                if route == "comparison" and (turns is None or is_document_request(text, route, turns)):
+                    if turns is not None and not ids:
+                        return self._document_required(query, request_ref)
                     return self._new_browser_comparison(query, top_k, ids, request_ref, turn)
             else:
                 followup = followup_request(text, [])
@@ -612,6 +638,16 @@ class Workspace:
                         job = self.compare(rewritten, top_k, ids, request_ref, conversation=dict(
                             previous_request_ref=previous_request_ref, effective_query=rewritten, method="comparison_reference"))
                         return dict(route=job["kind"], job_id=job["id"])
+        if turns is not None:
+            direct_chat = is_social(text)
+            qa_followup = (route == "qa" and previous_request_ref and is_followup(text)
+                           and turns and turns[-1].kind == "workflow")
+            if direct_chat or not (audit or qa_followup or is_document_request(text, route, turns)):
+                job = self._submit_review("chat", query, top_k, ids, request_ref,
+                    previous_request_ref=previous_request_ref, chat_context=(turns, direct_chat, route, text, turn))
+                return dict(route=job["kind"], job_id=job["id"])
+            if not ids:
+                return self._document_required(query, request_ref)
         if route == "search":
             return dict(route=route, result=self.search(text, top_k, ids))
         if route == "clarification":
@@ -629,6 +665,11 @@ class Workspace:
     def _comparison_clarification(self, query, request_ref, reason, message, *, candidates=()):
         return dict(route="clarification", result=dict(kind="clarification", request_ref=request_ref, query=query,
             sources=[], elapsed_ms=0, message=message, comparison_context=dict(reason=reason, candidates=list(candidates))))
+
+    @staticmethod
+    def _document_required(query, request_ref):
+        return dict(route="clarification", result=dict(kind="clarification", query=query, request_ref=request_ref,
+            sources=[], elapsed_ms=0, message="어느 자료를 확인할까요? 왼쪽에서 문서를 추가하거나 선택해 주세요."))
 
     def _new_browser_comparison(self, query, top_k, ids, request_ref, turn):
         demos = self._selected_demos(ids)
@@ -739,20 +780,25 @@ class Workspace:
         return self._submit_review("criteria_review", query, top_k, ids, request_ref)
 
     def _submit_review(self, kind, query, top_k, ids, request_ref, *, previous_request_ref=None, audit_pages=None,
-                       conversation=None, resolved_spec=None):
+                       conversation=None, resolved_spec=None, chat_context=None):
         self._validate_query(query, top_k)
         refs = [request_ref] if previous_request_ref is None else [request_ref, previous_request_ref]
         if any(not isinstance(ref, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", ref) for ref in refs):
             raise ValueError("요청 식별자가 올바르지 않습니다.")
-        self._selected_demos(ids)  # Reject archived/unknown IDs before enqueueing.
+        if kind != "chat" or ids:
+            self._selected_demos(ids)  # Reject archived/unknown IDs before enqueueing.
         if self.draft_node is None and kind not in ("summary", "evidence_audit"):
             raise ValueError("왼쪽 모델 설정에서 Ollama 모델을 적용하세요.")
         if kind == "comparison" and self.draft_node.provider != "local":
             raise ValueError("정량 비교는 로컬 Ollama 모델을 사용합니다.")
         with self.lock:
+            chat_key = None
+            if chat_context is not None:
+                turns, *routing = chat_context
+                chat_key = [[asdict(turn) for turn in turns], *routing]
             fingerprint = hashlib.sha256(json.dumps(
                 [kind, query, top_k, ids, self.review_revision, previous_request_ref, conversation,
-                 asdict(resolved_spec) if resolved_spec else None], ensure_ascii=False).encode()).hexdigest()
+                 asdict(resolved_spec) if resolved_spec else None, chat_key], ensure_ascii=False).encode()).hexdigest()
             existing = next((job for job in self.jobs.values() if job.get("request_ref") == request_ref), None)
             if existing:
                 if existing.get("fingerprint") != fingerprint:
@@ -770,11 +816,47 @@ class Workspace:
                 return self.job(key)
         worker = {"qa": self._qa_worker, "comparison": self._comparison_worker,
                   "claim_verification": self._claim_worker, "summary": self._summary_worker,
-                  "criteria_review": self._criteria_worker}[kind]
+                  "criteria_review": self._criteria_worker, "chat": self._chat_worker}[kind]
         context_args = ((previous, previous_request_ref) if kind == "qa"
-                        else (conversation, resolved_spec) if kind == "comparison" else ())
+                        else (conversation, resolved_spec) if kind == "comparison"
+                        else (chat_context, previous, previous_request_ref) if kind == "chat" else ())
         self.qa_pool.submit(worker, key, query, top_k, list(ids), request_ref, *context_args)
         return self.job(key)
+
+    def _chat_worker(self, key, query, top_k, ids, request_ref, context, previous, previous_request_ref):
+        started = time.monotonic()
+        turns, direct, hint, tool_query, turn = context
+        try:
+            self._update_job(key, status="running", stage="대화 내용 확인 중")
+            with self.model_lock:
+                provider = self.draft_node.provider
+                route, answer = conversational_reply(self.draft_node.client, query, turns, direct=direct,
+                                                      documents_selected=bool(ids))
+            if route == "document":
+                if not ids:
+                    answer = self._document_required(query, request_ref)["result"]["message"]
+                elif hint == "comparison" and (len(ids) != 1 or provider != "local" or len(query) > 1000):
+                    answer = "비교할 PDF 한 개를 선택하고 로컬 모델을 연결한 뒤, 두 기간과 항목을 알려주세요."
+                else:
+                    selected = hint if hint in ("comparison", "claim_verification", "summary") else "qa"
+                    self._update_job(key, kind=selected)
+                    if selected == "comparison":
+                        context = dict(original_query=query, turn=turn) if turn else None
+                        return self._comparison_worker(key, query, top_k, ids, request_ref, conversation=context)
+                    if selected == "claim_verification":
+                        if len(tool_query) > 1000:
+                            raise ValueError("Claim is too long")
+                        return self._claim_worker(key, tool_query, top_k, ids, request_ref)
+                    if selected == "summary":
+                        return self._summary_worker(key, query, top_k, ids, request_ref)
+                    return self._qa_worker(key, query, top_k, ids, request_ref, previous, previous_request_ref)
+                route = "clarification"
+            response = dict(kind=route, query=query, request_ref=request_ref, document_ids=ids, sources=[],
+                elapsed_ms=round((time.monotonic() - started) * 1000))
+            response["answer" if route == "chat" else "message"] = answer
+            self._update_job(key, status="completed", stage="대화 완료", result=response)
+        except (OSError, ValueError, TypeError, KeyError):
+            self._update_job(key, status="error", stage="대화 실패", error="모델 응답을 받지 못했어요. 연결 상태를 확인해 주세요.")
 
     def _summary_payload(self, demos, approvals, *, plan_budget=False):
         summaries = []

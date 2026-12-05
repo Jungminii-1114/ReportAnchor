@@ -269,6 +269,73 @@ d=pymupdf.open();p=d.new_page();p.insert_text((60,80),'Project Aurora budget 200
         self.assertEqual(data["sources"], [])
         model.assert_not_called()
 
+    def test_history_lookup_recalls_question_before_the_named_turn_without_documents_or_model(self):
+        first = "2024년과 2025년 경상운영비를 비교해줘."
+        history = [dict(query=first, kind="comparison"),
+                   dict(query="혹시 2026년도 경상운영비도 있나?", kind="workflow")]
+        with patch.object(self.generator.client, "chat") as model, patch.object(self.manager, "_inputs") as inputs:
+            routed = self.manager.ask("내가 2026년도 경상운영비 물어보기 전에 뭘 물어봤더라?", 3, [],
+                                      "recall", conversation_history=history)
+        self.assertEqual(routed["route"], "history")
+        self.assertEqual(routed["result"]["questions"], [first])
+        self.assertEqual(routed["result"]["sources"], [])
+        model.assert_not_called()
+        inputs.assert_not_called()
+
+    def test_general_chat_can_use_history_without_a_document_index(self):
+        history = [dict(query="내 별명은 별빛이야.", kind="chat", answer="별빛이라고 부를게요.")]
+        model_output = ['{"route":"chat","answer":""}', "별빛이라고 하셨어요."]
+        with patch.object(self.generator.client, "chat", side_effect=model_output) as model, \
+                patch.object(self.manager, "_inputs") as inputs:
+            job = self.manager.ask("내 별명은 뭐였지?", 3, [], "nickname", conversation_history=history)
+            result = self.wait(job["job_id"])["result"]
+        self.assertEqual(result["kind"], "chat")
+        self.assertEqual(result["answer"], "별빛이라고 하셨어요.")
+        sent = json.loads(model.call_args.args[0][-1]["content"])
+        self.assertEqual(sent["history"], [{"user": history[0]["query"], "assistant": history[0]["answer"], "kind": "chat"}])
+        self.assertEqual(model.call_count, 2)
+        self.assertIn("response_format", model.call_args_list[0].kwargs)
+        self.assertNotIn("response_format", model.call_args_list[1].kwargs)
+        inputs.assert_not_called()
+
+    def test_clear_greeting_uses_one_conversational_call_without_search(self):
+        with patch.object(self.generator.client, "chat", return_value="안녕하세요! 무엇을 도와드릴까요?") as model, \
+                patch.object(self.manager, "_inputs") as inputs:
+            job = self.manager.ask("안녕하세요!", 3, [self.seed_id], "chat_greeting",
+                                   conversation_history=[])
+            result = self.wait(job["job_id"])["result"]
+        self.assertEqual(result["kind"], "chat")
+        self.assertEqual(result["answer"], "안녕하세요! 무엇을 도와드릴까요?")
+        model.assert_called_once()
+        self.assertNotIn("response_format", model.call_args.kwargs)
+        inputs.assert_not_called()
+
+    def test_explicit_and_model_routed_document_queries_keep_the_qa_workflow(self):
+        history = []
+        docs = [self.seed_id]
+        with patch.object(self.manager, "_qa_worker") as tool:
+            routed = self.manager.ask("이 문서에서 budget이 얼마야?", 3, docs, "explicit", conversation_history=history)
+            self.assertEqual(routed["route"], "qa")
+        with patch.object(self.generator.client, "chat", side_effect=lambda *a, **kw:
+                '{"route":"document","answer":""}' if a else self.model(**kw)):
+            routed = self.manager.ask("budget 금액은?", 3, docs, "classify", conversation_history=history)
+            final = self.wait(routed["job_id"])
+        self.assertEqual(final["kind"], "qa")
+        self.assertEqual(final["result"]["kind"], "workflow")
+        self.assertTrue(final["result"]["sources"])
+
+    def test_history_uncertainty_and_missing_document_do_not_search(self):
+        history = [dict(query="2026년 경상운영비는?", kind="workflow"),
+                   dict(query="혹시 2026년도 경상운영비도 있나?", kind="workflow")]
+        with patch.object(self.generator.client, "chat") as model, patch.object(self.manager, "_inputs") as inputs:
+            recall = self.manager.ask("내가 2026년도 경상운영비 물어보기 전에 뭘 물어봤더라?", 3, [],
+                                      "multiple", conversation_history=history)
+            missing = self.manager.ask("이 PDF 전체를 요약해줘.", 3, [], "missing-pdf", conversation_history=history)
+        self.assertEqual(len(recall["result"]["questions"]), 2)
+        self.assertEqual(missing["route"], "clarification")
+        model.assert_not_called()
+        inputs.assert_not_called()
+
     def test_search_never_calls_model(self):
         with patch.object(self.generator.client,"chat") as model:
             result=self.manager.search("budget",3,[self.seed_id])
