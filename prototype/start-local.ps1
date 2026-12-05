@@ -23,9 +23,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path   # prototype/
+$RepoRoot = Split-Path -Parent $Root                       # repo root
 $Frontend = Join-Path $Root 'frontend'                     # prototype/frontend
 $Backend = Join-Path $Root 'backend'                       # prototype/backend
-$Python = Join-Path $Backend '.venv\Scripts\python.exe'
+$Python = Join-Path $RepoRoot '.venv\Scripts\python.exe'
 $Url = "http://127.0.0.1:$Port"
 $HealthUrl = "$Url/api/health"
 
@@ -73,16 +74,19 @@ if ($RebuildFrontend -or -not (Test-Path $IndexHtml)) {
     }
 }
 
-# 2. 백엔드 가상환경
+# 2. 루트 Python 3.13 가상환경 (uv)
 if (-not (Test-Path $Python)) {
     if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
         throw 'uv를 찾을 수 없습니다. uv를 설치한 뒤 다시 실행하세요.'
     }
-    Push-Location $Backend
+    Push-Location $RepoRoot
+    $PreviousLinkMode = $env:UV_LINK_MODE
+    $env:UV_LINK_MODE = 'copy'
     try {
-        Write-Host '백엔드 의존성을 설치합니다 (uv sync)...'
-        Invoke-Checked 'uv sync' { uv sync }
+        Write-Host '루트 Python 3.13 환경을 설치합니다 (uv sync --locked)...'
+        Invoke-Checked 'uv sync --locked' { uv sync --locked }
     } finally {
+        $env:UV_LINK_MODE = $PreviousLinkMode
         Pop-Location
     }
 }
