@@ -35,8 +35,14 @@ _DOCUMENT_REFERENCE = re.compile(
     r"|원문(?:에서|에|으로|과|\s*근거)|\bp[.]\s*\d+|\d+\s*(?:쪽|페이지)",
     re.IGNORECASE,
 )
-_REPORT_METRIC = re.compile(r"경상\s*운영비|연구\s*직접비|조달\s*재원|출연금|수탁\s*사업비|경영\s*관리비")
-_METRIC_LOOKUP = re.compile(r"\d{4}\s*년|얼마|몇\s*(?:원|백만원|억|건|명)|총액|증감|증가율|비교")
+# Numbers, changes, comparisons and criteria come from the selected documents, whatever the metric is called.
+_FACT_LOOKUP = re.compile(
+    r"(?<!\d)(?:19|20)\d{2}\s*년|[’'‘]\d{2}\s*년|얼마|몇\s*(?:원|백만\s*원|억|건|명|개|퍼센트|%|배)"
+    r"|\d[\d,.]*\s*(?:원|백만\s*원|억|%|퍼센트|건|명)|총액|금액|예산|증감|증가|감소|늘었|줄었|비율|퍼센트"
+    r"|비교|차이|차액|기준|충족|이상|이하|초과|미만"
+)
+# Routes that always need retrieval and verification; only a plain "qa" route may turn out to be small talk.
+_DOCUMENT_ROUTES = {"search", "criteria_review", "clarification", "comparison", "claim_verification"}
 _REFERENCE_CONFIRMATION = re.compile(
     r"(?:그게|그거|그\s*(?:내용|말|수치)(?:이|가)?|방금\s*(?:답변|설명|말)(?:이|가)?)\s*"
     r"(?:맞아(?:요)?|맞지|맞나요|사실이야)[?？.!\s]*"
@@ -110,9 +116,9 @@ def confirms_reference(query):
 
 
 def is_document_request(query, route, turns):
-    if route in ("search", "criteria_review", "clarification"):
+    if route in _DOCUMENT_ROUTES:
         return True
-    if _DOCUMENT_REFERENCE.search(query) or (_REPORT_METRIC.search(query) and _METRIC_LOOKUP.search(query)):
+    if _DOCUMENT_REFERENCE.search(query) or _FACT_LOOKUP.search(query):
         return True
     return route == "summary" and not turns
 
