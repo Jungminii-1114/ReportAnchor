@@ -557,11 +557,26 @@ function answerHeader(article, label, cls, elapsed) {
     element('span', `${(elapsed / 1000).toFixed(1)}s`, 'answer-time'));
   article.append(heading);
 }
+function comparisonValueText(value) {
+  const raw = value.raw_value_text;
+  return raw + (value.raw_unit && !raw.replace(/\)$/, '').endsWith(value.raw_unit) ? value.raw_unit : '');
+}
 function comparisonConclusion(result, years, inherited) {
   const computed = result.calculations.filter(calc => calc.status === 'computed');
   if (!computed.length) {
-    if (result.outcome === 'comparison_confirmed') {
-      return `원문에서 두 해의 ${result.spec.metric} 수치를 확인했어요.`;
+    if (result.outcome === 'comparison_confirmed' && result.verified_values.length === 2) {
+      const [first, second] = [...result.verified_values].sort((a, b) => years.get(a.target_id) - years.get(b.target_id));
+      const firstYear = years.get(first.target_id);
+      const secondYear = years.get(second.target_id);
+      const prefix = inherited ? '앞서 비교한 ' : '';
+      const amounts = `${comparisonValueText(first)}(${firstYear}년), ${comparisonValueText(second)}(${secondYear}년)`;
+      const normalized = first.converted_unit && first.converted_unit === second.converted_unit;
+      const sameUnit = normalized || (first.raw_unit && first.raw_unit === second.raw_unit);
+      const [a, b] = [first, second].map(value => Number(
+        (normalized ? value.converted_decimal_str : value.parsed_decimal_str) ?? NaN));
+      const direction = sameUnit && Number.isFinite(a) && Number.isFinite(b) && a !== b
+        ? ` ${secondYear}년 수치가 ${firstYear}년보다 더 ${b > a ? '높아요' : '낮아요'}.` : '';
+      return `${prefix}${result.spec.metric} 수치는 ${amounts}으로 나와요.${direction}`;
     }
     if (result.outcome === 'calculation_not_applicable') return '두 해의 수치는 확인했어요.';
     if (result.verified_values.length === 2) return '두 해의 수치는 찾았어요. 다만 비교 결과는 확정하기 어려워요.';
@@ -627,7 +642,7 @@ function appendComparison(article, data) {
   const citedPages = new Set();
   result.verified_values.forEach(value => {
     const row = element('div', undefined, 'verified-claim');
-    const raw = value.raw_value_text + (value.raw_unit && !value.raw_value_text.replace(/\)$/, '').endsWith(value.raw_unit) ? ' ' + value.raw_unit : '');
+    const raw = comparisonValueText(value);
     const basis = value.anchors?.aggregation_total ? ' · 지출계획 합계 확인' : '';
     row.append(element('p', `${targets.get(value.target_id)}년 ${result.spec.metric} · ${raw}${basis}`));
     const source = data.sources.find(item => item.target_id === value.target_id);

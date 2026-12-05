@@ -598,8 +598,8 @@ class Workspace:
         if route in ("qa", "comparison") and evidence_question(text) is None:
             if comparison_context is not None:
                 turn, history, choice, baseline = load_history(comparison_context)
-                followup = followup_request(text, history)
-                if choice or (followup and (history or route == "comparison")):
+                followup = followup_request(text, history, turn=turn)
+                if choice or (followup and (history or route == "comparison" or followup.result_request)):
                     return self._comparison_from_history(query, top_k, ids, request_ref,
                                                          turn, history, followup, choice, baseline)
                 if route == "comparison":
@@ -668,6 +668,10 @@ class Workspace:
             recent = [record for record, _, _ in ranked if record.turn == turn - 1]
             if followup.explicitly_previous and recent:
                 chosen = recent[0]
+            elif (followup.result_request and followup.explicitly_previous
+                  and any(record.turn == turn - 1 for record in history)):
+                return self._comparison_clarification(query, request_ref, "context_unavailable",
+                    "방금 비교한 문서가 검색 범위에 없어요. 해당 문서를 다시 선택해 주세요.")
             elif len(ranked) == 1:
                 chosen = ranked[0][0]
             else:

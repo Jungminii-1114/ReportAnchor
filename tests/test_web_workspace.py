@@ -407,6 +407,43 @@ d=pymupdf.open();p=d.new_page();p.insert_text((60,80),'Project Aurora budget 200
         self.assertEqual(spec.baseline_source, "explicit")
         self.assertEqual(spec.constraints[0].value, "백만원")
 
+    def test_comparison_result_followup_resumes_the_immediately_previous_comparison(self):
+        scope = [self.seed_id]
+        query = "아니 그래서 비교만 하지 말고 너가 비교한 결과를 말을 해줘야지 "
+        history = dict(turn=3, records=[self.comparison_record("older", 1, "인건비"),
+                                       self.comparison_record("previous", 2, baseline=None)])
+        with patch.object(self.manager, "compare", return_value=dict(kind="comparison", id="job")) as compare:
+            result = self.manager.ask(query, 3, scope, "explain", comparison_context=history)
+        self.assertEqual(result["route"], "comparison")
+        self.assertEqual(compare.call_args.kwargs["resolved_spec"].metric, "경상운영비")
+        self.assertEqual(compare.call_args.kwargs["resolved_spec"].operations, [])
+        self.assertEqual(compare.call_args.kwargs["conversation"]["previous_request_ref"], "previous")
+
+    def test_unqualified_result_question_only_inherits_an_immediate_comparison(self):
+        scope = [self.seed_id]
+        query = "그래서 결과가 뭐야?"
+        history = dict(records=[self.comparison_record("earlier", 1)])
+        with patch.object(self.manager, "compare", return_value=dict(kind="comparison", id="compare-job")) as compare, \
+                patch.object(self.manager, "qa", return_value=dict(kind="qa", id="qa-job")):
+            now = self.manager.ask(query, 3, scope, "now", comparison_context=dict(history, turn=2))
+            later = self.manager.ask(query, 3, scope, "later", comparison_context=dict(history, turn=4))
+            new = self.manager.ask("2025년 감사 결과를 설명해줘.", 3, scope, "new",
+                                   comparison_context=dict(history, turn=2))
+        self.assertEqual(now["route"], "comparison")
+        self.assertEqual(later["route"], "qa")
+        self.assertEqual(new["route"], "qa")
+        compare.assert_called_once()
+
+    def test_result_followup_does_not_substitute_a_comparison_from_a_different_turn(self):
+        other = self.upload()
+        history = dict(turn=3, records=[self.comparison_record("older", 1),
+                       self.comparison_record("latest", 2, key=other)])
+        with patch.object(self.manager, "compare") as compare:
+            result = self.manager.ask("방금 비교한 결과를 설명해줘.", 3, [self.seed_id], "result",
+                                      comparison_context=history)
+        self.assertEqual(result["result"]["comparison_context"]["reason"], "context_unavailable")
+        compare.assert_not_called()
+
     def test_comparison_ema_changes_display_order_and_asks_before_selecting(self):
         queryset = "아까 비교한 건 몇 퍼센트였어?"
         scope = [self.seed_id]
