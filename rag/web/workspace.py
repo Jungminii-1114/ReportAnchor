@@ -670,7 +670,7 @@ class Workspace:
                 chosen = ranked[0][0]
             else:
                 return self._comparison_clarification(query, request_ref, "comparison_choice_required",
-                    "어느 비교를 이어갈까요?", candidates=candidates)
+                    "앞에서 두 가지 이상 비교했어요. 아래에서 어떤 항목을 다시 볼지 골라 주세요.", candidates=candidates)
 
         if baseline is not None and baseline not in chosen.years:
             raise ValueError("기준연도는 비교 기간에 포함되어야 합니다.")
@@ -680,7 +680,7 @@ class Workspace:
             options = [dict(next(c for c in candidates if c["ref"] == chosen.request_ref), baseline_year=year)
                        for year in chosen.years]
             return self._comparison_clarification(query, request_ref, "baseline_required",
-                "증감 계산에 사용할 기준연도를 골라 주세요.", candidates=options)
+                "어느 해를 기준으로 볼까요? 기준연도를 골라 주시면 계산해 볼게요.", candidates=options)
         job = self.compare(query, top_k, [key], request_ref, resolved_spec=spec, conversation=dict(
             original_query=query, turn=turn, method="comparison_reference", storage="request",
             previous_request_ref=chosen.request_ref, effective_query=describe_spec(spec),

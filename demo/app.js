@@ -552,6 +552,39 @@ function answerHeader(article, label, cls, elapsed) {
     element('span', `${(elapsed / 1000).toFixed(1)}s`, 'answer-time'));
   article.append(heading);
 }
+function comparisonConclusion(result, years, inherited) {
+  const computed = result.calculations.filter(calc => calc.status === 'computed');
+  if (!computed.length) {
+    if (result.outcome === 'comparison_confirmed') {
+      return `원문에서 두 해의 ${result.spec.metric} 수치를 확인했어요.`;
+    }
+    if (result.outcome === 'calculation_not_applicable') return '두 해의 수치는 확인했어요.';
+    if (result.verified_values.length === 2) return '두 해의 수치는 찾았어요. 다만 비교 결과는 확정하기 어려워요.';
+    if (result.verified_values.length === 1) return '한 해의 수치만 확인할 수 있었어요.';
+    return '';
+  }
+  const difference = computed.find(calc => calc.operation === 'difference');
+  const rate = computed.find(calc => calc.operation === 'percent_change');
+  const first = difference || rate;
+  const [compared, baseline] = first.operand_target_ids.map(id => years.get(id));
+  const subject = `${baseline}년 대비 ${compared}년 ${result.spec.metric} 수치`;
+  const intro = inherited ? '앞서 비교한 ' : '';
+  const firstValue = first.display_value.replace(/^[-+]/, '') + first.unit;
+  const signed = Number(first.display_value);
+  let sentence;
+  if (signed === 0 && first.operation === 'percent_change') {
+    sentence = `${intro}${subject}의 증감률은 ${first.display_value}%예요.`;
+  } else if (signed === 0) {
+    sentence = `${intro}${subject}에 변화가 없었어요.`;
+  } else {
+    sentence = `${intro}${subject}가 ${firstValue} ${signed < 0 ? '줄었어요' : '늘었어요'}.`;
+  }
+  if (difference && rate) {
+    const label = Number(rate.display_value) < 0 ? '감소율' : signed > 0 ? '증가율' : signed < 0 ? '감소율' : '증감률';
+    sentence += ` ${label}은 ${rate.display_value.replace(/^[-+]/, '')}%예요.`;
+  }
+  return sentence;
+}
 function appendComparison(article, data) {
   const result = data.comparison_result;
   const titles = {comparison_confirmed:'비교 확인', needs_clarification:'추가 확인', unsupported_comparison:'지원 범위 밖',
@@ -559,13 +592,16 @@ function appendComparison(article, data) {
     partial_calculation:'일부 계산 완료', calculation_not_applicable:'계산 조건 불충족'};
   const complete = result.outcome === 'comparison_confirmed';
   answerHeader(article, titles[result.outcome] || '실행 오류', result.status === 'error' ? 'error' : complete ? '' : 'partial', data.elapsed_ms);
-  const clarification = {document:'비교할 PDF 한 개를 지정해 주세요.', metric:'어떤 지표를 비교할까요?',
-    period:'비교할 두 연도를 알려주세요.', baseline_target:'증감률이나 차이의 계산 기준이 되는 연도를 알려주세요.'};
+  const targets = new Map((result.spec?.targets || []).map(target => [target.target_id, target.period.value]));
+  const conclusion = comparisonConclusion(result, targets, data.conversation?.method === 'comparison_reference');
+  if (conclusion) article.append(element('p', conclusion, 'verified-claim comparison-answer'));
+  const clarification = {document:'어느 PDF에서 비교할까요? 자료 하나를 골라 주세요.', metric:'어떤 항목을 비교할까요?',
+    period:'어느 두 해를 비교할까요?', baseline_target:'어느 해를 기준으로 증감액이나 증감률을 계산할까요?'};
   const unsupported = {cross_document:'여러 문서 간 비교', multiple_metrics:'여러 지표의 동시 비교',
     more_than_two_periods:'세 기간 이상의 추이', causal_analysis:'변동 원인 분석', qualitative_comparison:'정성 비교',
     unsupported_period:'연도 외 기간 비교', unsupported_operation:'지원 범위 밖의 연산'};
-  const reasons = {VALUE_NATURE_UNKNOWN:'두 값이 같은 예산·실적 기준인지 확인하기 어렵습니다.',
-    AGGREGATION_SCOPE_UNKNOWN:'두 값의 집계 범위가 같은지 확인하기 어렵습니다.',
+  const reasons = {VALUE_NATURE_UNKNOWN:'두 수치가 모두 예산인지, 실적이 섞여 있는지 확인이 필요해요.',
+    AGGREGATION_SCOPE_UNKNOWN:'두 수치가 같은 범위를 합산한 값인지 확인이 필요해요.',
     VALUE_OR_HEADER_UNCONFIRMED:'값과 연도를 연결할 근거가 부족합니다.',
     VALUE_NOT_FOUND:'관련 값의 원문 근거를 찾지 못했습니다.', UNIT_UNKNOWN:'정확한 단위를 확인하기 어렵습니다.',
     UNIT_INCOMPATIBLE:'두 값의 단위 종류가 다릅니다.', CONFLICTING_UNIT:'서로 다른 단위 표기가 확인됐습니다.',
@@ -578,8 +614,12 @@ function appendComparison(article, data) {
     VALUE_NOT_VERIFIED:'값을 원문과 대조해 확인하지 못했습니다.', VALUE_CONTRADICTED:'값 주장이 원문 근거와 충돌합니다.'};
   result.missing_fields.forEach(field => article.append(element('p', clarification[field] || field, 'verified-claim')));
   if (result.unsupported_reasons.length) article.append(element('p',
-    result.unsupported_reasons.map(reason => unsupported[reason] || reason).join(' · '), 'unconfirmed-box'));
-  const targets = new Map((result.spec?.targets || []).map(target => [target.target_id, target.period.value]));
+    `한 PDF 안에서 같은 항목의 두 해 수치를 비교할 수 있어요. 이번 요청에서 지원하기 어려운 작업은 ${result.unsupported_reasons.map(reason => unsupported[reason] || reason).join(', ')}이에요.`,
+    'unconfirmed-box'));
+  const details = element('details', undefined, 'run-details');
+  details.append(element('summary', '계산과 원문 자세히 보기'));
+  const mainCitations = element('div', undefined, 'citation-row');
+  const citedPages = new Set();
   result.verified_values.forEach(value => {
     const row = element('div', undefined, 'verified-claim');
     const raw = value.raw_value_text + (value.raw_unit && !value.raw_value_text.replace(/\)$/, '').endsWith(value.raw_unit) ? ' ' + value.raw_unit : '');
@@ -589,22 +629,31 @@ function appendComparison(article, data) {
     if (source) {
       const citations = element('div', undefined, 'citation-row');
       addCitation(citations, source.chunk_id, data, source); row.append(citations);
+      const key = JSON.stringify([source.document_key, source.pages]);
+      if (!citedPages.has(key)) {
+        addCitation(mainCitations, source.chunk_id, data, source);
+        citedPages.add(key);
+      }
     }
-    article.append(row);
+    details.append(row);
   });
-  if (result.formula_display) article.append(element('p', `계산 기준 · ${result.formula_display}`, 'answer-footnote'));
+  if (mainCitations.childElementCount) article.append(mainCitations);
+  if (result.formula_display) details.append(element('p', `계산 기준 · ${result.formula_display}`, 'answer-footnote'));
   result.calculations.forEach(calc => {
     const name = calc.operation === 'difference' ? '차이' : '증감률';
-    const desc = calc.status === 'computed' ? `${calc.display_value}${calc.unit}`
-      : (calc.reason === 'baseline_zero' ? '기준값이 0이라 계산할 수 없습니다.' : '기준값이 음수라 계산을 보류합니다.');
-    article.append(element('p', `${name} · ${desc}`, 'verified-claim'));
+    if (calc.status === 'computed') {
+      details.append(element('p', `${name} · ${calc.display_value}${calc.unit}`, 'verified-claim'));
+    } else {
+      const why = calc.reason === 'baseline_zero' ? '기준값이 0이라' : '기준값이 음수라';
+      article.append(element('p', `${why} ${name} 계산을 보류했어요.`, 'verified-claim'));
+    }
   });
   (result.reported_changes || []).forEach((change, index) => {
     const row = element('div', undefined, change.matches ? 'verified-claim' : 'unconfirmed-box contradicted');
     row.append(element('p', `원문 표기 ${change.reported_text} · 같은 자릿수로 계산 ${change.calculation_at_reported_precision}`));
     const source = data.sources.find(item => item.reported_change === index);
     if (source) addCitation(row, source.chunk_id, data, source);
-    article.append(row);
+    details.append(row);
   });
   const issues = [...new Set(result.issues.map(issue => reasons[issue.code] || issue.code))];
   if (issues.length) article.append(element('p', issues.join(' '), 'unconfirmed-box'));
@@ -612,6 +661,8 @@ function appendComparison(article, data) {
     article.append(element('p', '실행 중 오류가 발생했습니다. 모델 상태와 실행 상세를 확인하세요.', 'unconfirmed-box contradicted'),
       element('p', result.errors.map(error => `${error.node} · ${error.error_code}`).join(' · '), 'answer-footnote'));
   }
+  appendReviewSources(details, data);
+  if (details.childElementCount > 1) article.append(details);
 }
 
 function appendDocumentSummary(article, data) {
@@ -680,7 +731,7 @@ function appendAnswer(data) {
       button.dataset.documentKey = item.document_key;
       const conditions = [`${item.years.join('년 · ')}년`, item.baseline_year && `${item.baseline_year}년 기준`,
         ...item.constraints.map(constraint => constraint.value)].filter(Boolean).join(' / ');
-      button.append(element('strong', `${item.title} · ${item.metric}`), element('p', conditions));
+      button.append(element('strong', item.metric), element('p', `${item.title} · ${conditions}`));
       button.addEventListener('click', () => ask(data.query, {
         choice:item.ref,
         ...(comparison.reason === 'baseline_required' ? {baseline_year:item.baseline_year} : {}),
@@ -720,7 +771,6 @@ function appendAnswer(data) {
     }
   } else if (data.kind === 'comparison') {
     appendComparison(article, data);
-    appendReviewSources(article, data);
   } else if (data.kind === 'workflow') {
     const result = data.workflow_result;
     const label = result.status === 'error' ? '실행 오류' : result.outcome === 'partial_answer' ? '부분 답변'
@@ -774,7 +824,8 @@ function appendAnswer(data) {
       : data.conversation.method === 'comparison_reference' && data.conversation.document_title
         ? `${data.conversation.document_title}의 앞선 비교를 이어갔어요 · ${data.conversation.effective_query}`
         : `직전 대화를 이어 이렇게 처리했어요 · ${data.conversation.effective_query}`;
-    article.insertBefore(element('p', note, 'answer-footnote'), article.children[1] ?? null);
+    if (data.kind === 'comparison') details.append(element('p', note, 'answer-footnote'));
+    else article.insertBefore(element('p', note, 'answer-footnote'), article.children[1] ?? null);
   }
   const labels = {n01:'관련 근거 검색',n02:'원문 문맥 연결',n04:'답변 초안',n03:'주장·근거 대조',n04_revision:'모순 주장 1회 보정',n03_recheck:'수정 주장 재검증', n07:'비교 기준 정리', n08:'비교 가능성 검사', n09:'비교 값과 계산'};
   Object.entries(data.trace || {n01:data.retrieval,n02:data.source_context}).forEach(([key,result]) => {
