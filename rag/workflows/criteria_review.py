@@ -18,7 +18,7 @@ from langgraph.graph import START, END, StateGraph
 from rag.contracts import (
     ClaimVerification, ContextExpansionConfig, CriteriaReviewResult, CriteriaReviewTask,
     CriteriaSet, CriterionExecutionError, CriterionFinding, CriterionVerdict, DocumentRef,
-    EvidenceBundle, EvidenceSource, NodeResult, RetrievalCandidate, RetrievalCandidates, RetrievalRequest,
+    DraftClaim, EvidenceBundle, EvidenceSource, NodeResult, RetrievalCandidate, RetrievalCandidates, RetrievalRequest,
     ReviewDraft, ReviewedCondition, ReviewedCriterion, StepDiagnostic, VerificationReport, Verdict, UnprocessedCriterion,
 )
 from rag.llm.ollama_client import OllamaClient
@@ -26,6 +26,7 @@ from rag.nodes._criteria_support import (
     MAX_CRITERIA, MAX_CRITERION_CHARS, aggregate, failure, text, validate_bundle, validate_criterion,
 )
 from rag.nodes._numeric_criteria import compare_condition, restates_requirement
+from rag.nodes._source_amounts import verify_source_amount
 from rag.nodes.structure_criteria import StructureCriteriaNode
 from rag.nodes.evaluate_criterion import EvaluateCriterionNode, claim_id_for, grounding_draft_claim
 from rag.nodes.get_source_context import build_chunk_lookup, get_source_context, load_block_lookup
@@ -52,10 +53,21 @@ def _contract_failure():
                    "요청·기준·조건·문서 범위·근거 참조 계약을 확인하세요.")
 
 
+def _quote_refs(item, start, end, *, verified=False):
+    refs = []
+    for span in item.context_spans:
+        left, right = max(start, span.context_start), min(end, span.context_end)
+        if left < right:
+            offset = span.source_start - span.context_start
+            refs.append(dict(block_id=span.block_id, start_offset=left + offset, end_offset=right + offset,
+                             source_locator=deepcopy(span.source_locator), verified_anchor=verified))
+    return refs
+
+
 class CriteriaReviewWorkflow:
     def __init__(self, retriever, chunk_lookup, block_lookup, client: OllamaClient, *,
                  structure_node=None, evaluation_node=None, verifier=None, top_k=3,
-                 retrieval_profile="bm25-baseline-v1", context_profiles=None):
+                 retrieval_profile="bm25-baseline-v1", context_profiles=None, human_approvals=None):
         if type(top_k) is not int or not 1 <= top_k <= 20:
             raise ValueError("top_k는 1~20 정수여야 합니다.")
         self.retriever, self.chunk_lookup, self.block_lookup = retriever, chunk_lookup, block_lookup
@@ -64,6 +76,7 @@ class CriteriaReviewWorkflow:
         self.evaluation_node = (evaluation_node if evaluation_node is not None
                                 else EvaluateCriterionNode(client, prefer_explicit_numeric=True))
         self.verifier = verifier if verifier is not None else VerifyGroundingNode(client)
+        self.human_approvals = human_approvals
         self.top_k, self.retrieval_profile = top_k, retrieval_profile
         self.context_profiles = (dict(context_profiles) if context_profiles is not None else
                                  {"fixed-context-v1": ContextExpansionConfig()})
@@ -165,7 +178,7 @@ class CriteriaReviewWorkflow:
         t = state["task"]
         r = _checked(get_source_context(state["n01"].data, self.chunk_lookup, self.block_lookup,
             document_scope=t.document_scope, config=self.context_profiles[t.context_profile],
-            context_profile_ref=t.context_profile), EvidenceBundle, t.request_ref)
+            context_profile_ref=t.context_profile, human_approvals=self.human_approvals), EvidenceBundle, t.request_ref)
         if r.status != "error":
             try:
                 validate_bundle(self.verifier.client, t.request_ref, r.data)
@@ -231,8 +244,7 @@ class CriteriaReviewWorkflow:
             record["n03"] = r
         return {"records": records}
 
-    @staticmethod
-    def _verify_numeric(request_ref, record):
+    def _verify_numeric(self, request_ref, record):
         """Recheck the exact criterion against the original cited chunks and stored quote offsets."""
         criterion = record["criterion"]
         findings = record["n06"].data.conditions
@@ -255,7 +267,18 @@ class CriteriaReviewWorkflow:
                 verdict, reason = Verdict.SUPPORTED, comparison.reason
             else:
                 verdict, reason = Verdict.CONTRADICTED, "원문값을 같은 기준과 비교한 결과가 판정과 다릅니다."
-            checks.append(ClaimVerification(finding.claim_id, verdict, reason, list(finding.evidence_refs)))
+            source_refs = {}
+            if verdict == Verdict.SUPPORTED:
+                if comparison.table_source:
+                    chunk_id, start, end = comparison.table_source
+                    source_refs = {chunk_id: _quote_refs(items[chunk_id], start, end, verified=True)}
+                else:
+                    proof = verify_source_amount(
+                        DraftClaim(finding.claim_id, comparison.fact, list(finding.evidence_refs)),
+                        evidence, self.block_lookup)
+                    if proof and proof.verdict == Verdict.SUPPORTED:
+                        source_refs = proof.source_refs
+            checks.append(ClaimVerification(finding.claim_id, verdict, reason, list(finding.evidence_refs), source_refs))
         return NodeResult("success", VerificationReport(request_ref, checks), {
             "verify_numeric_criteria": StepDiagnostic("success", count=len(checks)),
         }, None)
@@ -277,7 +300,8 @@ class CriteriaReviewWorkflow:
         if numeric.verdict != proposal.verdict:
             return hold, None, f"{numeric.fact} 이 값과 모델의 판정이 일치하지 않아 보류했다."
         # 값은 원문에서 코드로 읽은 사실이며, 모델이 기준만 되풀이했으면 그 사실로 대신한다.
-        return proposal.verdict, numeric.fact if restated else proposal.claim_text, f"{check.reason} {numeric.reason}"
+        reason = " ".join(dict.fromkeys((check.reason.strip(), numeric.reason.strip())))
+        return proposal.verdict, numeric.fact if restated else proposal.claim_text, reason
 
     def _assemble(self, state):
         t = state["task"]
@@ -307,7 +331,9 @@ class CriteriaReviewWorkflow:
             n01, n02, n06, n03 = (record.get(name) for name in ("n01", "n02", "n06", "n03"))
             bundle = n02.data if n02 is not None and n02.status != "error" else None
             sources = {e.chunk_id: e for e in bundle.evidence_items} if bundle else {}
-            incomplete |= any(e.context_truncated for e in sources.values())
+            if n02:
+                incomplete |= any(step.excluded_refs for name, step in n02.diagnostics.items()
+                                  if name == "context_budget")
             proposals = {f.condition_id: f for f in n06.data.conditions} if n06 and n06.status != "error" else {}
             checks = {check.claim_id: check for check in n03.data.checks} if n03 and n03.status != "error" else {}
             if n01.status != "error" and not n01.data.candidates: safe = True
@@ -337,9 +363,20 @@ class CriteriaReviewWorkflow:
                                                                            [sources[ref] for ref in refs])
                         else: reason = "판정과 근거 연결을 확인하지 못했다: " + check.reason
                     else: reason = "N-03 근거 검증 실행을 완료하지 못해 판정을 보류했다."
+                result_sources = []
+                for ref in refs:
+                    item = sources[ref]
+                    if check and check.source_refs:
+                        source_refs = check.source_refs.get(ref, [])
+                    else:
+                        source_refs = [source for quote in proposal.quotes if quote.chunk_id == ref
+                                       for source in _quote_refs(item, quote.context_start, quote.context_end)]
+                        source_refs = source_refs or item.source_refs
+                    if source_refs:
+                        result_sources.append(EvidenceSource(item.chunk_id, item.document_id, item.document_version,
+                            deepcopy(source_refs), item.context_truncated, item.review_required))
                 reviewed.append(ReviewedCondition(condition.condition_id, claim_id, verdict, proposed,
-                    reason, verified_text, refs, deepcopy(proposal.quotes) if proposal else [], [EvidenceSource(s.chunk_id, s.document_id, s.document_version,
-                        deepcopy(s.source_refs), s.context_truncated, s.review_required) for s in (sources[ref] for ref in refs)], deepcopy(check)))
+                    reason, verified_text, refs, deepcopy(proposal.quotes) if proposal else [], result_sources, deepcopy(check)))
             findings.append(ReviewedCriterion(c.criterion_id, c.input_index, c.original_text, c.operator,
                                               aggregate(c.operator, [v.verdict for v in reviewed]), reviewed))
         status = "error" if errors and not safe else "partial" if errors or partial else "success"

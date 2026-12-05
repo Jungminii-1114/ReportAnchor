@@ -26,6 +26,11 @@ from rag.nodes._numeric_criteria import explicit_numeric_limits
 # 측정 척도 없이 좋고 나쁨만 요구하는 기준. '우수 등급'처럼 척도가 적힌 기준은 제외한다.
 _NO_SCALE = re.compile(r"(?:우수|양호|적절|적정|충분|효과적|탁월|바람직|훌륭|뛰어나|원활|합리적)"
                        r"(?:하|해|한|해야|하여야|이어야|여야|어야|이다|함)[가-힣]*(?:\s*(?:한다|합니다|함))?[.]?\s*$")
+_THRESHOLD_WITHOUT_SUBJECT = re.compile(
+    r"[\d,.]+\s*(?:백만\s*원|천\s*원|억\s*원|원|%|건|명|개)\s*"
+    r"(?:(?:이상|이하|초과|미만)인지|(?:을|를)?\s*(?:넘는지|웃도는지|밑도는지))\s*"
+    r"(?:검토해|확인해|알려|판정해)\s*(?:줘|주세요|줄래요?)?[.!?？]*"
+)
 
 
 class StructureCriteriaNode:
@@ -82,6 +87,9 @@ class StructureCriteriaNode:
                 operator, parts = limits
                 rows.append(dict(input_index=index, status="structured", operator=operator,
                                  conditions=[dict(text=part, source_quote=part) for part in parts], reason=None))
+            elif _THRESHOLD_WITHOUT_SUBJECT.fullmatch(original.strip()):
+                rows.append(dict(input_index=index, status="needs_clarification", operator=None, conditions=[],
+                                 reason="어떤 항목의 수치를 기준과 비교할까요?"))
             elif _NO_SCALE.search(original.strip()):
                 rows.append(dict(input_index=index, status="needs_clarification", operator=None, conditions=[],
                                  reason="판단할 척도나 기준값이 없어 충족 여부를 정할 수 없습니다."))

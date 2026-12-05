@@ -110,6 +110,8 @@ class ExplicitTableTotal:
     pdf_page: int
     amount: str
     unit: str
+    # Optional context offsets for the independently bound A+B row.
+    context_range: tuple[int, int] | None = None
 
 
 def two_digit_century(text: str) -> int:
@@ -162,7 +164,8 @@ def find_explicit_total(year: str, topic: str, items: list[EvidenceItem]) -> Exp
                                 and base and base[2] == row_topic
                                 and _integer(base[3]) + _integer(change[1]) == _integer(amount)):
                             key = (item.document_id, item.document_version, page, _integer(amount), unit[1])
-                            matches.setdefault(key, ExplicitTableTotal(item.chunk_id, page, amount, unit[1]))
+                            matches.setdefault(key, ExplicitTableTotal(
+                                item.chunk_id, page, amount, unit[1], (span.context_start, span.context_end)))
             preceding.append(block)
     return next(iter(matches.values())) if len(matches) == 1 else None
 

@@ -41,6 +41,12 @@ class QueryRoutingTests(unittest.TestCase):
         cases = {
             "2025년 경상운영비는 얼마야? 근거 페이지도 알려줘.": "qa",
             "2025년 경상운영비를 확인해줘.": "qa",
+            "경상운영비 5,000백만원 이상 기준에 맞아?": "criteria_review",
+            "2025년 경상운영비가 5,000백만원 이상이어야 한다는 기준을 충족해?": "criteria_review",
+            "출연금이 2,500백만원 이상인지 검토해줘": "criteria_review",
+            "4,500백만원을 넘는지 확인해줘": "criteria_review",
+            "이 사업계획서가 평가 기준을 충족해?": "criteria_review",
+            "2025년 경상운영비는 4,566백만원이 맞아?": "claim_verification",
             "그럼 2024년은?": "qa",
             "112페이지는 왜 근거에 포함되지 않은 거지?": "qa",
             "직전 검색 후보와 최종 인용 보여줘.": "qa",
@@ -251,6 +257,17 @@ d=pymupdf.open();p=d.new_page();p.insert_text((60,80),'Project Aurora budget 200
         job=self.wait(self.manager.upload("broken.pdf",b"%PDF-invalid file")["id"])
         self.assertEqual(job["status"],"error")
         self.assertEqual(len(self.manager.list_documents()["documents"]),1)
+
+    def test_criteria_review_asks_for_missing_metric_without_running_model(self):
+        query = "4,500백만원을 넘는지 확인해줘"
+        with patch.object(self.generator.client, "chat") as model:
+            routed = self.manager.ask(query, 3, [self.seed_id], "threshold-without-metric")
+            data = self.wait(routed["job_id"])["result"]
+        self.assertEqual(routed["route"], "criteria_review")
+        self.assertEqual(data["criteria_result"]["outcome"], "needs_clarification")
+        self.assertEqual(data["criteria_result"]["unprocessed_criteria"][0]["original_text"], query)
+        self.assertEqual(data["sources"], [])
+        model.assert_not_called()
 
     def test_search_never_calls_model(self):
         with patch.object(self.generator.client,"chat") as model:

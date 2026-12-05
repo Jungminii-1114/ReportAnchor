@@ -5,7 +5,7 @@ let lastQaAnswer;
 const conversationTurns = [];
 let selectedIds = new Set(), busy = false, uploadBusy = false, editingDocument;
 const routeNames = {qa:'질의·검증', workflow:'질의·검증', comparison:'정량 비교',
-  claim_verification:'주장 검증', summary:'문서 요약', search:'검색만',
+  claim_verification:'주장 검증', criteria_review:'기준 검토', summary:'문서 요약', search:'검색만',
   evidence_audit:'직전 근거 조회', clarification:'추가 확인'};
 let documentVersion = 0, currentPage = 1, pageSheets = [], highlightPages = new Map();
 let pendingScrollFrame;
@@ -322,6 +322,11 @@ function approvedFocus(source, refs, claimText = '') {
   return selected.map(row => ({blockId:row.block_id, locator:row.source_locator}));
 }
 function focusedHighlights(source, data, claim) {
+  if (data.kind === 'criteria_review') {
+    const refs = source.source_spans.filter(ref => ref.verified_anchor);
+    const exact = approvedFocus(source, refs);
+    return exact.length ? exact : refs.map(ref => ({blockId:ref.block_id, locator:ref.source_locator}));
+  }
   if (data.kind === 'comparison' && source.target_id) {
     const anchor = data.comparison_result.verified_values.find(value => value.target_id === source.target_id)?.anchors?.value;
     if (!anchor?.source_locator) return [];
@@ -718,6 +723,44 @@ function appendDocumentSummary(article, data) {
     article.append(group);
   }
 }
+function appendCriteriaReview(article, data) {
+  const result = data.criteria_result;
+  const labels = {met:'충족', not_met:'미충족', undetermined:'확인 보류'};
+  const outcomeLabels = {needs_clarification:'기준 확인 필요', unsupported_structure:'지원하지 않는 기준 구조',
+    insufficient_evidence:'근거 부족', partial_criteria:'일부 기준 검토'};
+  const failed = result.status === 'error';
+  const label = failed ? '실행 오류' : outcomeLabels[result.outcome] ||
+    (result.status === 'partial' ? '일부 결과' : '기준 검토 완료');
+  answerHeader(article, label, failed ? 'error' : result.outcome || result.status === 'partial' ? 'partial' : '', data.elapsed_ms);
+  if (failed) {
+    article.append(element('p', '기준 검토를 완료하지 못했어요. 모델 연결과 실행 상세를 확인해 주세요.',
+      'unconfirmed-box contradicted'));
+  }
+  for (const finding of result.findings) {
+    const row = element('div', undefined, finding.verdict === 'undetermined' ? 'unconfirmed-box' : 'verified-claim');
+    row.append(element('strong', labels[finding.verdict]), element('p', finding.original_text));
+    for (const condition of finding.conditions) {
+      if (finding.conditions.length > 1) row.append(element('strong', labels[condition.verdict]));
+      if (condition.verified_claim_text) row.append(element('p', condition.verified_claim_text));
+      row.append(element('p', condition.reason));
+      const citations = element('div', undefined, 'citation-row');
+      for (const source of data.sources.filter(item => item.claim_id === condition.claim_id)) {
+        for (const page of source.pages) addCitation(citations, source.chunk_id, data, source, null, page);
+      }
+      if (citations.childElementCount) row.append(citations);
+    }
+    article.append(row);
+  }
+  for (const criterion of result.unprocessed_criteria) {
+    article.append(element('p', criterion.reason, 'unconfirmed-box'));
+  }
+  if (result.outcome === 'needs_clarification' && !result.unprocessed_criteria.length) {
+    article.append(element('p', '어떤 기준을 충족해야 하는지 알려주세요.', 'verified-claim'));
+  }
+  if (result.evidence_incomplete) {
+    article.append(element('p', '일부 근거를 가져오지 못했어요. 확인한 원문 범위에서의 결과예요.', 'evidence-warning'));
+  }
+}
 function appendAnswer(data) {
   const article = element('article', undefined, 'assistant-message');
   article.dataset.route = data.kind;
@@ -771,6 +814,8 @@ function appendAnswer(data) {
     }
   } else if (data.kind === 'comparison') {
     appendComparison(article, data);
+  } else if (data.kind === 'criteria_review') {
+    appendCriteriaReview(article, data);
   } else if (data.kind === 'workflow') {
     const result = data.workflow_result;
     const label = result.status === 'error' ? '실행 오류' : result.outcome === 'partial_answer' ? '부분 답변'
@@ -827,12 +872,12 @@ function appendAnswer(data) {
     if (data.kind === 'comparison') details.append(element('p', note, 'answer-footnote'));
     else article.insertBefore(element('p', note, 'answer-footnote'), article.children[1] ?? null);
   }
-  const labels = {n01:'관련 근거 검색',n02:'원문 문맥 연결',n04:'답변 초안',n03:'주장·근거 대조',n04_revision:'모순 주장 1회 보정',n03_recheck:'수정 주장 재검증', n07:'비교 기준 정리', n08:'비교 가능성 검사', n09:'비교 값과 계산'};
+  const labels = {n01:'관련 근거 검색',n02:'원문 문맥 연결',n04:'답변 초안',n03:'주장·근거 대조',n04_revision:'모순 주장 1회 보정',n03_recheck:'수정 주장 재검증', n05:'검토 기준 정리', n07:'비교 기준 정리', n08:'비교 가능성 검사', n09:'비교 값과 계산'};
   Object.entries(data.trace || {n01:data.retrieval,n02:data.source_context}).forEach(([key,result]) => {
     if (!result) return; const row = element('div', undefined, 'run-step'); row.classList.toggle('failed', result.status === 'error');
     row.append(element('span', labels[key] || key), element('span', result.status)); details.append(row);
   });
-  details.append(element('pre', JSON.stringify(data.claim_result ?? data.comparison_result ?? data.workflow_result ?? data.summary_result ?? data.retrieval,null,2))); article.append(details);
+  details.append(element('pre', JSON.stringify(data.criteria_result ?? data.claim_result ?? data.comparison_result ?? data.workflow_result ?? data.summary_result ?? data.retrieval,null,2))); article.append(details);
   $('chat-log').append(article); $('chat-scroll').scrollTop = $('chat-scroll').scrollHeight;
   return article;
 }
