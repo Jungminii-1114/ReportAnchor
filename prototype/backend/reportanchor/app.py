@@ -44,7 +44,8 @@ class ModelRequest(BaseModel):
 
 class QueryRequest(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
-    document_ids: list[str] = Field(min_length=1, max_length=50)
+    # QA 모드는 문서 0건도 허용(N-10 일반 대화·명확화). 검색 모드는 아래에서 1건 이상을 요구한다.
+    document_ids: list[str] = Field(default_factory=list, max_length=50)
     mode: Literal["qa", "search"] = "qa"
     top_k: int = Field(default=5, ge=1, le=20)
     request_ref: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.:-]{1,64}$")
@@ -259,10 +260,13 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
 
     @app.post("/api/queries", status_code=202)
     def create_query(body: QueryRequest) -> dict[str, Any]:
+        # 공백뿐인 QA 질문은 N-10 사전 검증이 LLM 없이 `needs_clarification`으로 종료한다.
         question = body.question.strip()
-        if not question:
-            raise HTTPException(400, "질문을 입력해 주세요.")
+        if body.mode == "search" and not question:
+            raise HTTPException(400, "검색어를 입력해 주세요.")
         doc_ids = list(dict.fromkeys(body.document_ids))
+        if body.mode == "search" and not doc_ids:
+            raise HTTPException(400, "검색할 문서를 선택해 주세요.")
         docs = state.store.get_documents(doc_ids)
         missing = [d for d in doc_ids if d not in docs]
         if missing:

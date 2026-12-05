@@ -23,6 +23,8 @@ function pendingAnswerText({ stage, mode }: Turn) {
     case 'queued':
     case 'starting':
       return '대기 중…';
+    case 'routing':
+      return '질문 분류 중…';
     case 'retrieving':
       return '근거 검색 중…';
     case 'drafting':
@@ -133,7 +135,8 @@ function Answer({ review, documents, location, onJump }: {
     clarification: '질문을 조금 더 구체적으로 입력하세요.', unsupported: '이 요청은 지원하지 않습니다.', error: '질문을 처리하지 못했습니다.',
   }[review.thread_status];
   const summary = (review.thread_status === 'error' ? review.error_message?.trim() : undefined) || review.summary_text?.trim();
-  const showClaims = (review.thread_status === 'complete' || review.thread_status === 'partial') && claims.length > 0;
+  const showEvidence = review.route !== 'general_chat';
+  const showClaims = showEvidence && (review.thread_status === 'complete' || review.thread_status === 'partial') && claims.length > 0;
 
   return <div className="answer">
     <div className="answer-header"><AnchorTile /><span className="speaker">앵커</span>
@@ -143,10 +146,10 @@ function Answer({ review, documents, location, onJump }: {
     {summary ? <p className="answer-text">{summary}</p> : showClaims ?
       <ul className="answer-claims">{claims.map((claim) => <li key={claim.claim_id}>{claim.claim_text}</li>)}</ul> :
       <p className="answer-text">{fallback}</p>}
-    {review.evidence_incomplete && <p className="evidence-notice">
+    {showEvidence && review.evidence_incomplete && <p className="evidence-notice">
       {review.evidence_notice?.trim() || '일부 자료에서 근거를 확인하지 못했습니다.'}
     </p>}
-    {pageLinks.length > 0 && <div className="page-links" aria-label="근거 지면 이동">
+    {showEvidence && pageLinks.length > 0 && <div className="page-links" aria-label="근거 지면 이동">
       <span className="page-links-label"><FileText size={14} aria-hidden="true" />근거</span>
       {pageLinks.map(({ source, page }, index) => <span className="page-link-group"
         key={JSON.stringify([source.document_id, source.document_version, page])}>
@@ -155,7 +158,7 @@ function Answer({ review, documents, location, onJump }: {
           aria-label={`${titleOf(source.document_id) ?? source.document_title ?? '근거 문서'} ${page}쪽으로 이동`}>p.{page}</button>
       </span>)}
     </div>}
-    {evidenceCount > 0 && <>
+    {showEvidence && evidenceCount > 0 && <>
       <button type="button" className="evidence-toggle" aria-expanded={expanded} aria-controls={detailId}
         onClick={() => setExpanded(!expanded)}>
         {expanded ? <>근거 접기 <ChevronUp size={15} /></> : <>근거 {evidenceCount}개 보기 <ChevronDown size={15} /></>}
@@ -213,7 +216,7 @@ export function ReviewPanel(props: ReviewPanelProps) {
   const shouldFollow = useRef(true);
   const hintId = useId();
   const constraint = !props.connectionReady ? '서버에 연결한 뒤 질문할 수 있습니다.' :
-    props.selectedCount === 0 ? '검색할 자료를 선택하세요.' :
+    props.mode === 'search' && props.selectedCount === 0 ? '검색할 자료를 선택하세요.' :
     props.selectedCount > maxDocumentScope ? `검색할 자료는 ${maxDocumentScope}개까지 선택할 수 있습니다.` : '';
   const canSend = !props.pending && !constraint && Boolean(question.trim());
 

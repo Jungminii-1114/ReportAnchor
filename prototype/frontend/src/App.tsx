@@ -172,7 +172,7 @@ export default function App() {
   }
 
   function submit(question: string) {
-    if (!scope.length || scope.length > maxDocumentScope || connection !== 'ready' || queryRequest.current) return false;
+    if ((mode === 'search' && !scope.length) || scope.length > maxDocumentScope || connection !== 'ready' || queryRequest.current) return false;
     const controller = new AbortController();
     const { signal } = controller;
     queryRequest.current = controller;

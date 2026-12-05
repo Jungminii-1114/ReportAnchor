@@ -1,4 +1,6 @@
-"""질의 워크플로: N-01 검색 → N-02 원문 조회 → N-04 초안 → N-03 독립 검증 → N-11 정형 FinalReview.
+"""질의 워크플로: N-10 라우팅 → (T-01) N-01 검색 → N-02 원문 조회 → N-04 초안 → N-03 독립 검증 → N-11 정형 FinalReview.
+
+- N-10(B안): QA 모드에서 AI 1회로 경로를 고르고, `general_chat`만 같은 호출의 짧은 답변으로 Big Node 없이 끝낸다.
 
 - N-04와 N-03은 서로 다른 메시지 세션으로 호출한다(초안 생성 맥락을 검증기에 넘기지 않음).
 - `contradicted` 주장의 원문은 서버에서 제거하고, `summary_text`는 검증된 주장으로만 조립한다.
@@ -13,6 +15,7 @@ import os
 import time
 from typing import Any, Callable
 
+from . import router
 from .llm import ModelError, ModelManager
 from .search import SearchIndex
 from .store import Store, now_iso
@@ -30,7 +33,10 @@ OVERVIEW_INTENT_TERMS = (
     "증명서", "보고서", "문서", "파일", "항목", "내역", "summary", "summarize", "overview",
 )
 
-STATUS_LABELS = {"complete": "답변 완료", "partial": "일부 확인", "insufficient": "근거 부족", "error": "오류"}
+STATUS_LABELS = {"complete": "답변 완료", "partial": "일부 확인", "insufficient": "근거 부족",
+                 "clarification": "확인 필요", "unsupported": "미지원", "error": "오류"}
+CHAT_STATUS_LABEL = "대화"
+CONTRADICTED_REASON = "근거 원문과 일치하지 않습니다."  # 검증기 이유가 탈락 주장을 인용해도 노출하지 않음
 VERDICTS = ("supported", "contradicted", "insufficient")
 
 
@@ -199,8 +205,11 @@ class QueryRunner:
             "model": {"provider": cfg.provider, "base_url": cfg.base_url, "model": cfg.model}, "nodes": nodes,
         }
 
+        route: str | None = None
+
         def finish(review: dict[str, Any]) -> dict[str, Any]:
             review["elapsed_ms"] = int((time.monotonic() - t0) * 1000)
+            review["route"] = route
             nodes.append({"node_id": "N-11", "status": "success", "output": review})
             self._save_artifact(job_id, art)
             return review
@@ -210,7 +219,32 @@ class QueryRunner:
         if len(docs) != len(payload["document_ids"]) or not all(d["active"] for d in docs.values()):
             return finish(self._review(request_ref, mode, "error", sources=[], docs=docs,
                                        error_message="선택한 문서 중 사용할 수 없는 문서가 있습니다."))
+        if mode == "search" and not docs:
+            return finish(self._review(request_ref, mode, "error", sources=[], docs=docs,
+                                       error_message="검색할 문서를 선택해 주세요."))
         titles = {k: v["title"] for k, v in docs.items()}
+
+        # N-10 라우팅 (QA 모드만. 검색 모드는 LLM 없이 N-01 → N-02 직행)
+        if mode == "qa":
+            decision = self._route(payload["question"], [titles[d] for d in payload["document_ids"]], cfg,
+                                   nodes, progress)
+            art["n10"] = decision.to_artifact() if isinstance(decision, router.RouteDecision) else None
+            if isinstance(decision, ModelError):
+                return finish(self._review(request_ref, mode, "error", sources=[], docs=docs,
+                                           error_message=decision.message))
+            route = decision.route
+            if route == "general_chat":
+                return finish(self._chat_review(request_ref, mode, decision.chat_reply or ""))
+            if route == "needs_clarification":
+                return finish(self._review(request_ref, mode, "clarification", sources=[], docs=docs,
+                                           message=decision.message))
+            if route == "unsupported_request":
+                return finish(self._review(request_ref, mode, "unsupported", sources=[], docs=docs,
+                                           message=decision.message))
+            if not docs:  # 모델 미설정 + 문서 0건
+                return finish(self._review(
+                    request_ref, mode, "error", sources=[], docs=docs,
+                    error_message="AI 모델이 설정되지 않아 답변을 생성할 수 없습니다. 문서를 선택하면 검색 모드는 사용할 수 있습니다."))
 
         # N-01
         progress("retrieving", 20)
@@ -249,8 +283,9 @@ class QueryRunner:
             msgs = build_n04_messages(payload["question"], evidence, titles)
             draft = self.models.chat_json(msgs, cfg=cfg)
             claims, invalid = self._validate_draft(draft, ev_by_id)
+            n04_claims = [dict(c) for c in claims]  # 아티팩트 사본: 모순 판정 후 원문을 지운다
             nodes.append({"node_id": "N-04", "status": "success", "elapsed_ms": int((time.monotonic() - t) * 1000),
-                          "prompt_hash": _hash_messages(msgs), "output": {"claims": claims, "invalid": invalid}})
+                          "prompt_hash": _hash_messages(msgs), "output": {"claims": n04_claims, "invalid": invalid}})
             # N-03 독립 검증 (별도 세션)
             checks: dict[str, dict[str, Any]] = {}
             if claims:
@@ -258,6 +293,13 @@ class QueryRunner:
                 t = time.monotonic()
                 vmsgs = build_n03_messages(claims, ev_by_id, titles)
                 checks = self._validate_checks(self.models.chat_json(vmsgs, cfg=cfg), claims)
+                # 모순 탈락 주장은 원문과 (주장을 인용할 수 있는) 검증 이유를 응답·아티팩트 어디에도 남기지 않는다.
+                contradicted = {cid for cid, chk in checks.items() if chk["verdict"] == "contradicted"}
+                for cid in contradicted:
+                    checks[cid]["reason"] = CONTRADICTED_REASON
+                for c in n04_claims:
+                    if c["claim_id"] in contradicted:
+                        c["claim_text"] = None
                 nodes.append({"node_id": "N-03", "status": "success",
                               "elapsed_ms": int((time.monotonic() - t) * 1000), "prompt_hash": _hash_messages(vmsgs),
                               "output": {"checks": list(checks.values())}})
@@ -293,6 +335,31 @@ class QueryRunner:
         sources = [ev_by_id[r] for r in order if r in ev_by_id]
         return finish(self._review(request_ref, mode, status, sources=sources, docs=docs, verified=verified,
                                    unconfirmed=unconfirmed))
+
+    def _route(self, question: str, titles: list[str], cfg: Any, nodes: list[dict[str, Any]],
+               progress: Callable[[str, int], None]) -> router.RouteDecision | ModelError:
+        """N-10. 사전 검증 → (모델 설정 시) AI 1회 분류 → Fail-closed 후처리. 결과를 H-02 노드로 남긴다."""
+        t = time.monotonic()
+        decision = router.precheck(question)
+        if decision is None and not self.models.enabled(cfg):
+            # 모델 미설정: 분류 호출을 생략하고 기존 T-01 경로(검색 원문 + 안전 오류)로 처리한다.
+            decision = router.RouteDecision("T-01", None, "T-01", router.EXECUTED_TOOL, guard="model_disabled")
+        if decision is not None:
+            nodes.append({"node_id": "N-10", "status": "success", "llm_called": False,
+                          "elapsed_ms": int((time.monotonic() - t) * 1000), "output": decision.to_artifact()})
+            return decision
+        progress("routing", 10)
+        msgs = router.build_n10_messages(question, titles)
+        try:
+            decision = router.interpret(self.models.chat_json(msgs, cfg=cfg), question, len(titles))
+        except ModelError as exc:
+            nodes.append({"node_id": "N-10", "status": "error", "llm_called": True, "error_code": exc.code,
+                          "elapsed_ms": int((time.monotonic() - t) * 1000), "prompt_hash": _hash_messages(msgs)})
+            return exc
+        nodes.append({"node_id": "N-10", "status": "success", "llm_called": True,
+                      "elapsed_ms": int((time.monotonic() - t) * 1000), "prompt_hash": _hash_messages(msgs),
+                      "output": decision.to_artifact()})
+        return decision
 
     def _short_document_hits(self, document_ids: list[str], top_k: int) -> list[dict[str, Any]]:
         rows = self.store.load_chunks_for_search(document_ids)[: max(top_k, SHORT_DOC_MIN_CHUNKS)]
@@ -346,11 +413,13 @@ class QueryRunner:
     @staticmethod
     def _review(request_ref: str, mode: str, status: str, *, sources: list[dict], docs: dict,
                 verified: list | None = None, unconfirmed: list | None = None,
-                error_message: str | None = None) -> dict[str, Any]:
+                error_message: str | None = None, message: str | None = None) -> dict[str, Any]:
         verified = verified or []
         unconfirmed = unconfirmed or []
         n_contra = sum(1 for u in unconfirmed if u["verdict"] == "contradicted")
-        if status == "error":
+        if status in ("clarification", "unsupported"):  # N-10 실행 전 종료: 정형 템플릿, 출처 없음
+            summary, notice = message or "", None
+        elif status == "error":
             summary = "답변을 생성하지 못했습니다."
             notice = "AI 응답 없이 검색된 원문만 제공합니다." if sources else None
         elif mode == "search":
@@ -375,7 +444,7 @@ class QueryRunner:
             "thread_status": status,
             "status_label": STATUS_LABELS[status],
             "summary_text": summary,
-            "evidence_incomplete": status != "complete" or bool(unconfirmed),
+            "evidence_incomplete": status not in ("complete", "clarification", "unsupported") or bool(unconfirmed),
             "evidence_notice": notice,
             "elapsed_ms": 0,
             "verified_claims": verified,
@@ -393,6 +462,16 @@ class QueryRunner:
                 for ev in sources
             ],
             "error_message": error_message,
+        }
+
+    @staticmethod
+    def _chat_review(request_ref: str, mode: str, reply: str) -> dict[str, Any]:
+        """N-10 `general_chat`: Big Node 없이 대화 답변만 전달한다(출처·주장 없음)."""
+        return {
+            "schema_version": "1.0", "request_ref": request_ref, "mode": mode, "thread_status": "complete",
+            "status_label": CHAT_STATUS_LABEL, "summary_text": reply, "evidence_incomplete": False,
+            "evidence_notice": None, "elapsed_ms": 0, "verified_claims": [], "unconfirmed_items": [], "sources": [],
+            "error_message": None,
         }
 
     def _save_artifact(self, job_id: str, art: dict[str, Any]) -> None:
