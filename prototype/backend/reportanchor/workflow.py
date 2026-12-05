@@ -3,7 +3,7 @@
 - N-10(B안): QA 모드에서 AI 1회로 경로를 고르고, `general_chat`만 같은 호출의 짧은 답변으로 Big Node 없이 끝낸다.
 
 - N-04와 N-03은 서로 다른 메시지 세션으로 호출한다(초안 생성 맥락을 검증기에 넘기지 않음).
-- `contradicted` 주장의 원문은 서버에서 제거하고, `summary_text`는 검증된 주장으로만 조립한다.
+- 탈락한 초안과 모델 검증 이유는 H-02에 보관하고, `summary_text`는 검증된 주장으로만 조립한다.
 - 사용자에게 내보내는 오류 문장은 안전한 고정 문구만 쓴다(내부 예외 상세 비노출).
 """
 
@@ -16,14 +16,17 @@ import time
 from typing import Any, Callable
 
 from . import router
+from .config import Settings
 from .llm import ModelError, ModelManager
+from .public_view import (
+    EXCERPT_CHARS, NO_VERIFIED_ANSWER, PublicAnswer, compose_search, compose_t01, compose_text, unconfirmed_item,
+)
 from .search import SearchIndex
 from .store import Store, now_iso
 
 CONTEXT_WINDOW = 200  # N-02 고정 길이 앞뒤 확장(코드 포인트)
 PROMPT_EVIDENCE_CHARS = 1500
 MAX_CLAIMS = 5
-EXCERPT_CHARS = 300
 
 # 짧은 문서 요약·개요 질의 폴백: BM25 일치가 0건이어도 문서 전체를 근거 후보로 쓴다(QA 모드 전용).
 SHORT_DOC_MAX_PAGES = 5
@@ -36,7 +39,6 @@ OVERVIEW_INTENT_TERMS = (
 STATUS_LABELS = {"complete": "답변 완료", "partial": "일부 확인", "insufficient": "근거 부족",
                  "clarification": "확인 필요", "unsupported": "미지원", "error": "오류"}
 CHAT_STATUS_LABEL = "대화"
-CONTRADICTED_REASON = "근거 원문과 일치하지 않습니다."  # 검증기 이유가 탈락 주장을 인용해도 노출하지 않음
 VERDICTS = ("supported", "contradicted", "insufficient")
 
 
@@ -185,13 +187,27 @@ def _hash_messages(messages: list[dict[str, str]]) -> str:
     return "sha256:" + hashlib.sha256(json.dumps(messages, ensure_ascii=False).encode()).hexdigest()[:16]
 
 
+def _norm_claim(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+def _redact_api_key(value: Any, api_key: str) -> Any:
+    if isinstance(value, str):
+        return value.replace(api_key, "[REDACTED]")
+    if isinstance(value, dict):
+        return {key.replace(api_key, "[REDACTED]"): _redact_api_key(item, api_key) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_redact_api_key(item, api_key) for item in value]
+    return value
+
+
 # ---------------------------------------------------------------- 실행
 class QueryRunner:
-    def __init__(self, store: Store, index: SearchIndex, models: ModelManager, artifact_dir: str):
+    def __init__(self, store: Store, index: SearchIndex, models: ModelManager, settings: Settings):
         self.store = store
         self.index = index
         self.models = models
-        self.artifact_dir = artifact_dir
+        self.settings = settings
 
     def run(self, job_id: str, payload: dict[str, Any], progress: Callable[[str, int], None]) -> dict[str, Any]:
         t0 = time.monotonic()
@@ -210,6 +226,9 @@ class QueryRunner:
         def finish(review: dict[str, Any]) -> dict[str, Any]:
             review["elapsed_ms"] = int((time.monotonic() - t0) * 1000)
             review["route"] = route
+            review = PublicAnswer.model_validate(review).model_dump()
+            if self.settings.api_key:  # 공개 결과에도 키 값이 섞이지 않도록 저장 전에 치환한다.
+                review = _redact_api_key(review, self.settings.api_key)
             nodes.append({"node_id": "N-11", "status": "success", "output": review})
             self._save_artifact(job_id, art)
             return review
@@ -226,8 +245,11 @@ class QueryRunner:
 
         # N-10 라우팅 (QA 모드만. 검색 모드는 LLM 없이 N-01 → N-02 직행)
         if mode == "qa":
+            history = payload.get("conversation_history", [])
+            recent = router.trim_history(history, self.settings.context_turns, self.settings.context_chars)
+            art["history_trimmed_turns"] = len(history) - len(recent)
             decision = self._route(payload["question"], [titles[d] for d in payload["document_ids"]], cfg,
-                                   nodes, progress)
+                                   nodes, progress, history=recent)
             art["n10"] = decision.to_artifact() if isinstance(decision, router.RouteDecision) else None
             if isinstance(decision, ModelError):
                 return finish(self._review(request_ref, mode, "error", sources=[], docs=docs,
@@ -282,27 +304,26 @@ class QueryRunner:
             t = time.monotonic()
             msgs = build_n04_messages(payload["question"], evidence, titles)
             draft = self.models.chat_json(msgs, cfg=cfg)
-            claims, invalid = self._validate_draft(draft, ev_by_id)
-            n04_claims = [dict(c) for c in claims]  # 아티팩트 사본: 모순 판정 후 원문을 지운다
+            try:
+                claims, invalid, n04_output = self._validate_draft(draft, ev_by_id)
+            except ModelError:
+                # 형식 오류여도 파싱된 원본 초안은 H-02에 남긴다(공개 경로 없음).
+                nodes.append({"node_id": "N-04", "status": "error", "error_code": "bad_schema",
+                              "prompt_hash": _hash_messages(msgs), "output": {"raw": draft}})
+                raise
             nodes.append({"node_id": "N-04", "status": "success", "elapsed_ms": int((time.monotonic() - t) * 1000),
-                          "prompt_hash": _hash_messages(msgs), "output": {"claims": n04_claims, "invalid": invalid}})
+                          "prompt_hash": _hash_messages(msgs), "output": n04_output})
             # N-03 독립 검증 (별도 세션)
-            checks: dict[str, dict[str, Any]] = {}
+            checks: dict[str, str] = {}
             if claims:
                 progress("verifying", 75)
                 t = time.monotonic()
                 vmsgs = build_n03_messages(claims, ev_by_id, titles)
-                checks = self._validate_checks(self.models.chat_json(vmsgs, cfg=cfg), claims)
-                # 모순 탈락 주장은 원문과 (주장을 인용할 수 있는) 검증 이유를 응답·아티팩트 어디에도 남기지 않는다.
-                contradicted = {cid for cid, chk in checks.items() if chk["verdict"] == "contradicted"}
-                for cid in contradicted:
-                    checks[cid]["reason"] = CONTRADICTED_REASON
-                for c in n04_claims:
-                    if c["claim_id"] in contradicted:
-                        c["claim_text"] = None
+                verification = self.models.chat_json(vmsgs, cfg=cfg)
+                checks = self._validate_checks(verification)
                 nodes.append({"node_id": "N-03", "status": "success",
                               "elapsed_ms": int((time.monotonic() - t) * 1000), "prompt_hash": _hash_messages(vmsgs),
-                              "output": {"checks": list(checks.values())}})
+                              "output": {"checks": verification.get("checks")}})
         except ModelError as exc:
             nodes.append({"node_id": "model", "status": "error", "error_code": exc.code})
             return finish(self._review(request_ref, mode, "error", sources=evidence, docs=docs,
@@ -310,19 +331,19 @@ class QueryRunner:
 
         progress("assembling", 95)
         verified, unconfirmed = [], []
-        for c in claims:
-            chk = checks[c["claim_id"]]
-            if chk["verdict"] == "supported":
-                verified.append({"claim_id": c["claim_id"], "claim_text": c["claim_text"], "verdict": "supported",
-                                 "reason": chk["reason"], "evidence_refs": c["evidence_refs"]})
+        # 같은 주장 문장이 다른 근거로 `contradicted` 판정을 받았다면 `supported` 사본도 공개하지 않는다(상충 판정 fail-closed).
+        contradicted_texts = {_norm_claim(c["claim_text"]) for c in claims
+                              if checks.get(c["claim_id"]) == "contradicted"}
+        for c in (*claims, *invalid):
+            claim_id, refs = c["claim_id"], c["evidence_refs"]
+            reason_code = checks.get(claim_id, "verification_failed") if refs else "no_evidence_ref"
+            if reason_code == "supported" and _norm_claim(c["claim_text"]) in contradicted_texts:
+                reason_code = "contradicted"
+            if reason_code == "supported":
+                verified.append({"claim_id": claim_id, "claim_text": c["claim_text"], "verdict": "supported",
+                                 "reason": None, "evidence_refs": refs})
             else:
-                unconfirmed.append({
-                    "claim_id": c["claim_id"],
-                    # 근거와 충돌한 주장은 원문을 서버에서 제거한다(API·내보내기 어디에도 노출하지 않음).
-                    "claim_text": None if chk["verdict"] == "contradicted" else c["claim_text"],
-                    "verdict": chk["verdict"], "reason": chk["reason"], "evidence_refs": c["evidence_refs"],
-                })
-        unconfirmed.extend(invalid)
+                unconfirmed.append(unconfirmed_item(claim_id, refs, reason_code))
         total = len(claims) + len(invalid)
         if verified and len(verified) == total:
             status = "complete"
@@ -337,7 +358,7 @@ class QueryRunner:
                                    unconfirmed=unconfirmed))
 
     def _route(self, question: str, titles: list[str], cfg: Any, nodes: list[dict[str, Any]],
-               progress: Callable[[str, int], None]) -> router.RouteDecision | ModelError:
+               progress: Callable[[str, int], None], *, history: list[dict[str, str]]) -> router.RouteDecision | ModelError:
         """N-10. 사전 검증 → (모델 설정 시) AI 1회 분류 → Fail-closed 후처리. 결과를 H-02 노드로 남긴다."""
         t = time.monotonic()
         decision = router.precheck(question)
@@ -349,7 +370,7 @@ class QueryRunner:
                           "elapsed_ms": int((time.monotonic() - t) * 1000), "output": decision.to_artifact()})
             return decision
         progress("routing", 10)
-        msgs = router.build_n10_messages(question, titles)
+        msgs = router.build_n10_messages(question, titles, history)
         try:
             decision = router.interpret(self.models.chat_json(msgs, cfg=cfg), question, len(titles))
         except ModelError as exc:
@@ -368,16 +389,16 @@ class QueryRunner:
 
     # ---- 검사 ----
     @staticmethod
-    def _validate_draft(draft: dict[str, Any], ev_by_id: dict[str, Any]) -> tuple[list[dict], list[dict]]:
+    def _validate_draft(draft: dict[str, Any], ev_by_id: dict[str, Any]) -> tuple[list[dict], list[dict], dict]:
         raw = draft.get("claims")
         if not isinstance(raw, list):
             raise ModelError("bad_schema", "AI 초안 형식이 올바르지 않습니다.")
         claims, invalid = [], []
-        for item in raw[:MAX_CLAIMS]:
-            if not isinstance(item, dict):
-                continue
-            text = item.get("claim_text")
-            if not isinstance(text, str) or not text.strip():
+        original: dict[str, list[Any]] = {"claims": [], "invalid": []}
+        for index, item in enumerate(raw):
+            text = item.get("claim_text") if isinstance(item, dict) else None
+            if index >= MAX_CLAIMS or not isinstance(text, str) or not text.strip():
+                original["invalid"].append(item)
                 continue
             refs = item.get("evidence_refs")
             refs = [r for r in refs if isinstance(r, str)] if isinstance(refs, list) else []
@@ -386,28 +407,25 @@ class QueryRunner:
             claim = {"claim_id": claim_id, "claim_text": text.strip()[:500], "evidence_refs": valid_refs}
             if valid_refs:
                 claims.append(claim)
+                original["claims"].append({**item, "claim_id": claim_id})
             else:  # 검색 결과 밖 chunk_id 인용 또는 인용 누락 → 검증하지 않고 미확인 처리
-                invalid.append({**claim, "verdict": "insufficient", "reason": "인용한 근거를 확인할 수 없습니다."})
-        return claims, invalid
+                invalid.append(claim)
+                original["invalid"].append({**item, "claim_id": claim_id})
+        return claims, invalid, original
 
     @staticmethod
-    def _validate_checks(resp: dict[str, Any], claims: list[dict]) -> dict[str, dict[str, Any]]:
-        out: dict[str, dict[str, Any]] = {}
+    def _validate_checks(resp: dict[str, Any]) -> dict[str, str]:
+        verdicts: dict[str, str] = {}
         raw = resp.get("checks")
         if isinstance(raw, list):
             for item in raw:
                 if not isinstance(item, dict):
                     continue
                 cid, verdict = item.get("claim_id"), item.get("verdict")
-                if cid in out or not isinstance(cid, str):
+                if not isinstance(cid, str) or cid in verdicts:
                     continue
-                reason = item.get("reason")
-                reason = reason.strip()[:300] if isinstance(reason, str) else ""
-                out[cid] = {"claim_id": cid, "verdict": verdict if verdict in VERDICTS else "insufficient",
-                            "reason": reason or None}
-        # 판정 누락은 실패 시 닫힘(fail-closed)으로 insufficient 처리
-        return {c["claim_id"]: out.get(c["claim_id"], {"claim_id": c["claim_id"], "verdict": "insufficient",
-                                                         "reason": "검증 결과가 없습니다."}) for c in claims}
+                verdicts[cid] = verdict if verdict in VERDICTS else "insufficient"
+        return verdicts
 
     # ---- N-11 ----
     @staticmethod
@@ -432,13 +450,21 @@ class QueryRunner:
             summary = "선택한 문서에서 질문과 관련된 근거를 찾지 못했습니다."
             notice = "질문 표현을 바꾸거나 다른 문서를 선택해 보세요."
         else:
-            summary = "근거로 확인된 답변이 없습니다."
+            summary = NO_VERIFIED_ANSWER
             notice = "검색된 원문을 직접 확인해 주세요."
         if n_contra:
             extra = f"근거와 충돌한 주장 {n_contra}건은 내용을 표시하지 않습니다."
             notice = f"{notice} {extra}" if notice else extra
+        if status == "error":
+            answer = compose_text(error_message or summary)  # error_message는 서버 고정 문구만 담는다
+        elif mode == "search":
+            answer = compose_search(sources, docs)
+        elif verified or unconfirmed:
+            answer = compose_t01(verified, {ev["chunk_id"]: ev for ev in sources}, docs, len(unconfirmed))
+        else:
+            answer = compose_text(summary)
         return {
-            "schema_version": "1.0",
+            "schema_version": "1.1",
             "request_ref": request_ref,
             "mode": mode,
             "thread_status": status,
@@ -462,21 +488,24 @@ class QueryRunner:
                 for ev in sources
             ],
             "error_message": error_message,
+            "answer": answer,
         }
 
     @staticmethod
     def _chat_review(request_ref: str, mode: str, reply: str) -> dict[str, Any]:
         """N-10 `general_chat`: Big Node 없이 대화 답변만 전달한다(출처·주장 없음)."""
         return {
-            "schema_version": "1.0", "request_ref": request_ref, "mode": mode, "thread_status": "complete",
+            "schema_version": "1.1", "request_ref": request_ref, "mode": mode, "thread_status": "complete",
             "status_label": CHAT_STATUS_LABEL, "summary_text": reply, "evidence_incomplete": False,
             "evidence_notice": None, "elapsed_ms": 0, "verified_claims": [], "unconfirmed_items": [], "sources": [],
-            "error_message": None,
+            "error_message": None, "answer": compose_text(reply),
         }
 
     def _save_artifact(self, job_id: str, art: dict[str, Any]) -> None:
-        path = os.path.join(self.artifact_dir, f"{job_id}.json")
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
+        path = self.settings.artifact_dir / "h02" / f"{job_id}.json"
+        tmp = path.with_suffix(".tmp")
+        if self.settings.api_key:
+            art = _redact_api_key(art, self.settings.api_key)
+        with tmp.open("w", encoding="utf-8", errors="backslashreplace") as f:
             json.dump(art, f, ensure_ascii=False, indent=2)
         os.replace(tmp, path)

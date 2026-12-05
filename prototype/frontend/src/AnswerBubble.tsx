@@ -1,0 +1,223 @@
+import { Fragment, useEffect, useId, useState } from 'react';
+import { ChevronDown, ChevronUp, FileText } from 'lucide-react';
+import { api, isAbort } from './api';
+import { AnchorTile } from './Controls';
+import { threadLabels } from './contracts';
+import type { AnswerSegment, ChecklistVerdict, ChunkDetail, Citation, DocumentItem, FinalReview, SourceReference } from './contracts';
+
+type JumpToSource = (source: SourceReference, page: number, hasHighlight?: boolean) => void;
+
+const checklistLabels: Record<ChecklistVerdict, string> = {
+  met: '✓ 충족',
+  not_met: '✗ 미충족',
+  undetermined: '? 미확정',
+};
+
+const fallbackAnswers = {
+  complete: '답변이 완료되었습니다.',
+  partial: '일부 항목을 확인했습니다.',
+  insufficient: '확인할 근거를 찾지 못했습니다.',
+  clarification: '질문을 조금 더 구체적으로 입력하세요.',
+  unsupported: '이 요청은 지원하지 않습니다.',
+  error: '질문을 처리하지 못했습니다.',
+};
+
+function citationSource(citation: Citation): SourceReference {
+  return {
+    document_id: citation.document_id,
+    document_version: citation.document_version,
+    document_title: citation.title,
+    chunk_id: citation.chunk_id,
+    page: citation.page,
+    quote: citation.quote,
+  };
+}
+
+function sourcePages(source: SourceReference, includeExpanded = false) {
+  const spans = includeExpanded ? [...(source.source_refs ?? []), ...(source.expanded_source_refs ?? [])] : source.source_refs ?? [];
+  const pages = [source.page ?? source.pdf_page, ...(source.pages ?? []), ...spans.map((span) => span.page ?? span.pdf_page)];
+  if (includeExpanded) pages.push(...(source.expanded_pages ?? []));
+  return [...new Set(pages.filter((page): page is number => typeof page === 'number' && Number.isInteger(page) && page > 0))];
+}
+
+function sourceKey(source: SourceReference) {
+  return `${source.document_id}:${source.document_version ?? ''}:${source.chunk_id}`;
+}
+
+function SourceText({ source }: { source: SourceReference }) {
+  const [chunk, setChunk] = useState<ChunkDetail>();
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    api.chunk(source.document_id, source.chunk_id, controller.signal).then((result) => {
+      if (controller.signal.aborted) return;
+      if (result.document_version && source.document_version && result.document_version !== source.document_version) setFailed(true);
+      else setChunk(result);
+    }).catch((error: unknown) => { if (!isAbort(error) && !controller.signal.aborted) setFailed(true); });
+    return () => controller.abort();
+  }, [source.document_id, source.chunk_id, source.document_version]);
+
+  const spans = [
+    ...(chunk?.source_refs ?? source.source_refs ?? []), ...(chunk?.expanded_source_refs ?? source.expanded_source_refs ?? []),
+  ];
+  const quote = chunk?.context_text || chunk?.raw_content || chunk?.text || chunk?.quote || source.quote?.trim() ||
+    spans.map((span) => span.text).filter(Boolean).join('\n') || source.excerpt?.trim();
+  const table = source.table_context ?? chunk?.table_context;
+  return <div className="source-text">
+    {table && <dl className="table-context">
+      {table.table_title && <><dt>표</dt><dd>{table.table_title}</dd></>}
+      {table.row_headers?.length ? <><dt>행</dt><dd>{table.row_headers.join(' · ')}</dd></> : null}
+      {table.column_headers?.length ? <><dt>열</dt><dd>{table.column_headers.join(' · ')}</dd></> : null}
+      {table.unit && <><dt>단위</dt><dd>{table.unit}</dd></>}
+    </dl>}
+    {quote ? <blockquote className="original-text">{quote}</blockquote> :
+      <p role="status">{failed ? '원문을 불러오지 못했습니다.' : chunk ? '표시할 원문 텍스트가 없습니다.' : '불러오는 중…'}</p>}
+  </div>;
+}
+
+function SourceRow({ source, title, onJump }: {
+  source: SourceReference;
+  title: string | undefined;
+  onJump: (source: SourceReference, page: number, hasHighlight?: boolean) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  const pages = sourcePages(source, true);
+  const primaryPages = sourcePages(source);
+  const titleText = title ?? '원문 구간';
+  return <li className="source-detail">
+    <div className="source-detail-row">
+      <button type="button" className="source-disclosure" aria-expanded={open} aria-controls={id}
+        onClick={() => setOpen(!open)}>
+        <FileText size={15} aria-hidden="true" /><span className="truncate">{titleText}</span>
+        {open ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+      </button>
+      <div className="source-detail-pages">
+        {pages.map((page) => <button type="button" key={page} className="page-link meta"
+          aria-label={`${titleText} ${page}쪽으로 이동`} onClick={() => onJump(source, page, primaryPages.includes(page))}>p.{page}</button>)}
+      </div>
+    </div>
+    <div id={id} hidden={!open}>{open && <SourceText source={source} />}</div>
+  </li>;
+}
+
+function LegacyAnswer({ review, documents, onJump }: {
+  review: FinalReview;
+  documents: DocumentItem[];
+  onJump: JumpToSource;
+}) {
+  const generalChat = review.route === 'general_chat';
+  const summary = (review.thread_status === 'error' ? review.error_message?.trim() : undefined) || review.summary_text?.trim();
+  const showClaims = !generalChat && (review.thread_status === 'complete' || review.thread_status === 'partial')
+    && review.verified_claims.length > 0;
+  const sources = generalChat ? [] : [...new Map(review.sources.map((source) => [sourceKey(source), source])).values()];
+
+  return <>
+    <div className="answer-bubble">
+      {!summary && showClaims ? <ul className="answer-claims">
+        {review.verified_claims.map((claim) => <li key={claim.claim_id}>{claim.claim_text}</li>)}
+      </ul> : <p className="answer-text">{summary || fallbackAnswers[review.thread_status]}</p>}
+    </div>
+    {!generalChat && review.evidence_incomplete && <p className="evidence-notice">
+      {review.evidence_notice?.trim() || '일부 자료에서 근거를 확인하지 못했습니다.'}
+    </p>}
+    {!generalChat && review.unconfirmed_items.length > 0 && <p className="evidence-notice">
+      일부 항목은 문서에서 충분한 근거를 확인하지 못해 제외했습니다.
+    </p>}
+    {sources.length > 0 && <details className="answer-disclosure">
+      <summary>참고 근거 {sources.length}건</summary>
+      <ul className="source-list">
+        {sources.map((source) => <SourceRow key={sourceKey(source)} source={source}
+          title={documents.find((item) => item.document_id === source.document_id)?.title ?? source.document_title}
+          onJump={onJump} />)}
+      </ul>
+    </details>}
+  </>;
+}
+
+export function AnswerBubble({ review, documents, onJump }: {
+  review: FinalReview;
+  documents: DocumentItem[];
+  onJump: JumpToSource;
+}) {
+  const generalChat = review.route === 'general_chat';
+  const answer = review.answer;
+  const citations = generalChat ? [] : answer?.citations ?? [];
+  const citationsByNumber = new Map(citations.map((citation) => [citation.n, citation]));
+  const jump = (citation: Citation) => onJump(citationSource(citation), citation.page);
+
+  function renderCitations(numbers: number[]) {
+    return numbers.map((number) => {
+      const citation = citationsByNumber.get(number);
+      if (!citation) return null;
+      return <sup className="inline-citation" key={number}>
+        <button type="button" className="cite-pill" aria-label={`근거 ${number}, p.${citation.page}`}
+          onClick={() => jump(citation)}>[{number}]</button>
+      </sup>;
+    });
+  }
+
+  function renderSegments(segments: AnswerSegment[]) {
+    return segments.map((segment, index) => <Fragment key={index}>
+      {index > 0 && ' '}{segment.text}{renderCitations(segment.cite)}
+    </Fragment>);
+  }
+
+  return <div className="answer">
+    {!generalChat && <div className="answer-header">
+      <AnchorTile /><span className="speaker">앵커</span>
+      {review.thread_status !== 'complete' && <span className={`thread-status status-${review.thread_status}`} role="status">
+        {threadLabels[review.thread_status]}
+      </span>}
+    </div>}
+    {answer ? <>
+      <div className="answer-bubble">
+        {answer.blocks.map((block, index) => {
+          switch (block.type) {
+            case 'paragraph':
+              return <p className="answer-text" key={index}>{renderSegments(block.segments)}</p>;
+            case 'checklist':
+              return <div key={index}>
+                {block.summary && <p className="answer-text">{block.summary}</p>}
+                <ul className="answer-checklist">
+                  {block.items.map((item, itemIndex) => <li key={itemIndex}>
+                    <p className="answer-text">
+                      <span className="checklist-verdict">{checklistLabels[item.verdict]}</span>
+                      {' '}{item.label}{renderCitations(item.cite)}
+                    </p>
+                    {item.detail && <p className="checklist-detail">{item.detail}</p>}
+                  </li>)}
+                </ul>
+              </div>;
+            case 'comparison':
+              return <div key={index}>
+                <p className="answer-text">{renderSegments(block.sentence)}</p>
+                {block.formula && !generalChat && <details className="answer-disclosure">
+                  <summary>계산식 보기</summary>
+                  <div className="answer-formula">
+                    <p>{block.formula.display}</p>
+                    {block.formula.detail && <p>{block.formula.detail}</p>}
+                    {block.formula.baseline_note && <p>{block.formula.baseline_note}</p>}
+                  </div>
+                </details>}
+              </div>;
+          }
+        })}
+      </div>
+      {!generalChat && answer.notices.map((notice) => <p key={notice.code} className="evidence-notice">{notice.text}</p>)}
+      {citations.length > 0 && <details className="answer-disclosure">
+        <summary>참고 근거 {citations.length}건</summary>
+        <ul className="citation-list">
+          {citations.map((citation) => <li key={citation.n}>
+            <div className="citation-heading">
+              <span>[{citation.n}] {citation.title} · p.{citation.page}</span>
+              <button type="button" className="text-button" onClick={() => jump(citation)}
+                aria-label={`근거 ${citation.n}, ${citation.title} p.${citation.page} 이동`}>이동</button>
+            </div>
+            {citation.quote && <blockquote className="original-text">{citation.quote}</blockquote>}
+          </li>)}
+        </ul>
+      </details>}
+    </> : <LegacyAnswer review={review} documents={documents} onJump={onJump} />}
+  </div>;
+}

@@ -87,18 +87,42 @@ export interface VerifiedClaim {
   claim_id: string;
   claim_text: string;
   verdict?: 'supported';
-  reason?: string | null;
+  reason?: null;
   evidence_refs?: string[];
 }
 
 export interface UnconfirmedItem {
   claim_id?: string;
-  claim_text?: string | null;
-  status?: 'contradicted' | 'insufficient' | 'unsupported' | 'insufficient_evidence' | 'unverifiable';
+  claim_text: null;
+  status?: 'contradicted' | 'insufficient';
   verdict?: UnconfirmedItem['status'];
+  reason_code?: string;
   reason?: string | null;
   evidence_refs?: string[];
 }
+
+export interface AnswerSegment { text: string; cite: number[] }
+export interface ParagraphBlock { type: 'paragraph'; segments: AnswerSegment[] }
+export type ChecklistVerdict = 'met' | 'not_met' | 'undetermined';
+export interface ChecklistItem { label: string; verdict: ChecklistVerdict; detail: string | null; cite: number[] }
+export interface ChecklistBlock { type: 'checklist'; summary: string; items: ChecklistItem[] }
+export interface ComparisonFormula { display: string; detail: string | null; baseline_note: string | null }
+export interface ComparisonBlock { type: 'comparison'; sentence: AnswerSegment[]; formula: ComparisonFormula | null }
+export type AnswerBlock = ParagraphBlock | ChecklistBlock | ComparisonBlock;
+
+export interface Citation {
+  n: number;
+  document_id: string;
+  document_version: string;
+  title: string;
+  chunk_id: string;
+  page: number;
+  quote: string;
+  highlight_block_ids: string[];
+}
+
+export interface AnswerNotice { code: string; text: string }
+export interface AnswerView { blocks: AnswerBlock[]; citations: Citation[]; notices: AnswerNotice[] }
 
 export const threadLabels = {
   complete: '답변 완료',
@@ -126,6 +150,7 @@ export interface FinalReview {
   unconfirmed_items: UnconfirmedItem[];
   sources: SourceReference[];
   error_message?: string | null;
+  answer?: AnswerView | null;
 }
 
 export interface QueryRequest {
@@ -134,6 +159,7 @@ export interface QueryRequest {
   mode: QueryMode;
   top_k: EvidenceLimit;
   request_ref: string;
+  conversation_history?: Array<{ question: string; answer: string }>;
 }
 
 export interface JobAccepted { job_id: string }

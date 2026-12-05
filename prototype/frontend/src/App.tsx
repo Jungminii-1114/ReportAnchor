@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { FileText, FolderOpen, MessageSquare, X } from 'lucide-react';
 import { api, apiErrorText, isAbort, pollJob } from './api';
 import type { UploadResult } from './api';
 import { maxDocumentScope, threadLabels } from './contracts';
-import type { DocumentItem, EvidenceLimit, FinalReview, ModelConfig, QueryMode, SourceReference } from './contracts';
+import type { DocumentItem, EvidenceLimit, FinalReview, ModelConfig, QueryMode, QueryRequest, SourceReference } from './contracts';
 import { IconButton } from './Controls';
 import { Explorer } from './Explorer';
 import { Reader } from './Reader';
@@ -14,6 +14,28 @@ import { ModelDialog, RenameDialog, RestoreDialog } from './WorkspaceDialogs';
 
 type Pane = 'explorer' | 'reader' | 'review';
 type WorkspaceDialog = { kind: 'settings' | 'restore' } | { kind: 'rename'; item: DocumentItem };
+
+const pdfWideStorageKey = 'reportanchor.pdfWide';
+const stoppedNotice = '답변 대기를 중단했습니다. 질문을 다시 보내 이어갈 수 있습니다.';
+const scopeChangedNotice = '문서 선택이 바뀌어 이전 질문의 답변을 표시하지 않았습니다. 다시 질문해 주세요.';
+
+function conversationHistory(turns: Turn[], scopeKey: string): NonNullable<QueryRequest['conversation_history']> {
+  // 현재 문서 범위와 같은 범위에서 완료된 턴만 문맥으로 보낸다(다른 문서의 답변이 섞이지 않게).
+  const completed = turns.flatMap(({ question, review, notice, error, scopeKey: turnScope }) =>
+    review && review.thread_status !== 'error' && !notice && !error && turnScope === scopeKey ? [{ question, review }] : []);
+
+  return completed.slice(-8).map(({ question, review }) => {
+    const answer = review.answer?.blocks.map((block) => {
+      if (block.type === 'checklist') return block.summary;
+      const segments = block.type === 'paragraph' ? block.segments : block.sentence;
+      return segments.map((segment) => segment.text.trim()).filter(Boolean).join(' ');
+    }).filter((text) => text.trim()).join('\n\n') || review.summary_text || '';
+    return {
+      question: Array.from(question).slice(0, 2000).join(''),
+      answer: Array.from(answer).slice(0, 4000).join(''),
+    };
+  });
+}
 
 function reviewMatches(review: FinalReview | null | undefined, requestRef: string, mode: QueryMode): review is FinalReview {
   return Boolean(review && review.request_ref === requestRef && review.mode === mode &&
@@ -29,12 +51,15 @@ export default function App() {
   const [location, setLocation] = useState<ReaderLocation | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [collapsed, setCollapsed] = useState(false);
+  const [pdfWide, setPdfWide] = useState(() => {
+    try { return localStorage.getItem(pdfWideStorageKey) === 'true'; } catch { return false; }
+  });
   const [pane, setPane] = useState<Pane>('reader');
   const [highlight, setHighlight] = useState(true);
   const [mode, setMode] = useState<QueryMode>('qa');
   const [limit, setLimit] = useState<EvidenceLimit>(3);
   const [turns, setTurns] = useState<Turn[]>([]);
-  const [pending, setPending] = useState(false);
+  const [pendingId, setPendingId] = useState<string | null>(null);
   const [upload, setUpload] = useState<UploadProgress | null>(null);
   const [notice, setNotice] = useState('');
   const [dialog, setDialog] = useState<WorkspaceDialog | null>(null);
@@ -44,6 +69,15 @@ export default function App() {
   const lastPages = useRef(new Map<string, number>());
   const document = documents.find((item) => item.document_id === location?.documentId);
   const scope = documents.filter((item) => item.active && selected.has(item.document_id));
+  const scopeKey = JSON.stringify(scope.map((item) =>
+    [item.document_id, item.document_version ?? null] as const).sort(([left], [right]) => left.localeCompare(right)));
+  const currentScopeKey = useRef(scopeKey);
+
+  useLayoutEffect(() => { currentScopeKey.current = scopeKey; }, [scopeKey]);
+
+  useEffect(() => {
+    try { localStorage.setItem(pdfWideStorageKey, String(pdfWide)); } catch { /* 저장소를 사용할 수 없는 경우 */ }
+  }, [pdfWide]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -171,50 +205,68 @@ export default function App() {
     }
   }
 
+  function updateTurn(id: string, result: Partial<Turn>) {
+    setTurns((current) => current.map((turn) => turn.id === id ? { ...turn, ...result } : turn));
+  }
+
   function submit(question: string) {
     if ((mode === 'search' && !scope.length) || scope.length > maxDocumentScope || connection !== 'ready' || queryRequest.current) return false;
     const controller = new AbortController();
     const { signal } = controller;
     queryRequest.current = controller;
     const id = crypto.randomUUID();
-    setTurns((current) => [...current, { id, question, mode }]);
-    setPending(true);
-    const request = { question, document_ids: scope.map((item) => item.document_id), mode, top_k: limit, request_ref: id };
+    const requestScopeKey = scopeKey;
+    setTurns((current) => [...current, { id, question, mode, scopeKey: requestScopeKey }]);
+    setPendingId(id);
+    const request: QueryRequest = {
+      question, document_ids: scope.map((item) => item.document_id), mode, top_k: limit, request_ref: id,
+      conversation_history: conversationHistory(turns, requestScopeKey),
+    };
 
-    function finish(result: Partial<Turn>) {
-      setTurns((current) => current.map((turn) => turn.id === id ? { ...turn, ...result } : turn));
-    }
     let stage: string | undefined;
     api.query(request, signal).then(({ job_id }) => pollJob<FinalReview>(job_id, signal, (job) => {
       if (!signal.aborted && job.stage && job.stage !== stage) {
         stage = job.stage;
-        finish({ stage });
+        updateTurn(id, { stage });
       }
     })).then((review) => {
       if (signal.aborted) return;
+      if (currentScopeKey.current !== requestScopeKey) {
+        updateTurn(id, { notice: scopeChangedNotice });
+        return;
+      }
       if (!reviewMatches(review, id, mode)) throw new Error('Invalid review');
-      finish({ review });
+      updateTurn(id, { review });
     }).catch((error: unknown) => {
       if (queryRequest.current !== controller) return;
-      if (signal.aborted || isAbort(error)) finish({ cancelled: true });
-      else finish({ error: apiErrorText(error, '질문을 처리하지 못했습니다. 다시 시도하세요.') });
+      if (signal.aborted || isAbort(error)) updateTurn(id, { notice: stoppedNotice });
+      else if (currentScopeKey.current !== requestScopeKey) updateTurn(id, { notice: scopeChangedNotice });
+      else updateTurn(id, { error: apiErrorText(error, '질문을 처리하지 못했습니다. 다시 시도하세요.') });
     }).finally(() => {
       if (queryRequest.current === controller) {
         queryRequest.current = null;
-        setPending(false);
+        setPendingId(null);
       }
     });
     return true;
   }
 
+  function stopQuery() {
+    if (!pendingId || !queryRequest.current) return;
+    queryRequest.current.abort();
+    queryRequest.current = null;
+    updateTurn(pendingId, { notice: stoppedNotice });
+    setPendingId(null);
+  }
+
   function newQuestion() {
     queryRequest.current?.abort();
     queryRequest.current = null;
-    setPending(false);
+    setPendingId(null);
     setTurns([]);
   }
 
-  return <div className={`workspace ${collapsed ? 'explorer-collapsed' : ''}`} data-pane={pane}>
+  return <div className={`workspace${collapsed ? ' explorer-collapsed' : ''}${pdfWide ? ' pdf-wide' : ''}`} data-pane={pane}>
     <input type="file" ref={fileInput} hidden accept="application/pdf,.pdf" multiple onChange={(event) => {
       void addFiles(Array.from(event.target.files ?? []));
       event.target.value = '';
@@ -225,12 +277,13 @@ export default function App() {
       onArchive={(item) => { void updateDocument(item.document_id, { active: false }).catch(() => setNotice('자료를 제외하지 못했습니다.')); }}
       onRestore={() => setDialog({ kind: 'restore' })} onSettings={() => setDialog({ kind: 'settings' })} />
     <Reader document={document} location={location} highlight={highlight} uploading={upload !== null} onPick={chooseFiles}
+      pdfWide={pdfWide} onTogglePdfWide={() => setPdfWide((wide) => !wide)}
       onHighlight={() => setHighlight(!highlight)} onPage={(page) => {
         if (location) navigate({ documentId: location.documentId, page });
       }} />
-    <ReviewPanel documents={documents} turns={turns} location={location} mode={mode} limit={limit} upload={upload}
-      pending={pending} connectionReady={connection === 'ready'} selectedCount={scope.length} onMode={setMode} onLimit={setLimit}
-      onCancel={() => queryRequest.current?.abort()} onNew={newQuestion} onSubmit={submit} onJump={jump} />
+    <ReviewPanel documents={documents} turns={turns} mode={mode} limit={limit} upload={upload}
+      pending={pendingId !== null} connectionReady={connection === 'ready'} selectedCount={scope.length} onMode={setMode} onLimit={setLimit}
+      onCancel={stopQuery} onNew={newQuestion} onSubmit={submit} onJump={jump} />
     <nav className="compact-nav" aria-label="워크스페이스">
       <button aria-pressed={pane === 'explorer'} onClick={() => { setCollapsed(false); setPane('explorer'); }}><FolderOpen size={18} />자료</button>
       <button aria-pressed={pane === 'reader'} onClick={() => setPane('reader')}><FileText size={18} />지면</button>

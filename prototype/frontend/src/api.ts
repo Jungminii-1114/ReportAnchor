@@ -4,16 +4,16 @@ import type {
 } from './contracts';
 
 class ApiError extends Error {
-  constructor(readonly status: number, readonly detail?: string) {
-    super('서버 요청에 실패했습니다.');
+  constructor(readonly status: number, readonly detail?: string, readonly userMessage?: string) {
+    super(userMessage ?? '서버 요청에 실패했습니다.');
   }
 }
 
-async function errorDetail(response: Response) {
+async function errorDetail(response: Response, maxLength = 200) {
   try {
     const body: unknown = await response.json();
     const detail = (body as { detail?: unknown } | null)?.detail;
-    if (typeof detail === 'string' && detail.trim() && detail.length <= 200) return detail.trim();
+    if (typeof detail === 'string' && detail.trim() && detail.length <= maxLength) return detail.trim();
   } catch {
     // 본문이 JSON이 아니면 상태 코드만 사용한다.
   }
@@ -32,12 +32,17 @@ export function apiErrorText(error: unknown, fallback: string) {
   if (error.status === 413) return '파일이 업로드 허용 크기를 초과했습니다.';
   if (error.status === 429) return '작업이 많습니다. 잠시 후 다시 시도하세요.';
   if (error.status === 400 && error.detail) return error.detail;
-  return fallback;
+  return error.userMessage ?? fallback;
 }
 
 async function checkedFetch(path: string, options?: RequestInit) {
   const response = await fetch(`/api${path}`, options);
-  if (!response.ok) throw new ApiError(response.status, await errorDetail(response));
+  if (!response.ok) {
+    const modelConflict = path === '/model' && options?.method === 'POST' && response.status === 409;
+    const detail = await errorDetail(response, modelConflict ? Infinity : undefined);
+    const userMessage = modelConflict ? detail ?? '실행 중인 질문이 끝난 뒤 모델 설정을 변경해 주세요.' : undefined;
+    throw new ApiError(response.status, detail, userMessage);
+  }
   return response;
 }
 

@@ -18,6 +18,8 @@ interface ReaderProps {
   location: ReaderLocation | null;
   highlight: boolean;
   uploading: boolean;
+  pdfWide: boolean;
+  onTogglePdfWide: () => void;
   onHighlight: () => void;
   onPick: () => void;
   onPage: (page: number) => void;
@@ -93,7 +95,7 @@ function DocumentDialog({ kind, item, viewer, onClose }: {
   </Dialog>;
 }
 
-export function Reader({ document: item, location, highlight, uploading, onHighlight, onPick, onPage }: ReaderProps) {
+export function Reader({ document: item, location, highlight, uploading, pdfWide, onTogglePdfWide, onHighlight, onPick, onPage }: ReaderProps) {
   const [dialog, setDialog] = useState<ReaderDialog | null>(null);
   const desk = useRef<HTMLDivElement>(null);
   const viewer = item && location ? { ...location, highlight: highlight && location.highlightAvailable !== false } : null;
@@ -105,12 +107,16 @@ export function Reader({ document: item, location, highlight, uploading, onHighl
   return <main className="reader" aria-label="문서 지면">
     <header className="pane-header reader-header">
       {item && <div className="document-tab" title={item.title}><span>{item.title}</span></div>}
-      {viewer && <Popup label="문서 메뉴">{(close) => <>
-        <button onClick={() => { close(); setDialog('text'); }}><FileText size={17} />원문 텍스트 보기</button>
-        <button onClick={() => { close(); onHighlight(); }}><Focus size={17} />근거 하이라이트 {highlight ? '끄기' : '켜기'}</button>
-        <button onClick={() => { close(); setDialog('zoom'); }}><Maximize2 size={17} />크게 보기</button>
-        <button onClick={() => { close(); setDialog('info'); }}><Info size={17} />문서 정보</button>
-      </>}</Popup>}
+      <div className="reader-actions">
+        <button type="button" className="text-button pdf-wide-toggle" aria-pressed={pdfWide} aria-controls="review-panel"
+          onClick={onTogglePdfWide}>PDF 넓게 보기</button>
+        {viewer && <Popup label="문서 메뉴">{(close) => <>
+          <button onClick={() => { close(); setDialog('text'); }}><FileText size={17} />원문 텍스트 보기</button>
+          <button onClick={() => { close(); onHighlight(); }}><Focus size={17} />근거 하이라이트 {highlight ? '끄기' : '켜기'}</button>
+          <button onClick={() => { close(); setDialog('zoom'); }}><Maximize2 size={17} />크게 보기</button>
+          <button onClick={() => { close(); setDialog('info'); }}><Info size={17} />문서 정보</button>
+        </>}</Popup>}
+      </div>
     </header>
     <div className={`desk ${viewer ? '' : 'desk-empty'}`} ref={desk}>
       {viewer ? <div className="paper"><PdfViewer {...viewer} /></div> : <div className="reader-empty">

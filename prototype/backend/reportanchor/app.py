@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -22,6 +23,7 @@ from .config import DEV_UI_ORIGINS, MAX_UPLOAD_BYTES, Settings
 from .jobs import JobQueue, UploadService, document_meta
 from .llm import ModelManager
 from .parsing import render_page_png
+from .public_view import sanitize_legacy_review
 from .search import SearchIndex
 from .store import Store
 from .workflow import QueryRunner, lookup_chunk
@@ -42,6 +44,11 @@ class ModelRequest(BaseModel):
     base_url: str | None = Field(default=None, max_length=300)
 
 
+class HistoryTurn(BaseModel):
+    question: str = Field(max_length=2000)
+    answer: str = Field(max_length=4000)
+
+
 class QueryRequest(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
     # QA 모드는 문서 0건도 허용(N-10 일반 대화·명확화). 검색 모드는 아래에서 1건 이상을 요구한다.
@@ -49,6 +56,7 @@ class QueryRequest(BaseModel):
     mode: Literal["qa", "search"] = "qa"
     top_k: int = Field(default=5, ge=1, le=20)
     request_ref: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.:-]{1,64}$")
+    conversation_history: list[HistoryTurn] = Field(default_factory=list, max_length=50)
 
 
 # ---------------------------------------------------------------- 앱 상태
@@ -62,7 +70,8 @@ class AppState:
         self.index = SearchIndex(self.store)
         self.queue = JobQueue(self.store)
         self.uploads = UploadService(settings, self.store, self.queue)
-        self.queries = QueryRunner(self.store, self.index, self.models, str(settings.artifact_dir))
+        self.queries = QueryRunner(self.store, self.index, self.models, settings)
+        self.query_submission_lock = threading.Lock()
         self.queue.register("upload", self.uploads.handle, workers=1)
         self.queue.register("query", self.queries.run, workers=settings.query_workers)
 
@@ -131,13 +140,16 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
 
     @app.post("/api/model")
     def set_model(body: ModelRequest) -> dict[str, Any]:
-        try:
-            state.models.set(body.provider, body.model, body.base_url)
-        except PermissionError as exc:
-            raise HTTPException(400, str(exc)) from None
-        except ValueError as exc:
-            raise HTTPException(400, f"잘못된 AI 서버 주소입니다: {exc}") from None
-        return state.models.describe()
+        with state.query_submission_lock:
+            if state.store.has_pending_jobs("query"):
+                raise HTTPException(409, "실행 중인 질문이 끝난 뒤 모델 설정을 변경해 주세요.")
+            try:
+                state.models.set(body.provider, body.model, body.base_url)
+            except PermissionError as exc:
+                raise HTTPException(400, str(exc)) from None
+            except ValueError as exc:
+                raise HTTPException(400, f"잘못된 AI 서버 주소입니다: {exc}") from None
+            return state.models.describe()
 
     # ------------------------------------------------------------ 문서
     def _doc_or_404(document_id: str):
@@ -252,9 +264,12 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
         row = state.store.get_job(job_id)
         if row is None:
             raise HTTPException(404, "작업을 찾을 수 없습니다.")
+        result = json.loads(row["result"]) if row["result"] else None
+        if row["kind"] == "query" and result is not None and result.get("schema_version") == "1.0":
+            sanitize_legacy_review(result)
         return {
             "job_id": row["job_id"], "kind": row["kind"], "status": row["status"], "stage": row["stage"],
-            "progress": row["progress"], "result": json.loads(row["result"]) if row["result"] else None,
+            "progress": row["progress"], "result": result,
             "error": row["error"],
         }
 
@@ -274,14 +289,16 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
         if not all(docs[d]["active"] for d in doc_ids):
             raise HTTPException(400, "비활성 문서가 포함되어 있습니다.")
         payload = {"question": question, "document_ids": doc_ids, "mode": body.mode, "top_k": body.top_k,
-                   "request_ref": body.request_ref or f"req_{uuid.uuid4().hex[:16]}"}
-        with state.store.tx() as conn:
+                   "request_ref": body.request_ref or f"req_{uuid.uuid4().hex[:16]}",
+                   "conversation_history": [turn.model_dump() for turn in body.conversation_history]}
+        with state.query_submission_lock, state.store.tx() as conn:
             job_id = state.store.create_job(conn, "query", payload)
         state.queue.notify("query")
         return {"job_id": job_id}
 
     # ------------------------------------------------------------ 정적 SPA
     dist = settings.frontend_dist.resolve()
+    data_root = settings.data_dir.resolve()
     if (dist / "index.html").is_file():
 
         @app.get("/{full_path:path}", include_in_schema=False)
@@ -289,6 +306,9 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
             if full_path == "api" or full_path.startswith("api/"):
                 raise HTTPException(404, "Not Found")
             target = (dist / full_path).resolve()
+            # 데이터 디렉터리(H-02·PDF·DB)가 정적 루트 아래로 설정돼도 정적 서빙으로 읽히지 않게 한다.
+            if target.is_relative_to(data_root):
+                raise HTTPException(404, "Not Found")
             if full_path and target.is_file() and target.is_relative_to(dist):
                 return FileResponse(target)
             return FileResponse(dist / "index.html")

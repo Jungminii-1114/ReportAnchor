@@ -40,6 +40,8 @@ class Settings:
     llm_think: bool = False  # False면 Ollama에 `think: false`를 보내 추론(thinking) 토큰 생성을 끈다
     parse_timeout: float = 600.0
     query_workers: int = 2
+    context_turns: int = 8
+    context_chars: int = 24000
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -54,6 +56,8 @@ class Settings:
             api_key=(os.environ.get("OLLAMA_API_KEY") or "").strip() or None,
             local_model=(os.environ.get("REPORTANCHOR_OLLAMA_MODEL") or "").strip() or None,
             llm_think=os.environ.get("REPORTANCHOR_OLLAMA_THINK", "").strip().lower() in ("1", "true"),
+            context_turns=int(os.environ.get("REPORTANCHOR_CONTEXT_TURNS", "8")),
+            context_chars=int(os.environ.get("REPORTANCHOR_CONTEXT_CHARS", "24000")),
         )
 
     @property
@@ -69,5 +73,5 @@ class Settings:
         return self.data_dir / "artifacts"
 
     def ensure_dirs(self) -> None:
-        for d in (self.data_dir, self.pdf_dir, self.artifact_dir):
+        for d in (self.data_dir, self.pdf_dir, self.artifact_dir / "h02"):
             d.mkdir(parents=True, exist_ok=True)

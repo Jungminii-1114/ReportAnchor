@@ -283,6 +283,12 @@ class Store:
         with self.read() as conn:
             return conn.execute("SELECT * FROM jobs WHERE job_id=?", (job_id,)).fetchone()
 
+    def has_pending_jobs(self, kind: str) -> bool:
+        with self.read() as conn:
+            return conn.execute(
+                "SELECT 1 FROM jobs WHERE kind=? AND status IN ('queued','running') LIMIT 1", (kind,),
+            ).fetchone() is not None
+
     def requeue_interrupted_jobs(self) -> int:
         with self.tx() as conn:
             cur = conn.execute(

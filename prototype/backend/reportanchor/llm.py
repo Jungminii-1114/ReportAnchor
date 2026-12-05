@@ -24,10 +24,11 @@ from .store import Store
 class ModelError(Exception):
     """`code`는 내부 분류, `message`는 사용자에게 보여도 안전한 문장."""
 
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, status_code: int | None = None):
         super().__init__(message)
         self.code = code
         self.message = message
+        self.status_code = status_code
 
 
 def normalize_origin(url: str) -> str:
@@ -144,7 +145,9 @@ class ModelManager:
         return names[0] if names else None
 
     # ---- 호출 ----
-    def chat(self, messages: list[dict[str, str]], *, json_mode: bool = True, cfg: ModelConfig | None = None) -> str:
+    def chat(self, messages: list[dict[str, str]], *, json_mode: bool = True,
+             response_format: dict[str, Any] | str | None = None, num_ctx: int | None = None,
+             timeout: float | None = None, cfg: ModelConfig | None = None) -> str:
         cfg = cfg or self.get()
         if not cfg.model:
             raise ModelError("disabled", "AI 모델이 설정되지 않았습니다.")
@@ -160,8 +163,15 @@ class ModelManager:
             payload["think"] = False
         headers = {"Content-Type": "application/json"}
         if cfg.provider == "local":
-            payload["options"] = {"temperature": 0}
-            if json_mode:
+            options = {"temperature": 0}
+            if num_ctx is not None:
+                if not isinstance(num_ctx, int) or num_ctx < 512:
+                    raise ValueError("num_ctx must be an integer of at least 512")
+                options["num_ctx"] = num_ctx
+            payload["options"] = options
+            if response_format is not None:
+                payload["format"] = response_format
+            elif json_mode:
                 payload["format"] = "json"
         else:
             if not self.settings.api_key:
@@ -170,7 +180,7 @@ class ModelManager:
         try:
             with httpx.Client(
                 transport=self.transport,
-                timeout=self.settings.llm_timeout,
+                timeout=self.settings.llm_timeout if timeout is None else timeout,
                 follow_redirects=False,  # 허용 주소 밖으로의 리다이렉트 차단
                 trust_env=cfg.provider == "cloud",
             ) as c:
@@ -184,11 +194,11 @@ class ModelManager:
         except httpx.HTTPError:
             raise ModelError("unreachable", "AI 서버에 연결하지 못했습니다.") from None
         if r.status_code == 429:
-            raise ModelError("rate_limited", "AI 서버 요청이 많습니다. 잠시 후 다시 시도해 주세요.")
+            raise ModelError("rate_limited", "AI 서버 요청이 많습니다. 잠시 후 다시 시도해 주세요.", r.status_code)
         if r.status_code in (401, 403):
-            raise ModelError("auth", "AI 서버 인증에 실패했습니다.")
+            raise ModelError("auth", "AI 서버 인증에 실패했습니다.", r.status_code)
         if r.status_code >= 400:
-            raise ModelError("http_error", "AI 서버가 요청을 처리하지 못했습니다.")
+            raise ModelError("http_error", "AI 서버가 요청을 처리하지 못했습니다.", r.status_code)
         try:
             content = r.json()["message"]["content"]
         except (ValueError, KeyError, TypeError):
