@@ -1,5 +1,6 @@
 """Supervise Docling workers; never load Docling or torch in the parent process."""
 import json
+import copy
 from pathlib import Path
 import subprocess
 import time
@@ -14,7 +15,7 @@ def valid_cache(path, page):
 
 class DoclingRunner:
     def __init__(self, python, worker, logs, mode='isolated', timeout=600, threads=1,
-                 no_quantize=False, retries=0, pdf_backend='default'):
+                 no_quantize=False, retries=0, pdf_backend='default', backend_fallback=True):
         self.python, self.worker = str(python), str(worker)
         self.logs = Path(logs).resolve()
         self.logs.mkdir(parents=True, exist_ok=True)
@@ -23,6 +24,8 @@ class DoclingRunner:
         if pdf_backend not in ('default','pypdfium2'):
             raise ValueError('Unsupported Docling PDF backend')
         self.pdf_backend = pdf_backend
+        self.backend_fallback = backend_fallback
+        self._fallback_runner = None
         self.process = None
         self.handles = []
         self.folder = None
@@ -32,7 +35,11 @@ class DoclingRunner:
         return self
 
     def __exit__(self, *_):
-        self.close()
+        try:
+            self.close()
+        finally:
+            if self._fallback_runner:
+                self._fallback_runner.close()
 
     def record(self, **fields):
         with (self.logs/'events.jsonl').open('a', encoding='utf-8') as f:
@@ -100,7 +107,64 @@ class DoclingRunner:
             handle.close()
         self.handles = []
 
+    def conversion_failed(self, report):
+        """Retry only conversion-stage failures, not missing modules or disk errors."""
+        try:
+            events = [json.loads(line) for line in
+                      (Path(report['diagnostic_dir'])/'stages.jsonl').read_text(encoding='utf-8').splitlines()
+                      if line.strip()]
+        except (OSError, ValueError, KeyError, TypeError):
+            return False
+        substantive = [event for event in events
+                       if event.get('stage') not in ('page_exception', 'worker_exception')]
+        starts = [event for event in substantive if event.get('stage') == 'conversion_start']
+        return (bool(starts) and starts[-1].get('page') == report.get('page')
+                and bool(substantive) and substantive[-1].get('stage') in
+                ('conversion_start', 'conversion_done'))
+
     def ensure(self, pdf, page, dest):
+        started = time.monotonic()
+        try:
+            return self._ensure_backend(pdf, page, dest)
+        except Exception:
+            primary = copy.deepcopy(self.last_report)
+            if (not self.backend_fallback or self.pdf_backend != 'default'
+                    or not self.conversion_failed(primary)):
+                raise
+        primary.setdefault('pdf_backend', 'default')
+        primary.setdefault('mode', self.mode)
+        primary.setdefault('seconds', round(time.monotonic()-started, 3))
+        # Primary attempts have already closed the failed process. A separate
+        # runner preserves backend identity and can reuse its models on later pages.
+        self.record(event='backend_fallback_started', page=page,
+                    from_backend='default', to_backend='pypdfium2', primary_failure=primary)
+        print('DOCLING BACKEND FALLBACK', page, 'default -> pypdfium2', flush=True)
+        if self._fallback_runner is None:
+            self._fallback_runner = DoclingRunner(self.python, self.worker, self.logs,
+                mode=self.mode, timeout=self.timeout, threads=self.threads,
+                no_quantize=self.no_quantize, retries=0, pdf_backend='pypdfium2',
+                backend_fallback=False)
+        fallback = self._fallback_runner
+        try:
+            fallback.ensure(pdf, page, dest)
+        except Exception as exc:
+            self.last_report = copy.deepcopy(fallback.last_report)
+            self.last_report.update(status='failed', requested_pdf_backend='default',
+                pdf_backend='pypdfium2', seconds=round(time.monotonic()-started, 3),
+                backend_fallback={'used': True, 'status': 'failed',
+                                  'attempts': [primary, copy.deepcopy(fallback.last_report)]})
+            self.record(event='backend_fallback_failed', **self.last_report)
+            raise RuntimeError('Docling default and pypdfium2 conversion failed; '
+                               + str(exc)) from exc
+        self.last_report = copy.deepcopy(fallback.last_report)
+        self.last_report.update(requested_pdf_backend='default',
+            seconds=round(time.monotonic()-started, 3),
+            backend_fallback={'used': True, 'status': 'recovered',
+                              'attempts': [primary, copy.deepcopy(fallback.last_report)]})
+        self.record(event='backend_fallback_committed', **self.last_report)
+        return self.last_report
+
+    def _ensure_backend(self, pdf, page, dest):
         dest = Path(dest).resolve()
         if valid_cache(dest, page):
             self.last_report = {'status': 'cache_reused', 'page': page}

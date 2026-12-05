@@ -39,6 +39,32 @@ class ResumeAndRouting(unittest.TestCase):
         return pipeline.read(out/'document_result.json')
 
     def test_cloud_call_cap_resume_and_page_retention(self):
+        def states(result):
+            return {(page['pdf_page'], region['region_id']):
+                    (region.get('vlm', {}).get('status', 'not_run'),
+                     region.get('vlm', {}).get('fingerprint'))
+                    for page in result['pages']
+                    for region in page.get('selection', {}).get('regions', [])
+                    if region['decision'] in ('vlm_candidate', 'review_required')}
+
+        def completed(result):
+            # A focused-transcription mock can end in content review rather
+            # than schema-valid extraction. Both must be retained on resume.
+            return {key: value for key, value in states(result).items()
+                    if value[0] in ('schema_valid_content_unverified',
+                                    'content_unreadable_requires_review')}
+
+        def pending(result):
+            return {key for key, value in states(result).items() if value[0] == 'not_run'}
+
+        def assert_retained(before, after):
+            after_states = states(after)
+            self.assertEqual(after['progress']['failed_pages'], [])
+            for key, value in completed(before).items():
+                self.assertIn(key, after_states)
+                self.assertEqual(after_states[key], value,
+                                 'Completed region changed on resume: ' + str(key))
+
         with tempfile.TemporaryDirectory() as temp:
             out=Path(temp)
             answer={'kind':'diagram','items':[],'relationships':[],'issues':['test double']}
@@ -50,11 +76,37 @@ class ResumeAndRouting(unittest.TestCase):
                 self.assertEqual([p['pdf_page'] for p in a['pages']],[38,39])
                 cloud.reset_mock()
                 b=self.run_cli(out,'--start-page','39','--end-page','39','--run-cloud','--max-vlm-calls','1')
-                self.assertEqual(cloud.call_count,1)
+                expected = min(1, sum(key[0] == 39 for key in pending(a)))
+                self.assertEqual(cloud.call_count, expected)
+                self.assertEqual(len(completed(b)) - len(completed(a)), expected)
+                assert_retained(a, b)
                 self.assertEqual([p['pdf_page'] for p in b['pages']],[38,39])
+
+                # Candidate selection can yield more than two regions. Drain
+                # the actual pending set, retaining the per-run call cap.
+                current = b
+                for _ in range(len(pending(b))):
+                    previous = current
+                    cloud.reset_mock()
+                    current = self.run_cli(out, '--start-page', '38', '--end-page', '39',
+                                           '--run-cloud', '--max-vlm-calls', '1')
+                    self.assertEqual(cloud.call_count, 1)
+                    self.assertEqual(current['progress']['vlm_attempts_this_run'], 1)
+                    self.assertEqual(len(pending(current)), len(pending(previous)) - 1)
+                    self.assertEqual(len(completed(current)) - len(completed(previous)), 1,
+                                     'A call must complete a new region, not repeat an old one')
+                    assert_retained(previous, current)
+                    self.assertEqual([p['pdf_page'] for p in current['pages']], [38, 39])
+                self.assertFalse(pending(current))
+
+                # Only after all candidates are finished must another run make
+                # zero calls. Do not assume a fixed number of candidate regions.
                 cloud.reset_mock()
-                self.run_cli(out,'--start-page','38','--end-page','39','--run-cloud','--max-vlm-calls','1')
+                final = self.run_cli(out,'--start-page','38','--end-page','39','--run-cloud','--max-vlm-calls','1')
                 self.assertEqual(cloud.call_count,0)
+                self.assertEqual(final['progress']['vlm_attempts_this_run'], 0)
+                self.assertEqual(states(final), states(current))
+                assert_retained(current, final)
 
     def test_ocr_route_does_not_call_vlm(self):
         import types
@@ -86,3 +138,4 @@ class ResumeAndRouting(unittest.TestCase):
             self.assertIn('previous_page_result',result['pages'][0])
 
 if __name__=='__main__':unittest.main()
+

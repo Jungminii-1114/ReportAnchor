@@ -52,7 +52,7 @@ def run_mode(pdf, pages, root, args, mode, worker=None):
     with DoclingRunner(args.docling_python, worker or HERE/'docling_page_worker.py', logs,
                        mode=mode, timeout=args.timeout, threads=args.threads,
                        no_quantize=args.no_quantize, retries=args.retries,
-                       pdf_backend=args.pdf_backend) as runner:
+                       pdf_backend=args.pdf_backend, backend_fallback=False) as runner:
         for page in pages:
             print('BENCHMARK', mode, 'PAGE', page, flush=True)
             dest = root/mode/'cache'/f'p{page:03d}.json'

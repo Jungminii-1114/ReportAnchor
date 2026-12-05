@@ -142,6 +142,14 @@ def select_records(records,entry):
             audit=vlm.get('quality_audit') or {}
             review=audit.get('status') not in {'no_disagreement_flagged','notes_only_unverified'}
             details=list(audit.get('flags',[]))
+            row_inferences=[rel for rel in extraction.get('relationships',[])
+                            if rel.get('type')=='table_row_parent' and
+                            rel.get('verification_status')=='numbering_inferred_unverified']
+            if row_inferences:
+                review=True
+                details.append({'code':'split_row_parent_inferred_from_numbering',
+                                'relationship_count':len(row_inferences),
+                                'verification_status':'unverified'})
             if review and not details:
                 details=[{'code':'supplement_quality_unverified','audit_status':audit.get('status')}]
             allow(record,'supplement_retrievable_with_review' if review else 'structured_supplement_candidate_unverified',review,details)
