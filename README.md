@@ -65,12 +65,12 @@ Design references: [Query Agent MVP](docs/query-agent-mvp.md) and [document pipe
 
 You do **not** need to install Python manually — `uv` downloads and manages **Python 3.13 (`>=3.13.9`)** automatically.
 
-| Tool | Required? | Install on Windows (PowerShell) |
-|---|---|---|
-| **Git** | Required | `winget install --id Git.Git -e` *(or [git-scm.com](https://git-scm.com/downloads))* |
-| **`uv`** (Python 3.13 manager) | Required | `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 \| iex"` *(or `winget install astral-sh.uv`)* |
-| **Node.js LTS** (`20.19+` or `22.12+`) | Required for first UI build | `winget install OpenJS.NodeJS.LTS` *(or [nodejs.org](https://nodejs.org))* |
-| **Ollama** *(or Cloud/Intranet API)* | Optional *(needed for AI QA; search-only works without it)* | Install [Ollama](https://ollama.com/download) and run e.g. `ollama pull qwen3:8b`, **or** configure an API key in `.env` below |
+| Tool | Required? | Windows (PowerShell) | macOS (Terminal · Homebrew) |
+|---|---|---|---|
+| **Git** | Required | `winget install --id Git.Git -e` *(or [git-scm.com](https://git-scm.com/downloads))* | `brew install git` *(or Xcode CLT)* |
+| **`uv`** (Python 3.13 manager) | Required | `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 \| iex"` *(or `winget install astral-sh.uv`)* | `brew install uv` *(or `curl -LsSf https://astral.sh/uv/install.sh \| sh`)* |
+| **Node.js LTS** (`20.19+` or `22.12+`) | Required for first UI build | `winget install OpenJS.NodeJS.LTS` *(or [nodejs.org](https://nodejs.org))* | `brew install node` *(or [nodejs.org](https://nodejs.org))* |
+| **Ollama** *(or Cloud/Intranet API)* | Optional *(search-only works without it)* | Install [Ollama](https://ollama.com/download) + `ollama pull qwen3:8b`, **or** set `.env` below | `brew install --cask ollama` + `ollama pull qwen3:8b`, **or** set `.env` below |
 
 > After installing these tools, close and reopen your terminal so `git`, `uv`, and `npm` are available on `PATH`.
 
@@ -92,24 +92,28 @@ Copy-Item .env.example .env
 
 If you use a local Ollama instance (`http://127.0.0.1:11434`) or search-only mode, you can skip this step and select your model inside the web app's Settings dialog.
 
-### 4. One-Click Install & Launch (Windows Recommended)
+### 4. One-Click Install & Launch (Windows & macOS)
 
-Double-click **`start-reportanchor.bat`** in Windows Explorer (or run it from the repository root):
+- **Windows:** Double-click **`start-reportanchor.bat`** in Windows Explorer, or run:
+  ```powershell
+  .\start-reportanchor.bat
+  ```
+- **macOS:** Double-click **`start-reportanchor.command`** in Finder, or run:
+  ```bash
+  ./start-reportanchor.command
+  ```
+  > If macOS shows a security prompt on the first double-click, **Control-click (right-click) `start-reportanchor.command` → Open**, or run `chmod +x start-reportanchor.command prototype/start-local.sh && ./start-reportanchor.command` in Terminal.
 
-```powershell
-.\start-reportanchor.bat
-```
-
-On the first run, this launcher automatically:
+On the first run, the launcher automatically:
 1. Installs frontend dependencies (`npm ci`) and builds the React UI (`prototype/frontend/dist`).
-2. Installs **Python 3.13** and all locked backend/RAG dependencies (`uv sync --locked --python 3.13`, with `UV_LINK_MODE=copy` to avoid cross-drive Windows hardlink warnings).
+2. Installs **Python 3.13** and all locked backend/RAG dependencies (`uv sync --locked --python 3.13`).
 3. Loads `.env` (if present), automatically avoids port conflicts (`8765` → `8766–8775`), starts the server, and opens your browser.
 
-- **Create a Desktop shortcut (optional):** `.\start-reportanchor.bat -CreateShortcut`
-- **Additional launcher options** (`-NoBrowser`, `-Port`, `-RebuildFrontend`): see [prototype/README.md](prototype/README.md).
+- **Windows Desktop shortcut (optional):** `.\start-reportanchor.bat -CreateShortcut`
+- **Additional launcher options** (`-NoBrowser`/`--no-browser`, `-Port`/`--port`, `-RebuildFrontend`/`--rebuild-frontend`): see [prototype/README.md](prototype/README.md).
 - **Optional heavy VLM/OCR pipeline (`docling`, `easyocr`, `torch`):** kept isolated in a separate VLM environment (see [VLM integration guide](docs/vlm-integration.md)).
 
-### 5. Manual Setup (macOS / Linux / Developers)
+### 5. Manual Setup (Linux / Developers)
 
 ```bash
 UV_LINK_MODE=copy uv sync --locked --python 3.13

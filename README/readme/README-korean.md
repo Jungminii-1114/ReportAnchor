@@ -65,12 +65,12 @@ ReportAnchor는 **반복 탐색, 원문 재확인, 검토 조건의 누락, 내�
 
 Python을 따로 설치할 필요는 없다. **`uv`가 Python 3.13 (`>=3.13.9`)을 자동으로 내려받아 관리**한다.
 
-| 도구 | 필수 여부 | Windows 설치 명령 (PowerShell) |
-|---|---|---|
-| **Git** | 필수 | `winget install --id Git.Git -e` *(또는 [git-scm.com](https://git-scm.com/downloads))* |
-| **`uv`** (Python 3.13 자동 관리) | 필수 | `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 \| iex"` *(또는 `winget install astral-sh.uv`)* |
-| **Node.js LTS** (`20.19+` 또는 `22.12+`) | 필수 *(최초 UI 빌드용)* | `winget install OpenJS.NodeJS.LTS` *(또는 [nodejs.org](https://nodejs.org))* |
-| **Ollama** *(또는 클라우드·사내 API)* | 선택 *(AI 질의 시 필요, 검색 전용은 불필요)* | [Ollama](https://ollama.com/download) 설치 후 `ollama pull qwen3:8b` 등 실행, **또는** 아래 `.env`에 API 키 입력 |
+| 도구 | 필수 여부 | Windows (PowerShell) | macOS (터미널 · Homebrew) |
+|---|---|---|---|
+| **Git** | 필수 | `winget install --id Git.Git -e` *(또는 [git-scm.com](https://git-scm.com/downloads))* | `brew install git` *(또는 Xcode CLT)* |
+| **`uv`** (Python 3.13 자동 관리) | 필수 | `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 \| iex"` *(또는 `winget install astral-sh.uv`)* | `brew install uv` *(또는 `curl -LsSf https://astral.sh/uv/install.sh \| sh`)* |
+| **Node.js LTS** (`20.19+` 또는 `22.12+`) | 필수 *(최초 UI 빌드용)* | `winget install OpenJS.NodeJS.LTS` *(또는 [nodejs.org](https://nodejs.org))* | `brew install node` *(또는 [nodejs.org](https://nodejs.org))* |
+| **Ollama** *(또는 클라우드·사내 API)* | 선택 *(검색 전용은 불필요)* | [Ollama](https://ollama.com/download) 설치 + `ollama pull qwen3:8b`, **또는** 아래 `.env` 설정 | `brew install --cask ollama` + `ollama pull qwen3:8b`, **또는** 아래 `.env` 설정 |
 
 > 설치 직후에는 터미널을 한 번 닫았다가 다시 열어야 `git`, `uv`, `npm` 명령이 정상 인식된다.
 
@@ -92,24 +92,28 @@ Copy-Item .env.example .env
 
 내 PC의 로컬 Ollama(`http://127.0.0.1:11434`)만 사용하거나 검색 전용 모드로 쓸 경우 이 단계는 건너뛰고 웹 화면 설정창에서 모델을 바로 고르면 된다.
 
-### 4. 원클릭 자동 설치 및 실행 (Windows 권장)
+### 4. 원클릭 자동 설치 및 실행 (Windows · macOS)
 
-Windows 탐색기에서 리포 루트의 **`start-reportanchor.bat`을 더블클릭**하거나 터미널에서 실행한다.
-
-```powershell
-.\start-reportanchor.bat
-```
+- **Windows:** 탐색기에서 리포 루트의 **`start-reportanchor.bat` 더블클릭** 또는 터미널에서:
+  ```powershell
+  .\start-reportanchor.bat
+  ```
+- **macOS:** Finder에서 리포 루트의 **`start-reportanchor.command` 더블클릭** 또는 터미널에서:
+  ```bash
+  ./start-reportanchor.command
+  ```
+  > macOS에서 최초 더블클릭 시 보안 경고가 뜨면 **`start-reportanchor.command` 우클릭(Control+클릭) → 열기**를 선택하거나, 터미널에서 `chmod +x start-reportanchor.command prototype/start-local.sh && ./start-reportanchor.command`를 실행한다.
 
 최초 실행 시 아래 과정이 자동으로 진행된다.
 1. 웹 화면 패키지 설치(`npm ci`) 및 React UI 빌드(`prototype/frontend/dist`)
-2. **Python 3.13** 및 잠금된 백엔드·RAG 패키지 일괄 설치(`uv sync --locked --python 3.13`, `C:`/`D:` 교차 드라이브 경고 방지를 위해 `UV_LINK_MODE=copy` 자동 적용)
+2. **Python 3.13** 및 잠금된 백엔드·RAG 패키지 일괄 설치(`uv sync --locked --python 3.13`)
 3. `.env` 자동 로드, 포트 충돌 자동 회피(`8765` → `8766~8775`), 서버 시작 후 브라우저 자동 열기
 
-- **바탕화면 바로가기 생성(선택):** `.\start-reportanchor.bat -CreateShortcut`
-- **상세 실행 옵션**(`-NoBrowser`, `-Port`, `-RebuildFrontend`): [prototype/README.md](../../prototype/README.md) 참고
+- **Windows 바탕화면 바로가기 생성(선택):** `.\start-reportanchor.bat -CreateShortcut`
+- **상세 실행 옵션**(`-NoBrowser`/`--no-browser`, `-Port`/`--port`, `-RebuildFrontend`/`--rebuild-frontend`): [prototype/README.md](../../prototype/README.md) 참고
 - **선택형 VLM/OCR 파이프라인(`docling`, `easyocr`, `torch`):** 기본 앱과 분리된 별도 VLM 환경에서 관리한다([VLM 통합 가이드](../../docs/vlm-integration.md)).
 
-### 5. 수동 설치 · 실행 (macOS / Linux / 개발자용)
+### 5. 수동 설치 · 실행 (Linux / 개발자용)
 
 ```bash
 UV_LINK_MODE=copy uv sync --locked --python 3.13
