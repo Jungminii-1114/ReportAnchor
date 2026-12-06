@@ -14,11 +14,16 @@ from urllib.request import Request, urlopen
 from rag.nodes.draft_answer import DraftAnswerNode
 from rag.web.conversation import comparison_followup, evidence_question
 from rag.web.query_router import route_question
-from rag.web.workspace import Workspace, MAX_UPLOAD_BYTES
+from rag.web.workspace import Workspace, MAX_UPLOAD_BYTES, _context_source_spans
+from rag.web.chat import is_document_request
+from rag.contracts import ContextSpan
+from types import SimpleNamespace
 from scripts.run_rag_demo import Demo, make_handler
 
 ROOT = Path(__file__).resolve().parents[1]
-PDF_PYTHON = ROOT / ".venv/bin/python"
+# The checkout runtime lives in bin/ on macOS·Linux and in Scripts/ on Windows.
+PDF_PYTHON = next((path for path in (ROOT / ".venv/bin/python", ROOT / ".venv/Scripts/python.exe")
+                   if path.exists()), ROOT / ".venv/bin/python")
 
 
 def fixture(root):
@@ -336,6 +341,29 @@ d=pymupdf.open();p=d.new_page();p.insert_text((60,80),'Project Aurora budget 200
         model.assert_not_called()
         inputs.assert_not_called()
 
+    def test_document_fact_questions_never_fall_back_to_small_talk(self):
+        history = [dict(query="2024년과 2025년 경상운영비를 비교해줘.", kind="comparison")]
+        for query, route in (("인건비는 몇 퍼센트 늘었어?", "comparison"),
+                             ("출연금이 맞다는 주장을 검증해줘: 출연금은 2,638백만원이다.", "claim_verification")):
+            with self.subTest(query=query), patch.object(self.generator.client, "chat") as model, \
+                    patch.object(self.manager, "_submit_review",
+                                 return_value=dict(kind=route, id="job")) as submit:
+                routed = self.manager.ask(query, 3, [self.seed_id], "fact-" + route, conversation_history=history)
+                self.assertEqual(routed["route"], route)
+                self.assertNotEqual(submit.call_args.args[0], "chat")
+                model.assert_not_called()
+        for query in ("인건비는 2024년에 얼마였어?", "연구장비 예산이 늘었어?", "기준을 충족해?"):
+            with self.subTest(query=query):
+                self.assertTrue(is_document_request(query, "qa", []))
+        self.assertFalse(is_document_request("내 별명은 뭐였지?", "qa", []))
+
+    def test_criteria_sources_keep_the_wider_n02_context(self):
+        span = ContextSpan("b1", 0, 9, 2, {"type": "pdf_page_bbox", "pdf_page": 3})
+        item = SimpleNamespace(context_spans=[span])
+        self.assertEqual(_context_source_spans(item, {"b1": {"text": "단위경상운영비 4,566"}}),
+                         [dict(block_id="b1", start_char=2, end_char=11, text="경상운영비 4,5",
+                               source_locator={"type": "pdf_page_bbox", "pdf_page": 3})])
+
     def test_search_never_calls_model(self):
         with patch.object(self.generator.client,"chat") as model:
             result=self.manager.search("budget",3,[self.seed_id])
@@ -351,6 +379,9 @@ d=pymupdf.open();p=d.new_page();p.insert_text((60,80),'Project Aurora budget 200
         data=job["result"]
         self.assertEqual(data["workflow_result"]["status"],"success")
         self.assertEqual(set(data["trace"]),{"n01","n02","n04","n03"})
+        # Rejected N-04 drafts stay out of the public response and conversation exports.
+        self.assertTrue(all(set(stage) == {"status", "outcome"} for stage in data["trace"].values()))
+        self.assertNotIn("모의 budget 답변", json.dumps(data["trace"], ensure_ascii=False))
         self.assertEqual(data["workflow_result"]["verified_claims"][0]["evidence_refs"],["source"])
         self.assertEqual(model.call_count,2)
         with self.assertRaises(ValueError): self.manager.qa("different",3,[self.seed_id],"web-request-1")
@@ -539,6 +570,17 @@ d=pymupdf.open();p=d.new_page();p.insert_text((60,80),'Project Aurora budget 200
         candidates = result["result"]["comparison_context"]["candidates"]
         self.assertEqual([candidate["ref"] for candidate in candidates], ["first", "last"])
         self.assertEqual(candidates[1]["score"], 0)
+
+    def test_difference_without_baseline_uses_the_earlier_year(self):
+        records = [self.comparison_record("current", 1, baseline=None)]
+        with patch.object(self.manager, "compare", return_value=dict(kind="comparison", id="job")) as compare:
+            routed = self.manager.ask("차액은 얼마야?", 3, [self.seed_id], "difference",
+                                      comparison_context=dict(turn=2, records=records))
+        self.assertEqual(routed["route"], "comparison")
+        spec = compare.call_args.kwargs["resolved_spec"]
+        self.assertEqual(spec.operations, ["difference"])
+        self.assertEqual(spec.baseline_source, "default_earlier_period")
+        self.assertEqual(next(t.period.value for t in spec.targets if t.target_id == spec.baseline_target_id), 2024)
 
     def test_comparison_rejects_old_document_versions_and_asks_for_missing_baseline(self):
         query = "몇 퍼센트 차이야?"

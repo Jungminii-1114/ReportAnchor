@@ -204,6 +204,10 @@ def prepare_spec(record, followup, request_ref, query, document_id, baseline_yea
     explicit_baseline = baseline_year is not None
     year = baseline_year if explicit_baseline else record.baseline_year
     source = "explicit" if explicit_baseline else record.baseline_source
+    if year is None and operations == ["difference"]:
+        # N-07 rule: a plain difference uses the earlier period and shows "later − earlier".
+        # A rate still needs an explicit baseline because its value depends on it.
+        year, source = min(years), "default_earlier_period"
     if operations and (year not in years or (source != "explicit" and "percent_change" in operations)):
         return None
     baseline = next((t.target_id for t in targets if t.period.value == year), None) if operations else None
