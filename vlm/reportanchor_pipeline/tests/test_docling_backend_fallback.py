@@ -31,14 +31,18 @@ def convert(job):
     if scenario=='startup_fail':
         stage('import_easyocr_start');os._exit(2)
     stage('conversion_start',page=page)
-    fail=(scenario=='both_fail' or (a.pdf_backend=='default' and scenario!='committed_crash'))
+    fail=(scenario=='both_fail' or (a.pdf_backend=='default' and scenario not in
+        ('committed_crash','launcher_pid_mismatch','wrong_token')))
     if scenario=='selective':fail=a.pdf_backend=='default' and page in (7,8)
     if fail:os._exit(3)
     dest=Path(job['dest']);dest.parent.mkdir(parents=True,exist_ok=True)
     dest.write_text(json.dumps(dict(pages={str(page):{}},_reportanchor_runtime={
-        'worker_pid':os.getpid(),'pdf_backend':a.pdf_backend})))
+        'worker_pid':os.getpid()+999 if scenario=='launcher_pid_mismatch' else os.getpid(),
+        'page':page,'job_token':'wrong' if scenario=='wrong_token' else
+            job.get('job_token',os.environ.get('REPORTANCHOR_DOCLING_JOB_TOKEN')),
+        'pdf_backend':a.pdf_backend})))
     stage('cache_commit_done',page=page)
-    if scenario=='committed_crash':os._exit(3)
+    if scenario in ('committed_crash','launcher_pid_mismatch','wrong_token'):os._exit(3)
 if a.serve:
     Path(a.ready).write_text(json.dumps(dict(status='ready')))
     for line in sys.stdin:
@@ -128,6 +132,34 @@ class BackendFallback(unittest.TestCase):
         self.assertIsNone(fallback.process)
         self.assertEqual([x['backend'] for x in self.calls()],
                          ['default','pypdfium2','default','pypdfium2','default'])
+
+    def test_launcher_pid_mismatch_accepts_only_this_job_commit(self):
+        for mode in ('isolated','persistent'):
+            with self.subTest(mode=mode):
+                dest=self.dest.with_name(mode+'.json')
+                with contextlib.redirect_stdout(io.StringIO()), self.run_case(
+                        'launcher_pid_mismatch',mode=mode) as runner:
+                    report=runner.ensure('fixture.pdf',7,dest)
+                self.assertEqual(report['status'],'committed')
+                self.assertTrue(report['shutdown_warning'])
+        self.assertEqual([x['backend'] for x in self.calls()],['default','default'])
+
+    def test_wrong_job_token_cannot_recover_crashed_worker_cache(self):
+        for mode in ('isolated','persistent'):
+            with self.subTest(mode=mode):
+                with contextlib.redirect_stdout(io.StringIO()), self.run_case(
+                        'wrong_token',mode=mode,backend_fallback=False) as runner:
+                    with self.assertRaises(RuntimeError):
+                        runner.ensure('fixture.pdf',7,self.dest.with_name(mode+'.json'))
+
+    def test_commit_identity_checks_page_and_backend_too(self):
+        with self.run_case() as runner:
+            meta=dict(job_token='nonce',page=7,pdf_backend='default')
+            self.assertTrue(runner.cache_committed_by_job({'_reportanchor_runtime':meta},7,'nonce'))
+            for key,value in [('page',8),('pdf_backend','pypdfium2'),('job_token','stale')]:
+                with self.subTest(key=key):
+                    self.assertFalse(runner.cache_committed_by_job(
+                        {'_reportanchor_runtime':dict(meta,**{key:value})},7,'nonce'))
 
 
 if __name__=='__main__':unittest.main()

@@ -33,9 +33,14 @@ def file_hash(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def snapshot_hash(path):
+    """Pin source content while tolerating Git's Windows CRLF checkout."""
+    return hashlib.sha256(Path(path).read_bytes().replace(b'\r\n', b'\n')).hexdigest()
+
+
 def load_jm(jm_root=None):
     path=Path(jm_root).resolve()/'rag_data.py' if jm_root else Path(__file__).with_name('rag_data_snapshot.py')
-    if not jm_root and file_hash(path)!=SNAPSHOT_SHA256:
+    if not jm_root and snapshot_hash(path)!=SNAPSHOT_SHA256:
         raise ValueError('Bundled JM snapshot changed; restore it from the delivered ZIP')
     spec=importlib.util.spec_from_file_location('_reportanchor_jm_chunker',path)
     module=importlib.util.module_from_spec(spec)
@@ -127,12 +132,12 @@ def connect(input_dir,output_dir,*,jm_root=None,max_chars=1000,overlap_chars=120
                       'char_count':len(text.strip()),'text_origin':'selected_extraction_records'})
     jm,jm_file=load_jm(jm_root)
     config=jm.ChunkingConfig(max_chars,overlap_chars)
-    snapshot_hash=file_hash(jm_file)
+    chunker_hash=snapshot_hash(jm_file)
     manifest={'doc_id':docid,'version_sha256':sha,'page_count':count,
         'document_title':Path(doc.get('file_name',docid)).stem,'title_verified_by_human':False,
         'source_url':None,'metadata':{'parser':VERSION,'parser_version':VERSION,
         'upstream_jm_commit':JM_COMMIT if jm_root is None else None,
-        'chunker_source_sha256':snapshot_hash,'semantic_accuracy':'unverified',
+        'chunker_source_sha256':chunker_hash,'semantic_accuracy':'unverified',
         'source_text_origin':'selected_extraction_records_including_review_wrappers'}}
     output.mkdir(parents=True,exist_ok=True)
     save(output/'manifest.json',manifest);write_jsonl(output/'pages.jsonl',pages)
@@ -164,7 +169,7 @@ def connect(input_dir,output_dir,*,jm_root=None,max_chars=1000,overlap_chars=120
     write_jsonl(output/'chunks.jsonl',chunks)
     final={'bridge_version':VERSION,'document':doc,'input':str(root),'output':str(output),
         'input_selected_sha256':file_hash(inputs),'copied_source_sha256':file_hash(output/'source_records.jsonl'),
-        'jm_commit':JM_COMMIT if jm_root is None else None,'jm_chunker_sha256':snapshot_hash,
+        'jm_commit':JM_COMMIT if jm_root is None else None,'jm_chunker_sha256':chunker_hash,
         'source_records':len(records),'blocks':len(blocks),'pages':count,'chunks':len(chunks),
         'review_source_records':sum(r['review_required'] for r in records),
         'review_chunks':sum(c['review_required'] for c in chunks),
