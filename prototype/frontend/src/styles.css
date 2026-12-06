@@ -255,6 +255,7 @@ svg { flex: none; stroke-width: 1.75; }
 .answer-checklist { display: grid; gap: 8px; }
 .answer-text + .answer-checklist { margin-top: 8px; }
 .checklist-verdict { color: var(--primary); font-weight: 650; }
+.answer-choices { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 0 8px; }
 .checklist-detail, .answer-formula { color: var(--on-surface-variant); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .answer-formula > p + p { margin-top: 4px; }
 .evidence-notice, .thread-notice { color: var(--on-surface-variant); font-size: 12px; overflow-wrap: anywhere; }

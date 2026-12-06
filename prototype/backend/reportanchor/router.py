@@ -16,8 +16,7 @@ from typing import Any
 from .llm import ModelError
 
 ROUTES = ("T-01", "T-02", "T-03", "general_chat", "needs_clarification", "unsupported_request")
-TOOLS = ("T-01", "T-02", "T-03")
-EXECUTED_TOOL = "T-01"  # 프로토타입은 T-01만 구현: T-02·T-03은 근거 검증 QA로 안전 처리
+TOOLS = ("T-01", "T-02", "T-03")  # 각 도구는 rag 엔진(Workspace.submit_task)이 그대로 실행한다
 MAX_TITLES = 20
 MAX_TITLE_CHARS = 120
 MAX_CHAT_REPLY_CHARS = 600
@@ -117,7 +116,7 @@ class RouteDecision:
     route: str                 # 최종 경로 (ROUTES 중 하나)
     ai_route: str | None       # AI가 고른 경로 (사전 검증 종료·모델 미설정이면 None)
     target_tool: str | None    # T-01/T-02/T-03로 라우팅된 경우 그 도구
-    executed_tool: str | None  # 실제 실행할 Big Node (프로토타입: T-01)
+    executed_tool: str | None  # 실제 실행할 Big Node(= target_tool)
     chat_reply: str | None = None
     message: str | None = None  # 실행 전 종료 안내 문장(정형 템플릿)
     guard: str | None = None    # Fail-closed 후처리가 AI 판단을 바꾼 사유
@@ -155,7 +154,7 @@ def interpret(resp: dict[str, Any], question: str, doc_count: int) -> RouteDecis
         raise ModelError("bad_route", "질문 분류 결과가 올바르지 않습니다.")
 
     def tool(target: str, guard: str | None = None) -> RouteDecision:
-        return RouteDecision(target, route, target, EXECUTED_TOOL, guard=guard, reason=reason)
+        return RouteDecision(target, route, target, target, guard=guard, reason=reason)
 
     def clarify(guard: str | None = None, message: str = CLARIFY_NO_DOCUMENT) -> RouteDecision:
         return RouteDecision("needs_clarification", route, None, None, message=message, guard=guard, reason=reason)

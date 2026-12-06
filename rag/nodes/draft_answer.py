@@ -77,10 +77,11 @@ class DraftAnswerNode:
             base_url: str,
             provider: str = "local",
             api_key:str | None = None,
-            timeout: float=120.0
+            timeout: float=120.0,
+            client=None,
         ):
         """
-        모델/서버 주소/시간 제한 설정
+        모델/서버 주소/시간 제한 설정. `client`를 주면 같은 `chat` 계약의 외부 클라이언트를 그대로 쓴다.
         """
         self.model = model
         self.base_url = base_url
@@ -88,7 +89,7 @@ class DraftAnswerNode:
         self.provider = provider
         self.api_key = api_key
 
-        self.client = OllamaClient(
+        self.client = client if client is not None else OllamaClient(
             model = model,
             base_url=base_url,
             provider=provider,

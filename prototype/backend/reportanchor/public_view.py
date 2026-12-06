@@ -1,12 +1,20 @@
-"""공개 FinalReview와 AnswerView 스키마 및 조립 함수."""
+"""공개 FinalReview와 AnswerView 스키마 및 조립 함수.
+
+엔진(`rag.web.workspace`) 결과는 이 모듈의 `project_*` 함수가 화이트리스트 필드만 골라 공개 형태로 바꾼다.
+탈락 주장 원문·모델 자유 사유·trace는 어떤 공개 필드로도 옮기지 않는다(원본은 H-02에만 보관).
+"""
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from decimal import Decimal, InvalidOperation
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
 EXCERPT_CHARS = 300
+STATUS_LABELS = {"complete": "답변 완료", "partial": "일부 확인", "insufficient": "근거 부족",
+                 "clarification": "확인 필요", "unsupported": "미지원", "error": "오류"}
+CHAT_STATUS_LABEL = "대화"
 NO_VERIFIED_ANSWER = "근거로 확인된 답변이 없습니다."
 CLAIMS_EXCLUDED_NOTICE = "일부 항목은 문서에서 충분한 근거를 확인하지 못해 제외했습니다."
 UNCONFIRMED_REASONS = {
@@ -74,10 +82,38 @@ class AnswerNotice(BaseModel):
     text: str
 
 
+class AnswerChoice(BaseModel):
+    """T-03 후보 선택 칩. 누르면 같은 질문을 `comparison_context.choice`로 다시 보낸다."""
+    label: str
+    choice: str
+    baseline_year: int | None
+
+
 class AnswerView(BaseModel):
     blocks: list[AnswerBlock]
     citations: list[Citation]
     notices: list[AnswerNotice]
+    choices: list[AnswerChoice] = Field(default_factory=list)
+
+
+class ComparisonConstraintView(BaseModel):
+    type: str
+    value: str
+
+
+class ComparisonMemory(BaseModel):
+    """브라우저가 다음 T-03 후속 질문에 돌려보내는 비교 이력 1건(문서 사실·주장 문장 없음)."""
+    turn: int
+    request_ref: str
+    document_key: str
+    version: str
+    metric: str
+    years: list[int]
+    baseline_year: int | None
+    baseline_source: str | None
+    constraints: list[ComparisonConstraintView]
+    operations: list[str]
+    confirmed: bool
 
 
 class VerifiedClaim(BaseModel):
@@ -123,6 +159,7 @@ class PublicAnswer(BaseModel):
     error_message: str | None
     route: str | None
     answer: AnswerView | None = None
+    comparison_memory: ComparisonMemory | None = None
 
 
 def unconfirmed_item(claim_id: str, refs: list[str], reason_code: str) -> dict:
@@ -131,25 +168,6 @@ def unconfirmed_item(claim_id: str, refs: list[str], reason_code: str) -> dict:
         "verdict": "contradicted" if reason_code == "contradicted" else "insufficient",
         "reason_code": reason_code, "reason": UNCONFIRMED_REASONS[reason_code],
     }
-
-
-def sanitize_legacy_review(review: dict) -> None:
-    """기존 잡을 조회할 때 FinalReview 1.0의 주장 공개 필드를 정리한다."""
-    for claim in review["verified_claims"]:
-        claim["reason"] = None
-    items = []
-    for claim in review["unconfirmed_items"]:
-        refs = claim["evidence_refs"]
-        if claim["verdict"] == "contradicted":
-            reason_code = "contradicted"
-        elif not refs:
-            reason_code = "no_evidence_ref"
-        elif claim["reason"] == UNCONFIRMED_REASONS["verification_failed"]:
-            reason_code = "verification_failed"
-        else:
-            reason_code = "insufficient"
-        items.append(unconfirmed_item(claim["claim_id"], refs, reason_code))
-    review["unconfirmed_items"] = items
 
 
 class CitationRegistry:
@@ -188,8 +206,10 @@ def compose_paragraph(parts: list[tuple[str, list[str]]], ev_by_id: dict[str, di
     return AnswerView(blocks=[ParagraphBlock(segments=segments)], citations=registry.citations(), notices=[])
 
 
-def compose_t01(verified: list[dict], ev_by_id: dict[str, dict], docs: dict, excluded_count: int) -> AnswerView:
-    parts = [(claim["claim_text"], claim["evidence_refs"]) for claim in verified]
+def compose_t01(verified: list[dict], ev_by_id: dict[str, dict], docs: dict, excluded_count: int,
+                cite_refs: dict[str, list[str]] | None = None) -> AnswerView:
+    cite_refs = cite_refs or {}
+    parts = [(claim["claim_text"], cite_refs.get(claim.get("claim_id"), claim["evidence_refs"])) for claim in verified]
     answer = compose_paragraph(parts or [(NO_VERIFIED_ANSWER, [])], ev_by_id, docs)
     if excluded_count:
         answer.notices.append(AnswerNotice(code="claims_excluded", text=CLAIMS_EXCLUDED_NOTICE))
@@ -221,3 +241,351 @@ def compose_comparison(sentence_parts: list[tuple[str, list[str]]], formula: Com
     sentence = [AnswerSegment(text=text, cite=registry.numbers(refs)) for text, refs in sentence_parts]
     return AnswerView(blocks=[ComparisonBlock(sentence=sentence, formula=formula)],
                       citations=registry.citations(), notices=[])
+
+
+# ---------------------------------------------------------------- 엔진(Workspace) 결과 투영
+SCOPE_LIMITED_NOTICE = "검색으로 찾은 근거 범위에서 확인한 내용이며 문서 전체를 요약한 결과가 아닙니다."
+UNDETERMINED_DETAIL = "근거로 판정하지 못했습니다."
+UNPROCESSED_NOTICE = "처리하지 못한 기준이 있습니다. 기준을 더 구체적으로 적어 주세요."
+PARTIAL_CRITERIA_NOTICE = "일부 기준은 근거 확인을 끝내지 못했습니다."
+COMPARISON_WITHHELD_NOTICE = "원문 수치는 확인했지만 계산 결과는 확정하지 않았습니다."
+REPORTED_CHANGE_NOTICE = "문서에 적힌 증감 수치와 계산 결과가 달라 계산 결과를 확정하지 않았습니다."
+COMPARISON_CLARIFY = "비교할 지표와 두 연도를 질문에 함께 적어 주세요. 증감률은 기준연도도 알려 주세요."
+COMPARISON_UNSUPPORTED = "이 비교 요청은 지원하지 않습니다. 두 시점의 같은 지표 금액 차이나 증감률을 물어 주세요."
+NO_COMPARISON_VALUE = "비교할 원문 수치를 확인하지 못했습니다."
+NO_EVIDENCE = "선택한 문서에서 질문과 관련된 근거를 찾지 못했습니다."
+_CONTRADICTED_CODES = {"contradicted", "revision_failed", "revision_unavailable"}
+_PASSTHROUGH_CODES = {"no_evidence_ref", "verification_failed"}
+_VERDICTS = ("met", "not_met", "undetermined")
+
+
+def _value(item: Any) -> Any:
+    """엔진 Enum(str) 값을 평범한 문자열로 바꾼다."""
+    return getattr(item, "value", item)
+
+
+def public_code(engine_code: str) -> str:
+    """엔진 미확인 사유 코드를 공개 4종으로 줄인다(사유 문장은 고정 문구만 쓴다)."""
+    if engine_code in _CONTRADICTED_CODES:
+        return "contradicted"
+    return engine_code if engine_code in _PASSTHROUGH_CODES else "insufficient"
+
+
+def build_review(request_ref: str, mode: str, status: str, *, summary: str, answer: AnswerView,
+                 notice: str | None = None, verified: list | None = None, unconfirmed: list | None = None,
+                 sources: list | None = None, error_message: str | None = None, route: str | None = None,
+                 status_label: str | None = None, comparison_memory: dict | None = None) -> dict:
+    unconfirmed = unconfirmed or []
+    return {
+        "schema_version": "1.1", "request_ref": request_ref, "mode": mode, "thread_status": status,
+        "status_label": status_label or STATUS_LABELS[status], "summary_text": summary,
+        "evidence_incomplete": (status not in ("complete", "clarification", "unsupported") or bool(unconfirmed))
+                               and status_label != CHAT_STATUS_LABEL,
+        "evidence_notice": notice, "elapsed_ms": 0, "verified_claims": verified or [],
+        "unconfirmed_items": unconfirmed, "sources": sources or [], "error_message": error_message,
+        "route": route, "answer": answer, "comparison_memory": comparison_memory,
+    }
+
+
+def _evidence_entry(source: dict, docs: dict) -> dict | None:
+    chunk_id, key = source.get("chunk_id"), source.get("document_key")
+    pages = [p for p in source.get("pages") or [] if type(p) is int and p >= 1]
+    if (not isinstance(chunk_id, str) or key not in docs or not pages
+            or source.get("summary_passage") or source.get("reported_change") is not None):
+        return None
+    spans = [*(source.get("source_spans") or []), *(source.get("context_source_spans") or [])]
+    return {
+        "chunk_id": chunk_id, "document_id": key, "document_version": docs[key]["document_version"],
+        "pages": pages, "chunk_text": source.get("text") or "", "expanded_pages": [],
+        "source_refs": [{"block_id": s["block_id"]} for s in spans if isinstance(s.get("block_id"), str)],
+    }
+
+
+def evidence_index(sources: list[dict], docs: dict) -> dict[str, dict]:
+    """엔진 sources(원문 구간) → 각주용 근거. 문서 키는 자료함 ID(`d_…`), 같은 청크는 처음 것만 쓴다."""
+    index: dict[str, dict] = {}
+    for source in sources:
+        entry = _evidence_entry(source, docs)
+        if entry is not None and entry["chunk_id"] not in index:
+            index[entry["chunk_id"]] = entry
+    return index
+
+
+def located_refs(verified_sources: list[dict] | None, refs: list[str], evidence: dict[str, dict]) -> list[str]:
+    """검증 단계가 확인한 원문 위치(source_refs의 PDF 쪽·블록)로 각주 근거 키를 만든다.
+
+    청크가 여러 쪽에 걸쳐도 각주는 실제로 확인된 쪽을 가리킨다. 위치 정보가 없으면 청크 첫 쪽을 쓴다.
+    """
+    keys: list[str] = []
+    for source in verified_sources or []:
+        chunk_id = source.get("chunk_id") if isinstance(source, dict) else None
+        base = evidence.get(chunk_id) if isinstance(chunk_id, str) else None
+        if base is None:
+            continue
+        by_page: dict[int, list[str]] = {}
+        for ref in source.get("source_refs") or []:
+            page = (ref.get("source_locator") or {}).get("pdf_page") if isinstance(ref, dict) else None
+            if type(page) is int and page >= 1 and isinstance(ref.get("block_id"), str):
+                by_page.setdefault(page, []).append(ref["block_id"])
+        for page, blocks in sorted(by_page.items()):
+            key = f"{chunk_id}@{page}"
+            evidence.setdefault(key, {**base, "pages": [page],
+                                      "source_refs": [{"block_id": block} for block in dict.fromkeys(blocks)]})
+            keys.append(key)
+        if not by_page:
+            keys.append(chunk_id)
+    return list(dict.fromkeys(keys)) or [ref for ref in refs if ref in evidence]
+
+
+def cited_evidence(evidence: dict[str, dict], cited_chunks: set[str]) -> list[dict]:
+    """각주에 쓰인 청크의 원문 목록(청크당 1건, 위치 별칭 제외)."""
+    return [ev for ref, ev in evidence.items() if ref == ev["chunk_id"] and ref in cited_chunks]
+
+
+def review_sources(evidence: list[dict], docs: dict) -> list[dict]:
+    return [{"chunk_id": ev["chunk_id"], "document_id": ev["document_id"],
+             "document_title": docs[ev["document_id"]]["title"], "document_version": ev["document_version"],
+             "pages": ev["pages"], "excerpt": ev["chunk_text"][:EXCERPT_CHARS], "expanded_pages": []}
+            for ev in evidence]
+
+
+def project_search(result: dict, docs: dict) -> dict:
+    evidence = evidence_index(result.get("sources") or [], docs)
+    used = list(evidence.values())
+    return {"status": "complete" if used else "insufficient",
+            "summary": f"관련 원문 {len(used)}건을 찾았습니다." if used else "선택한 문서에서 관련 원문을 찾지 못했습니다.",
+            "notice": None if used else "검색어를 바꾸거나 다른 문서를 선택해 보세요.",
+            "sources": review_sources(used, docs), "answer": compose_search(used, docs)}
+
+
+def _norm(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+def project_t01(result: dict, docs: dict, rejected_texts: frozenset[str] = frozenset()) -> dict:
+    """T-01 → paragraph. 확정 주장만 문장으로 쓰고, 미확정은 사유 코드·고정 문구만 남긴다.
+
+    `rejected_texts`: H-02 원본에서 확정되지 못한 초안 문장(정규화). 엔진 결과의 미확정 문장과 함께,
+    같은 문장의 확정 사본도 공개하지 않는다(판정이 충돌한 문장은 보류).
+    """
+    workflow = result["workflow_result"]
+    evidence = evidence_index(result.get("sources") or [], docs)
+    notices: list[AnswerNotice] = []
+    verified, unconfirmed = [], []
+    blocked = set(rejected_texts) | {_norm(item["claim_text"]) for item in workflow["unconfirmed_items"]
+                                     if isinstance(item.get("claim_text"), str)}
+    cite_refs: dict[str, list[str]] = {}
+    for claim in workflow["verified_claims"]:
+        refs = list(claim["evidence_refs"])
+        if _norm(claim["claim_text"]) in blocked:
+            unconfirmed.append(unconfirmed_item(claim["claim_id"], refs, "contradicted"))
+            continue
+        verified.append({"claim_id": claim["claim_id"], "claim_text": claim["claim_text"], "verdict": "supported",
+                         "reason": None, "evidence_refs": refs})
+        cite_refs[claim["claim_id"]] = located_refs(claim.get("sources"), refs, evidence)
+    for number, item in enumerate(workflow["unconfirmed_items"], 1):
+        if item["reason_code"] == "scope_limited":
+            notices.append(AnswerNotice(code="scope_limited", text=SCOPE_LIMITED_NOTICE))
+            continue
+        unconfirmed.append(unconfirmed_item(item.get("claim_id") or f"item_{number:03d}",
+                                            list(item.get("evidence_refs") or []), public_code(item["reason_code"])))
+    cited = [ref for entry in (*verified, *unconfirmed) for ref in entry["evidence_refs"]]
+    used = [evidence[ref] for ref in (list(dict.fromkeys(cited)) or list(evidence))
+            if ref in evidence and evidence[ref]["chunk_id"] == ref]
+    contradicted = sum(entry["verdict"] == "contradicted" for entry in unconfirmed)
+    if workflow["status"] == "error":
+        status, summary = "error", "답변을 생성하지 못했습니다."
+        notice = "AI 응답 없이 검색된 원문만 제공합니다." if used else None
+    elif verified:
+        status = "partial" if unconfirmed else "complete"
+        summary = " ".join(claim["claim_text"] for claim in verified)
+        notice = "일부 주장은 근거로 확인되지 않아 답변에서 제외했습니다." if unconfirmed else None
+    elif not used:
+        status, summary, notice = "insufficient", NO_EVIDENCE, "질문 표현을 바꾸거나 다른 문서를 선택해 보세요."
+    else:
+        status, summary, notice = "insufficient", NO_VERIFIED_ANSWER, "검색된 원문을 직접 확인해 주세요."
+    if contradicted:
+        extra = f"근거와 충돌한 주장 {contradicted}건은 내용을 표시하지 않습니다."
+        notice = f"{notice} {extra}" if notice else extra
+    if status == "error":
+        answer = compose_text(ENGINE_ERROR_MESSAGE)
+    elif verified or unconfirmed:
+        answer = compose_t01(verified, evidence, docs, len(unconfirmed), cite_refs)
+    else:
+        answer = compose_text(summary)
+    answer.notices.extend(notices)
+    return {"status": status, "summary": summary, "notice": notice, "verified": verified,
+            "unconfirmed": unconfirmed, "sources": review_sources(used, docs), "answer": answer,
+            "error_message": ENGINE_ERROR_MESSAGE if status == "error" else None}
+
+
+ENGINE_ERROR_MESSAGE = "AI 응답을 받지 못해 답변을 만들지 못했습니다. 모델 연결 상태를 확인해 주세요."
+
+
+def project_t02(result: dict, docs: dict, labels: dict[str, str] | None = None) -> dict:
+    """T-02 → checklist. 조건 라벨은 사용자 기준 문장(N-05 source_quote가 그 일부일 때만), 근거는 확정 판정만 인용한다."""
+    labels = labels or {}
+    criteria = result["criteria_result"]
+    evidence = evidence_index(result.get("sources") or [], docs)
+    registry = CitationRegistry(evidence, docs)
+    items: list[ChecklistItem] = []
+    counts = dict.fromkeys(_VERDICTS, 0)
+    for finding in criteria["findings"]:
+        original = finding["original_text"]
+        for condition in finding["conditions"]:
+            verdict = _value(condition["verdict"])
+            verdict = verdict if verdict in _VERDICTS else "undetermined"
+            label = labels.get(condition["condition_id"])
+            label = label if isinstance(label, str) and label.strip() and label in original else original
+            detail, refs = UNDETERMINED_DETAIL, []
+            if verdict != "undetermined":
+                text = condition.get("verified_claim_text")
+                detail = text if isinstance(text, str) and text.strip() else None
+                refs = located_refs(condition.get("sources"),
+                                    [ref for ref in condition["evidence_refs"] if ref in evidence], evidence)
+            counts[verdict] += 1
+            items.append(ChecklistItem(label=label.strip(), verdict=verdict, detail=detail,
+                                       cite=registry.numbers(refs)))
+    notices: list[AnswerNotice] = []
+    if criteria["unprocessed_criteria"]:
+        notices.append(AnswerNotice(code="criteria_unprocessed", text=UNPROCESSED_NOTICE))
+    if items and (_value(criteria["status"]) == "partial" or criteria["evidence_incomplete"]):
+        notices.append(AnswerNotice(code="partial_criteria", text=PARTIAL_CRITERIA_NOTICE))
+    decided = counts["met"] + counts["not_met"]
+    if _value(criteria["status"]) == "error":
+        status = "error"
+    elif not items:
+        status = "clarification" if criteria["unprocessed_criteria"] else "insufficient"
+    elif decided:
+        status = "complete" if not counts["undetermined"] and not criteria["unprocessed_criteria"] else "partial"
+    else:
+        status = "insufficient"
+    if status == "error":
+        answer = compose_text(ENGINE_ERROR_MESSAGE)
+        summary = "답변을 생성하지 못했습니다."
+    elif not items:
+        summary = UNPROCESSED_NOTICE if status == "clarification" else NO_EVIDENCE
+        answer = compose_text(summary)
+    else:
+        summary = (f"기준 조건 {len(items)}개: 충족 {counts['met']} · 미충족 {counts['not_met']} · "
+                   f"미확정 {counts['undetermined']}")
+        answer = AnswerView(blocks=[ChecklistBlock(summary=summary, items=items)],
+                            citations=registry.citations(), notices=[])
+    answer.notices.extend(notices)
+    used = cited_evidence(evidence, {citation.chunk_id for citation in registry.citations()})
+    text = " ".join([summary, *(f"{item.label}: {item.verdict}" for item in items)])
+    return {"status": status, "summary": text, "notice": notices[0].text if notices else None,
+            "sources": review_sources(used, docs), "answer": answer,
+            "error_message": ENGINE_ERROR_MESSAGE if status == "error" else None}
+
+
+def _topic(word: str) -> str:
+    """한국어 주제 조사(은/는)를 끝 글자 받침으로 고른다."""
+    last = word.strip()[-1:] if word.strip() else ""
+    if "가" <= last <= "힣":
+        return "은" if (ord(last) - 0xAC00) % 28 else "는"
+    return "은(는)"
+
+
+def project_t03(result: dict, docs: dict) -> dict:
+    """T-03 → comparison. 검증된 원문 수치와 코드 계산값만 문장으로 쓰고, 계산식은 접힌 formula에 둔다."""
+    comparison = result["comparison_result"]
+    spec = comparison.get("spec") or {}
+    evidence = evidence_index(result.get("sources") or [], docs)
+    chunk_for: dict[str, str] = {}
+    for source in result.get("sources") or []:  # 목표값마다 실제 값이 확인된 쪽·블록을 각주로 쓴다
+        entry = _evidence_entry(source, docs) if isinstance(source.get("target_id"), str) else None
+        if entry is not None:
+            evidence.setdefault(entry["chunk_id"], entry)
+            chunk_for[source["target_id"]] = key = f"{entry['chunk_id']}#{source['target_id']}"
+            evidence[key] = entry
+    targets = {target["target_id"]: target for target in spec.get("targets") or []}
+    metric = spec.get("metric") or ""
+    values = {value["target_id"]: value for value in comparison.get("verified_values") or []}
+    parts: list[tuple[str, list[str]]] = []
+    for target_id, target in targets.items():
+        value = values.get(target_id)
+        if value and value.get("raw_value_text"):
+            label, raw, unit = target["period"]["label"], value["raw_value_text"], value.get("raw_unit")
+            if unit and not raw.rstrip(")").endswith(unit):  # 단위가 표 머리글에만 있는 값
+                raw += unit
+            parts.append((f"{label} {metric}{_topic(metric)} {raw}입니다.",
+                          [chunk_for[target_id]] if target_id in chunk_for else []))
+    computed = [calc for calc in comparison.get("calculations") or [] if calc.get("status") == "computed"]
+    baseline = targets.get(spec.get("baseline_target_id") or "")
+    others = [t for key, t in targets.items() if baseline is not None and key != baseline["target_id"]]
+    lead = f"{baseline['period']['label']} 대비 {others[0]['period']['label']} " if baseline and others else ""
+    for calc in computed:
+        name = "차이" if calc["operation"] == "difference" else "증감률"
+        parts.append((f"{lead}{name}{_topic(name)} {calc['display_value']}{calc['unit']}입니다.", []))
+    formula = None
+    if computed and comparison.get("formula_display"):
+        detail = "; ".join(_calculation_detail(calc, values) for calc in computed)
+        note = None
+        if spec.get("baseline_source") == "default_earlier_period" and baseline:
+            note = f"기준연도를 지정하지 않아 앞선 시점({baseline['period']['label']})을 기준으로 계산했습니다."
+        formula = ComparisonFormula(display=comparison["formula_display"], detail=detail, baseline_note=note)
+    notices: list[AnswerNotice] = []
+    outcome, engine_status = comparison.get("outcome"), _value(comparison["status"])
+    if engine_status == "error":
+        status = "error"
+    elif outcome == "needs_clarification":
+        status = "clarification"
+    elif outcome == "unsupported_comparison":
+        status = "unsupported"
+    elif parts and len(computed) >= len(spec.get("operations") or []):  # 요청한 계산을 모두 마쳤거나 나란히 보기
+        status = "complete"
+    elif parts:
+        status = "partial"
+        notices.append(AnswerNotice(code="comparison_withheld", text=COMPARISON_WITHHELD_NOTICE))
+    else:
+        status = "insufficient"
+    if any(not change.get("matches", True) for change in comparison.get("reported_changes") or []):
+        notices.append(AnswerNotice(code="reported_change_mismatch", text=REPORTED_CHANGE_NOTICE))
+    if status in ("complete", "partial"):
+        answer = compose_comparison(parts, formula, evidence, docs)
+        summary = " ".join(text for text, _ in parts)
+    else:
+        summary = {"error": ENGINE_ERROR_MESSAGE, "clarification": COMPARISON_CLARIFY,
+                   "unsupported": COMPARISON_UNSUPPORTED}.get(status, NO_COMPARISON_VALUE)
+        answer = compose_text(summary)
+    answer.notices.extend(notices)
+    used = cited_evidence(evidence, {citation.chunk_id for citation in answer.citations})
+    return {"status": status, "summary": summary if status != "error" else "답변을 생성하지 못했습니다.",
+            "notice": notices[0].text if notices else None, "sources": review_sources(used, docs),
+            "answer": answer, "error_message": ENGINE_ERROR_MESSAGE if status == "error" else None,
+            "comparison_memory": result.get("comparison_memory")}
+
+
+def _number(value: dict | None) -> str:
+    text = (value or {}).get("converted_decimal_str") or (value or {}).get("parsed_decimal_str") or "?"
+    try:
+        return format(Decimal(text), ",")
+    except InvalidOperation:
+        return text
+
+
+def _calculation_detail(calc: dict, values: dict[str, dict]) -> str:
+    """접힌 계산식의 수치 전개. 피연산자는 검증된 원문 값, 결과는 엔진이 반올림한 표시값이다."""
+    operands = [*calc["operand_target_ids"][:2], None, None]  # 엔진 순서: [비교 대상, 기준]
+    b, a = _number(values.get(operands[0] or "")), _number(values.get(operands[1] or ""))
+    if calc["operation"] == "difference":
+        return f"차이 = {b} − {a} = {calc['display_value']}{calc['unit']}"
+    return f"증감률 = ({b} − {a}) ÷ {a} × 100 ≈ {calc['display_value']}{calc['unit']}"
+
+
+def comparison_choices(context: dict | None) -> list[AnswerChoice]:
+    """엔진 비교 명확화 후보 → 선택 칩. 기준연도 선택이면 연도 칩, 그 밖에는 비교 항목 칩."""
+    if not isinstance(context, dict):
+        return []
+    baseline = context.get("reason") == "baseline_required"
+    choices = []
+    for candidate in context.get("candidates") or []:
+        years = candidate.get("years") or []
+        if baseline:
+            label = f"{candidate.get('baseline_year')}년 기준"
+        else:
+            label = f"{candidate.get('metric')} · {'·'.join(str(y) for y in years)}년 · {candidate.get('title')}"
+        choices.append(AnswerChoice(label=label, choice=candidate["ref"],
+                                    baseline_year=candidate.get("baseline_year") if baseline else None))
+    return choices

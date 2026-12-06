@@ -1,7 +1,7 @@
 export type Provider = 'local' | 'cloud';
 export type QueryMode = 'qa' | 'search';
 export type EvidenceLimit = 3 | 5 | 10;
-export const maxDocumentScope = 50;
+export const maxDocumentScope = 20;  // 서버(QueryRequest.document_ids)와 같은 한도
 
 export interface ModelConfig {
   provider: Provider;
@@ -122,7 +122,11 @@ export interface Citation {
 }
 
 export interface AnswerNotice { code: string; text: string }
-export interface AnswerView { blocks: AnswerBlock[]; citations: Citation[]; notices: AnswerNotice[] }
+export interface AnswerChoice { label: string; choice: string; baseline_year: number | null }
+export interface AnswerView { blocks: AnswerBlock[]; citations: Citation[]; notices: AnswerNotice[]; choices?: AnswerChoice[] }
+
+/** T-03 비교 이력 레코드. 서버가 만든 값을 그대로 보관했다가 다음 질문의 `comparison_context`로 돌려보낸다. */
+export type ComparisonMemory = Record<string, unknown> & { turn: number; request_ref: string };
 
 export const threadLabels = {
   complete: '답변 완료',
@@ -151,6 +155,7 @@ export interface FinalReview {
   sources: SourceReference[];
   error_message?: string | null;
   answer?: AnswerView | null;
+  comparison_memory?: ComparisonMemory | null;
 }
 
 export interface QueryRequest {
@@ -160,6 +165,7 @@ export interface QueryRequest {
   top_k: EvidenceLimit;
   request_ref: string;
   conversation_history?: Array<{ question: string; answer: string }>;
+  comparison_context?: { turn: number; records: ComparisonMemory[]; choice?: string; baseline_year?: number | null };
 }
 
 export interface JobAccepted { job_id: string }

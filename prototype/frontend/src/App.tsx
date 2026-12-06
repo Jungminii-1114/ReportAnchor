@@ -3,7 +3,7 @@ import { FileText, FolderOpen, MessageSquare, X } from 'lucide-react';
 import { api, apiErrorText, isAbort, pollJob } from './api';
 import type { UploadResult } from './api';
 import { maxDocumentScope, threadLabels } from './contracts';
-import type { DocumentItem, EvidenceLimit, FinalReview, ModelConfig, QueryMode, QueryRequest, SourceReference } from './contracts';
+import type { AnswerChoice, DocumentItem, EvidenceLimit, FinalReview, ModelConfig, QueryMode, QueryRequest, SourceReference } from './contracts';
 import { IconButton } from './Controls';
 import { Explorer } from './Explorer';
 import { Reader } from './Reader';
@@ -35,6 +35,12 @@ function conversationHistory(turns: Turn[], scopeKey: string): NonNullable<Query
       answer: Array.from(answer).slice(0, 4000).join(''),
     };
   });
+}
+
+function comparisonRecords(turns: Turn[], scopeKey: string) {
+  // 같은 문서 범위에서 서버가 돌려준 T-03 비교 이력만 최근 24건까지 되돌려 보낸다.
+  return turns.flatMap(({ review, scopeKey: turnScope }) =>
+    review?.comparison_memory && turnScope === scopeKey ? [review.comparison_memory] : []).slice(-24);
 }
 
 function reviewMatches(review: FinalReview | null | undefined, requestRef: string, mode: QueryMode): review is FinalReview {
@@ -209,18 +215,23 @@ export default function App() {
     setTurns((current) => current.map((turn) => turn.id === id ? { ...turn, ...result } : turn));
   }
 
-  function submit(question: string) {
-    if ((mode === 'search' && !scope.length) || scope.length > maxDocumentScope || connection !== 'ready' || queryRequest.current) return false;
+  function submit(question: string, choice?: AnswerChoice) {
+    const queryMode: QueryMode = choice ? 'qa' : mode;  // 후보 칩은 항상 질의·검증으로 다시 묻는다
+    if ((queryMode === 'search' && !scope.length) || scope.length > maxDocumentScope || connection !== 'ready' || queryRequest.current) return false;
     const controller = new AbortController();
     const { signal } = controller;
     queryRequest.current = controller;
     const id = crypto.randomUUID();
     const requestScopeKey = scopeKey;
-    setTurns((current) => [...current, { id, question, mode, scopeKey: requestScopeKey }]);
+    setTurns((current) => [...current, { id, question, mode: queryMode, scopeKey: requestScopeKey, choiceLabel: choice?.label }]);
     setPendingId(id);
     const request: QueryRequest = {
-      question, document_ids: scope.map((item) => item.document_id), mode, top_k: limit, request_ref: id,
+      question, document_ids: scope.map((item) => item.document_id), mode: queryMode, top_k: limit, request_ref: id,
       conversation_history: conversationHistory(turns, requestScopeKey),
+      comparison_context: queryMode === 'qa' ? {
+        turn: turns.length + 1, records: comparisonRecords(turns, requestScopeKey),
+        ...(choice ? { choice: choice.choice, baseline_year: choice.baseline_year } : {}),
+      } : undefined,
     };
 
     let stage: string | undefined;
@@ -235,7 +246,7 @@ export default function App() {
         updateTurn(id, { notice: scopeChangedNotice });
         return;
       }
-      if (!reviewMatches(review, id, mode)) throw new Error('Invalid review');
+      if (!reviewMatches(review, id, queryMode)) throw new Error('Invalid review');
       updateTurn(id, { review });
     }).catch((error: unknown) => {
       if (queryRequest.current !== controller) return;
@@ -283,7 +294,14 @@ export default function App() {
       }} />
     <ReviewPanel documents={documents} turns={turns} mode={mode} limit={limit} upload={upload}
       pending={pendingId !== null} connectionReady={connection === 'ready'} selectedCount={scope.length} onMode={setMode} onLimit={setLimit}
-      onCancel={stopQuery} onNew={newQuestion} onSubmit={submit} onJump={jump} />
+      onCancel={stopQuery} onNew={newQuestion} onSubmit={(question) => submit(question)} onJump={jump}
+      onChoose={(turn, choice) => {
+        if (turn.scopeKey !== scopeKey) {  // 범위가 바뀌면 이전 후보는 현재 이력과 맞지 않는다
+          setNotice('문서 선택이 바뀌어 이 선택지를 쓸 수 없습니다. 질문을 다시 보내 주세요.');
+          return false;
+        }
+        return submit(turn.question, choice);
+      }} />
     <nav className="compact-nav" aria-label="워크스페이스">
       <button aria-pressed={pane === 'explorer'} onClick={() => { setCollapsed(false); setPane('explorer'); }}><FolderOpen size={18} />자료</button>
       <button aria-pressed={pane === 'reader'} onClick={() => setPane('reader')}><FileText size={18} />지면</button>

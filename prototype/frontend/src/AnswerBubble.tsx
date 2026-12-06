@@ -3,7 +3,7 @@ import { ChevronDown, ChevronUp, FileText } from 'lucide-react';
 import { api, isAbort } from './api';
 import { AnchorTile } from './Controls';
 import { threadLabels } from './contracts';
-import type { AnswerSegment, ChecklistVerdict, ChunkDetail, Citation, DocumentItem, FinalReview, SourceReference } from './contracts';
+import type { AnswerChoice, AnswerSegment, ChecklistVerdict, ChunkDetail, Citation, DocumentItem, FinalReview, SourceReference } from './contracts';
 
 type JumpToSource = (source: SourceReference, page: number, hasHighlight?: boolean) => void;
 
@@ -135,10 +135,11 @@ function LegacyAnswer({ review, documents, onJump }: {
   </>;
 }
 
-export function AnswerBubble({ review, documents, onJump }: {
+export function AnswerBubble({ review, documents, onJump, onChoose }: {
   review: FinalReview;
   documents: DocumentItem[];
   onJump: JumpToSource;
+  onChoose?: (choice: AnswerChoice) => void;
 }) {
   const generalChat = review.route === 'general_chat';
   const answer = review.answer;
@@ -204,6 +205,10 @@ export function AnswerBubble({ review, documents, onJump }: {
           }
         })}
       </div>
+      {!generalChat && (answer.choices?.length ?? 0) > 0 && <div className="answer-choices" role="group" aria-label="비교 항목 선택">
+        {answer.choices?.map((choice) => <button type="button" className="tonal-button" key={`${choice.choice}:${choice.baseline_year ?? ''}`}
+          disabled={!onChoose} onClick={() => onChoose?.(choice)}>{choice.label}</button>)}
+      </div>}
       {!generalChat && answer.notices.map((notice) => <p key={notice.code} className="evidence-notice">{notice.text}</p>)}
       {citations.length > 0 && <details className="answer-disclosure">
         <summary>참고 근거 {citations.length}건</summary>

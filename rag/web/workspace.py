@@ -60,8 +60,12 @@ def document_key(doc_id, version):
 class Workspace:
     def __init__(self, directory: Path, factory, *, seed=None, seed_paths=None,
                  pdf_python=None, context_config=None, draft_node=None,
-                 extractor="pymupdf", vlm_args=None, ingest_timeout=180):
+                 extractor="pymupdf", vlm_args=None, ingest_timeout=180,
+                 private_sink=None, allow_cloud_comparison: bool = False):
         self.directory = Path(directory).resolve()
+        # private_sink(request_ref, kind, state): 검증 직전 원본 상태를 공개 jobs 밖에 보관하는 선택 훅.
+        self.private_sink = private_sink
+        self.allow_cloud_comparison = allow_cloud_comparison
         self.directory.mkdir(parents=True, exist_ok=True)
         self.factory = factory
         self.pdf_python = str(pdf_python) if pdf_python else None
@@ -213,13 +217,18 @@ class Workspace:
             return demo.preview(chunk_id, page, highlight)
         return demo.page(page)
 
-    def configure_model(self, model, provider="local"):
+    def configure_model(self, model, provider="local", client=None):
         if not isinstance(model, str) or not model.strip() or len(model) > 200:
             raise ValueError("설치된 Ollama 모델 이름을 입력하세요.")
         if provider not in ("local", "cloud"):
             raise ValueError("모델 실행 방식을 확인하세요.")
-        node = DraftAnswerNode(model.strip(), "https://ollama.com" if provider == "cloud" else "http://localhost:11434",
-            provider=provider, api_key=os.environ.get("OLLAMA_API_KEY") if provider == "cloud" else None)
+        if client is not None:
+            # 주입 클라이언트(예: 앱의 모델 관리자)가 주소·인증을 담당한다.
+            node = DraftAnswerNode(model.strip(), client.base_url, provider=provider, api_key=client.api_key,
+                                   timeout=client.timeout, client=client)
+        else:
+            node = DraftAnswerNode(model.strip(), "https://ollama.com" if provider == "cloud" else "http://localhost:11434",
+                provider=provider, api_key=os.environ.get("OLLAMA_API_KEY") if provider == "cloud" else None)
         try:
             _validate_client_config(node.client)
         except (TypeError, ValueError):
@@ -770,6 +779,43 @@ class Workspace:
         return self._submit_review("comparison", query, top_k, ids, request_ref, conversation=conversation,
                                    resolved_spec=resolved_spec)
 
+    def _emit_private(self, request_ref, kind, state):
+        """private_sink 호출. 보관 훅의 실패가 엔진 잡을 실패시키지 않는다."""
+        if self.private_sink is None:
+            return
+        try:
+            self.private_sink(request_ref, kind, state)
+        except Exception:
+            pass
+
+    def submit_task(self, tool, query, top_k, ids, request_ref, *, history=None, choice=None, baseline_year=None):
+        """앞단 라우터가 고른 도구를 그대로 실행한다. 반환 형식은 `ask()`와 같다.
+
+        T-01은 `qa()`의 감사·전체 요약 재분기 없이 문서 질의만 실행하고 요약 발췌를 섞지 않는다.
+        T-03의 `history`는 브라우저가 보관한 비교 이력(`turn`, `records`)이다.
+        """
+        if tool == "T-01":
+            job = self._submit_review("qa", query, top_k, ids, request_ref, split_summary=False)
+        elif tool == "T-02":
+            job = self.review_criteria(query, top_k, ids, request_ref)
+        elif tool == "T-03":
+            self._validate_query(query, top_k)
+            if isinstance(ids, list) and not ids:
+                return self._document_required(query, request_ref)
+            turn = None
+            if history is not None or choice is not None:
+                context = dict(history or {})
+                context.update(choice=choice, baseline_year=baseline_year)
+                turn, records, choice, baseline = load_history(context)
+                followup = followup_request(query.strip(), records, turn=turn)
+                if choice or followup:  # ask()의 comparison 경로와 같은 조건
+                    return self._comparison_from_history(query, top_k, ids, request_ref,
+                                                         turn, records, followup, choice, baseline)
+            return self._new_browser_comparison(query, top_k, ids, request_ref, turn)
+        else:
+            raise ValueError("실행할 도구를 확인하세요.")
+        return dict(route=job["kind"], job_id=job["id"])
+
     def _previous_result(self, request_ref, ids, kinds):
         """The completed result of an earlier turn on the same documents, or None."""
         if not isinstance(request_ref, str) or not isinstance(ids, list):
@@ -791,7 +837,7 @@ class Workspace:
         return self._submit_review("criteria_review", query, top_k, ids, request_ref)
 
     def _submit_review(self, kind, query, top_k, ids, request_ref, *, previous_request_ref=None, audit_pages=None,
-                       conversation=None, resolved_spec=None, chat_context=None):
+                       conversation=None, resolved_spec=None, chat_context=None, split_summary=True):
         self._validate_query(query, top_k)
         refs = [request_ref] if previous_request_ref is None else [request_ref, previous_request_ref]
         if any(not isinstance(ref, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", ref) for ref in refs):
@@ -800,7 +846,7 @@ class Workspace:
             self._selected_demos(ids)  # Reject archived/unknown IDs before enqueueing.
         if self.draft_node is None and kind not in ("summary", "evidence_audit"):
             raise ValueError("왼쪽 모델 설정에서 Ollama 모델을 적용하세요.")
-        if kind == "comparison" and self.draft_node.provider != "local":
+        if kind == "comparison" and self.draft_node.provider != "local" and not self.allow_cloud_comparison:
             raise ValueError("정량 비교는 로컬 Ollama 모델을 사용합니다.")
         with self.lock:
             chat_key = None
@@ -828,7 +874,7 @@ class Workspace:
         worker = {"qa": self._qa_worker, "comparison": self._comparison_worker,
                   "claim_verification": self._claim_worker, "summary": self._summary_worker,
                   "criteria_review": self._criteria_worker, "chat": self._chat_worker}[kind]
-        context_args = ((previous, previous_request_ref) if kind == "qa"
+        context_args = ((previous, previous_request_ref, split_summary) if kind == "qa"
                         else (conversation, resolved_spec) if kind == "comparison"
                         else (chat_context, previous, previous_request_ref) if kind == "chat" else ())
         self.qa_pool.submit(worker, key, query, top_k, list(ids), request_ref, *context_args)
@@ -949,6 +995,7 @@ class Workspace:
                 workflow = CriteriaReviewWorkflow(retriever, chunks, blocks, self.draft_node.client,
                     top_k=top_k, context_profiles={"fixed-context-v1": self.context_config}, human_approvals=approvals)
                 state = workflow.run_with_state(CriteriaReviewTask(request_ref, query, [query], scope))
+                self._emit_private(request_ref, "criteria_review", state)
                 result = asdict(state["result"])
                 documents = {(demo.doc_id, demo.version): doc_key for doc_key, demo in demos}
                 contexts = {item.chunk_id: item for record in state["records"]
@@ -993,7 +1040,7 @@ class Workspace:
         except Exception:
             self._update_job(key, status="error", stage="실행 실패", error="기준 검토를 완료하지 못했습니다.")
 
-    def _qa_worker(self, key, query, top_k, ids, request_ref, previous, previous_request_ref=None):
+    def _qa_worker(self, key, query, top_k, ids, request_ref, previous, previous_request_ref=None, split_summary=True):
         started = time.monotonic()
         try:
             with self.model_lock:
@@ -1002,7 +1049,7 @@ class Workspace:
                 demos, retriever, chunks, blocks, scope = self._inputs(ids, "primary", approval_snapshot=approvals)
                 workflow = DocumentQAWorkflow(retriever, chunks, blocks, self.draft_node, top_k=top_k,
                     context_profiles={"fixed-context-v1": self.context_config}, human_approvals=approvals)
-                subrequests = split_summary_and_amounts(query)
+                subrequests = split_summary_and_amounts(query) if split_summary else None
                 qa_query, method = resolve_followup(subrequests[1] if subrequests else query,
                                                      previous, self.draft_node.client)
                 task = RoutedTask(request_ref, qa_query, scope, "bm25-baseline-v1", "fixed-context-v1")
@@ -1015,6 +1062,7 @@ class Workspace:
                         if update is not None:
                             state.update(update)
                         self._update_job(key, stage=labels.get(node, "처리 중"))
+                self._emit_private(request_ref, "qa", state)
                 tokens = tokenize(qa_query)
                 sources = self._sources(demos, state.get("n01"), state.get("n02"), tokens)
                 present = {source["chunk_id"] for source in sources}
@@ -1061,7 +1109,7 @@ class Workspace:
                 self._update_job(key, status="running", stage="비교 요청 해석 중")
                 approvals = {}
                 demos, retriever, chunks, blocks, scope = self._inputs(ids, "primary", approval_snapshot=approvals)
-                if self.draft_node is None or self.draft_node.provider != "local":
+                if self.draft_node is None or (self.draft_node.provider != "local" and not self.allow_cloud_comparison):
                     raise ValueError("정량 비교는 로컬 Ollama 모델을 사용합니다.")
                 workflow = ComparativeAnalysisWorkflow(retriever, chunks, blocks, self.draft_node.client,
                                                        top_k=top_k, prefer_source_evidence=True, human_approvals=approvals)
@@ -1075,6 +1123,7 @@ class Workspace:
                         state.update(update or {})
                         if node in labels:
                             self._update_job(key, stage=labels[node])
+                self._emit_private(request_ref, "comparison", state)
                 result = state["result"]
                 sources = []
                 selected_docs = {(demo.doc_id, demo.version): (doc_key, demo) for doc_key, demo in demos}
@@ -1125,6 +1174,8 @@ class Workspace:
                         result.spec, ids[0], conversation["turn"], confirmed=bool(context_confirmed))
                 self._update_job(key, status="completed", stage="비교 완료", result=response)
         except (TypeError, ValueError):
-            self._update_job(key, status="error", stage="실행 실패", error="비교할 문서와 로컬 모델 설정을 확인하세요.")
+            self._update_job(key, status="error", stage="실행 실패", error=(
+                "비교할 문서와 모델 설정을 확인하세요." if self.allow_cloud_comparison
+                else "비교할 문서와 로컬 모델 설정을 확인하세요."))
         except Exception:
             self._update_job(key, status="error", stage="실행 실패", error="비교를 완료하지 못했습니다. 서버 실행 창을 확인하세요.")

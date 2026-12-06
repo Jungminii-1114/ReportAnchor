@@ -103,9 +103,9 @@ class ModelManager:
         if origin not in self.allowed:
             raise PermissionError("허용 주소 목록(Allowlist)에 없는 AI 서버 주소입니다.")
         cfg = ModelConfig(provider, origin, model.strip())
+        self.store.put_setting("model", asdict(cfg))  # 저장에 성공한 뒤에만 실행 설정을 바꾼다
         with self._lock:
             self._cfg = cfg
-        self.store.put_setting("model", asdict(cfg))
         return cfg
 
     def initialize(self) -> None:

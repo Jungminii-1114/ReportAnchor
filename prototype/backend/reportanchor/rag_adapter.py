@@ -1,0 +1,482 @@
+"""FastAPI 앱 ↔ 루트 `rag` 엔진(`rag.web.workspace.Workspace`) 어댑터.
+
+- 문서·검색·PDF·질의 실행의 정본은 Workspace다. 앱 SQLite는 모델 설정 영속화에만 쓴다.
+- 질의 입구는 N-10(`router.py`)이 먼저 판단하고, T-01/T-02/T-03만 `Workspace.submit_task()`로 넘긴다.
+- 엔진의 검증 직전 원본 상태는 `private_sink`로 받아 H-02(`<data_dir>/artifacts/h02/<job_id>.json`)에만 저장한다.
+  공개 결과는 `public_view.project_*`가 화이트리스트 필드만 골라 만든다.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sys
+import threading
+import time
+import uuid
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, is_dataclass
+from enum import Enum
+from pathlib import Path
+from typing import Any
+
+from . import router
+from .config import Settings
+from .llm import ModelError, ModelManager
+from .model_bridge import ManagedChatClient
+from .public_view import (
+    CHAT_STATUS_LABEL, PublicAnswer, build_review, comparison_choices, compose_text, project_search, project_t01,
+    project_t02, project_t03,
+)
+from .store import now_iso
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+if str(REPO_ROOT) not in sys.path:  # 루트 `rag`·`scripts` 패키지를 한 번만 import 경로에 둔다.
+    sys.path.insert(0, str(REPO_ROOT))
+
+from rag.web.comparison_context import load_history  # noqa: E402
+from rag.web.workspace import Workspace  # noqa: E402
+from scripts.run_rag_demo import Demo  # noqa: E402
+
+MAX_RENDER_PX = 4096
+HIGHLIGHT_RGB = (0x1F / 255, 0x6B / 255, 0x54 / 255)  # #1F6B54
+LOCAL_NUM_CTX = 16384  # 엔진 OllamaClient 기본값과 같게 둔다(클라우드에는 보내지 않음)
+MAX_ENGINE_TOP_K = 10
+MAX_QUERY_JOBS = 64
+NO_MODEL = "AI 모델이 설정되지 않아 답변을 생성할 수 없습니다. 검색 모드는 계속 사용할 수 있습니다."
+NO_MODEL_NO_DOCUMENT = ("AI 모델이 설정되지 않아 답변을 생성할 수 없습니다. "
+                        "문서를 선택하면 검색 모드는 사용할 수 있습니다.")
+UNAVAILABLE_DOCUMENT = "선택한 문서 중 사용할 수 없는 문서가 있습니다."
+UNEXPECTED_ERROR = "질문을 처리하지 못했습니다. 서버 실행 창을 확인하세요."
+ENGINE_EXPIRED = "작업 결과가 만료되었습니다. 다시 질문해 주세요."
+
+
+def jsonable(value: Any) -> Any:
+    """엔진 상태(데이터클래스·Enum 포함)를 H-02 JSON으로 옮길 수 있게 바꾼다."""
+    if is_dataclass(value) and not isinstance(value, type):
+        return jsonable(asdict(value))
+    if isinstance(value, Enum):
+        return value.value
+    if isinstance(value, dict):
+        return {str(key): jsonable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [jsonable(item) for item in value]
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    return repr(value)
+
+
+def redact(value: Any, secret: str | None) -> Any:
+    if not secret:
+        return value
+    if isinstance(value, str):
+        return value.replace(secret, "[REDACTED]")
+    if isinstance(value, dict):
+        return {key.replace(secret, "[REDACTED]"): redact(item, secret) for key, item in value.items()}
+    if isinstance(value, list):
+        return [redact(item, secret) for item in value]
+    return value
+
+
+def _norm(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+def _hash_messages(messages: list[dict[str, str]]) -> str:
+    return "sha256:" + hashlib.sha256(json.dumps(messages, ensure_ascii=False).encode()).hexdigest()[:16]
+
+
+def render_page_png(path: Path, page_no: int, scale: float, highlight_bboxes: list[list[float]]) -> bytes:
+    """해당 페이지를 PNG로 렌더링한다. 하이라이트는 메모리 사본에만 그리고 원본 파일은 바꾸지 않는다."""
+    import pymupdf
+
+    with pymupdf.open(path) as doc:
+        page = doc[page_no - 1]
+        for bbox in highlight_bboxes:
+            page.draw_rect(pymupdf.Rect(bbox) + (-2, -2, 2, 2), color=HIGHLIGHT_RGB, fill=HIGHLIGHT_RGB,
+                           fill_opacity=0.18, stroke_opacity=0.85, width=0.8, overlay=True)
+        longest = max(page.rect.width, page.rect.height) or 1
+        eff = min(scale, MAX_RENDER_PX / longest)
+        return page.get_pixmap(matrix=pymupdf.Matrix(eff, eff), alpha=False).tobytes("png")
+
+
+def chunk_bboxes(demo: Any, chunk: dict[str, Any], page: int) -> list[list[float]]:
+    """청크 원문 구간이 놓인 PDF 블록 상자(해당 쪽만)."""
+    boxes = []
+    for span in chunk["source_spans"]:
+        locator = demo.blocks[span["block_id"]]["source_locator"]
+        if locator.get("type") == "pdf_page_bbox" and locator.get("pdf_page") == page:
+            boxes.append(list(locator["bbox"]))
+    return boxes
+
+
+def chunk_detail(demo: Any, chunk: dict[str, Any], document_id: str) -> dict[str, Any]:
+    """프론트 `ChunkDetail`: 청크 원문과 블록 위치."""
+    refs = []
+    for span in chunk["source_spans"]:
+        locator = demo.blocks[span["block_id"]]["source_locator"]
+        refs.append({"block_id": span["block_id"], "page": span["pdf_page"], "start_offset": span["start_char"],
+                     "end_offset": span["end_char"], "bbox": locator.get("bbox")})
+    return {"chunk_id": chunk["chunk_id"], "document_id": document_id, "document_version": demo.version,
+            "pages": chunk["pdf_pages"], "context_text": chunk["text"], "source_refs": refs,
+            "expanded_source_refs": []}
+
+
+def page_text(demo: Any, page: int) -> str:
+    blocks = demo.page_blocks.get((demo.doc_id, demo.version, page), [])
+    return "\n\n".join(block["text"] for block in blocks)
+
+
+def document_item(row: dict[str, Any]) -> dict[str, Any]:
+    """Workspace 자료함 행 → 프론트 `DocumentItem`."""
+    return {"document_id": row["id"], "document_version": row["version"], "title": row["title"],
+            "active": row["active"], "page_count": row["page_count"], "chunk_count": row["chunk_count"],
+            "block_count": row.get("block_count"), "created_at": row.get("created_at")}
+
+
+class RagAdapter:
+    def __init__(self, settings: Settings, models: ModelManager):
+        self.settings = settings
+        self.models = models
+        self.workspace = Workspace(settings.data_dir / "library", Demo, pdf_python=sys.executable,
+                                   private_sink=self._capture, allow_cloud_comparison=True)
+        self.pool = ThreadPoolExecutor(max_workers=settings.query_workers, thread_name_prefix="query")
+        self.lock = threading.Lock()
+        self.submission_lock = threading.Lock()  # 질의 접수와 모델 변경(409)을 직렬화한다
+        self.jobs: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self.captured: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self.stopping = threading.Event()
+
+    # ------------------------------------------------------------ 수명·모델
+    def start(self) -> None:
+        self.models.initialize()
+        self.apply_model(strict=False)  # 엔진이 받지 않는 저장 설정이 있어도 서버는 뜬다(모델 미설정 상태)
+
+    def stop(self) -> None:
+        self.stopping.set()
+        self.pool.shutdown(wait=True, cancel_futures=True)
+        self.workspace.close()
+
+    def apply_model(self, *, strict: bool = True) -> None:
+        """ModelManager 설정을 엔진에 반영한다. 사용할 수 없는 설정이면 엔진 모델을 비운다.
+
+        엔진은 Cloud 주소를 `https://ollama.com`으로 제한한다. 거부되면 엔진 모델을 비우고 `strict`일 때 다시 던진다.
+        """
+        cfg = self.models.get()
+        if self.models.enabled(cfg):
+            client = ManagedChatClient(self.models, cfg, timeout=self.settings.llm_timeout,
+                                       num_ctx=LOCAL_NUM_CTX if cfg.provider == "local" else None)
+            try:
+                self.workspace.configure_model(cfg.model, cfg.provider, client=client)
+                return
+            except ValueError:
+                self._clear_engine_model()
+                if strict:
+                    raise
+                return
+        self._clear_engine_model()
+
+    def _clear_engine_model(self) -> None:
+        ws = self.workspace
+        with ws.model_lock, ws.lock:
+            ws.draft_node = None
+            ws.sessions.clear()
+            for demo in ws.demos.values():
+                demo.draft_node = None
+                demo.sessions.clear()
+
+    def has_running_queries(self) -> bool:
+        with self.lock:
+            return any(job["status"] in ("queued", "running") for job in self.jobs.values())
+
+    # ------------------------------------------------------------ 문서
+    def documents(self) -> list[dict[str, Any]]:
+        return [document_item(row) for row in self.workspace.list_documents()["documents"]]
+
+    def document_map(self) -> dict[str, dict[str, Any]]:
+        return {row["document_id"]: row for row in self.documents()}
+
+    def demo(self, document_id: str):
+        """활성 문서의 엔진 자료(청크·블록·PDF). 없거나 제외된 문서면 None."""
+        docs = self.document_map()
+        if document_id not in docs or not docs[document_id]["active"]:
+            return None
+        return self.workspace.demo(document_id)
+
+    def upload_job(self, job_id: str) -> dict[str, Any] | None:
+        try:
+            job = self.workspace.job(job_id)
+        except ValueError:
+            return None
+        if job["kind"] != "upload":  # 엔진 질의 잡의 내부 결과(trace 등)는 공개하지 않는다
+            return None
+        result = job.get("result")
+        return {"job_id": job_id, "kind": "upload", "status": job["status"], "stage": job.get("stage"),
+                "progress": None, "result": document_item(result) if result else None,
+                "error": job.get("error")}
+
+    # ------------------------------------------------------------ 질의 잡
+    def submit_query(self, payload: dict[str, Any]) -> str:
+        """`submission_lock`을 잡은 호출자만 부른다."""
+        job_id = uuid.uuid4().hex
+        with self.lock:
+            while len(self.jobs) >= MAX_QUERY_JOBS:
+                done = next((key for key, job in self.jobs.items() if job["status"] not in ("queued", "running")), None)
+                if done is None:
+                    break
+                del self.jobs[done]
+            self.jobs[job_id] = {"job_id": job_id, "kind": "query", "status": "queued", "stage": "대기 중",
+                                 "progress": None, "result": None, "error": None}
+        self.pool.submit(self._run, job_id, payload)
+        return job_id
+
+    def query_job(self, job_id: str) -> dict[str, Any] | None:
+        with self.lock:
+            job = self.jobs.get(job_id)
+            return dict(job) if job else None
+
+    def _update(self, job_id: str, **fields: Any) -> None:
+        with self.lock:
+            self.jobs[job_id].update(fields)
+
+    def _capture(self, request_ref: str, kind: str, state: dict[str, Any]) -> None:
+        """엔진 private_sink: 검증 직전 원본 상태를 H-02용으로만 보관한다(공개 jobs와 분리)."""
+        try:
+            entry = {"kind": kind, "state": jsonable(state)}
+        except Exception:  # noqa: BLE001 - 보관 실패가 엔진 실행을 멈추지 않게 한다
+            entry = {"kind": kind, "error": "capture_failed"}
+        with self.lock:
+            self.captured[request_ref] = entry
+            while len(self.captured) > MAX_QUERY_JOBS:
+                self.captured.popitem(last=False)
+
+    def _run(self, job_id: str, payload: dict[str, Any]) -> None:
+        started = time.monotonic()
+        self._update(job_id, status="running", stage="질문 확인 중")
+        cfg = self.models.get()
+        nodes: list[dict[str, Any]] = []
+        art: dict[str, Any] = {
+            "schema": "h02-run-v1", "run_id": job_id, "request_ref": payload["request_ref"], "created_at": now_iso(),
+            "mode": payload["mode"], "question": payload["question"], "document_ids": payload["document_ids"],
+            "model": {"provider": cfg.provider, "base_url": cfg.base_url, "model": cfg.model}, "nodes": nodes,
+        }
+        try:
+            review = self._execute(job_id, payload, cfg, nodes, art)
+            review["elapsed_ms"] = int((time.monotonic() - started) * 1000)
+            review = redact(PublicAnswer.model_validate(review).model_dump(), self.settings.api_key)
+        except Exception:  # noqa: BLE001 - 내부 예외 문장은 공개하지 않는다
+            nodes.append({"node_id": "adapter", "status": "error", "error_code": "unexpected"})
+            review = PublicAnswer.model_validate(build_review(
+                payload["request_ref"], payload["mode"], "error", summary="답변을 생성하지 못했습니다.",
+                answer=compose_text(UNEXPECTED_ERROR), error_message=UNEXPECTED_ERROR)).model_dump()
+            review["elapsed_ms"] = int((time.monotonic() - started) * 1000)
+        nodes.append({"node_id": "N-11", "status": "success", "output": review})
+        try:
+            self._save_artifact(job_id, art)
+        except Exception:  # noqa: BLE001 - H-02 저장·직렬화 실패가 공개 답변을 막지 않는다
+            pass
+        finally:
+            self._update(job_id, status="completed", stage="완료", result=review)
+
+    def _execute(self, job_id: str, payload: dict[str, Any], cfg: Any, nodes: list[dict[str, Any]],
+                 art: dict[str, Any]) -> dict[str, Any]:
+        ref, mode, question = payload["request_ref"], payload["mode"], payload["question"]
+        ids = payload["document_ids"]
+        top_k = min(payload["top_k"], MAX_ENGINE_TOP_K)
+        docs = self.document_map()
+        if any(key not in docs or not docs[key]["active"] for key in ids):  # 접수 후 제외·삭제된 문서
+            return build_review(ref, mode, "error", summary="답변을 생성하지 못했습니다.",
+                                answer=compose_text(UNAVAILABLE_DOCUMENT), error_message=UNAVAILABLE_DOCUMENT)
+        if mode == "search":
+            return self._search_review(ref, mode, question, top_k, ids, docs, nodes)
+
+        context = payload.get("comparison_context")
+        if context and context.get("choice") and not any(
+                isinstance(record, dict) and record.get("request_ref") == context["choice"]
+                for record in context.get("records") or []):
+            # 이력에 없는 후보 선택은 무시하고 일반 분류(N-10)를 거친다.
+            context = {**context, "choice": None, "baseline_year": None}
+        history = router.trim_history(payload.get("conversation_history", []), self.settings.context_turns,
+                                      self.settings.context_chars)
+        art["history_trimmed_turns"] = len(payload.get("conversation_history", [])) - len(history)
+        decision = self._route(job_id, question, [docs[key]["title"] for key in ids], cfg, nodes, history,
+                               choice=bool(context and context.get("choice")))
+        art["n10"] = decision.to_artifact() if isinstance(decision, router.RouteDecision) else None
+        if isinstance(decision, ModelError):
+            return build_review(ref, mode, "error", summary="답변을 생성하지 못했습니다.",
+                                answer=compose_text(decision.message), error_message=decision.message)
+        route = decision.route
+        if route == "general_chat":
+            reply = decision.chat_reply or ""
+            return build_review(ref, mode, "complete", summary=reply, answer=compose_text(reply), route=route,
+                                status_label=CHAT_STATUS_LABEL)
+        if route in ("needs_clarification", "unsupported_request"):
+            status = "clarification" if route == "needs_clarification" else "unsupported"
+            message = decision.message or ""
+            return build_review(ref, mode, status, summary=message, answer=compose_text(message), route=route)
+        if not self.models.enabled(cfg):
+            if not ids:
+                return build_review(ref, mode, "error", summary="답변을 생성하지 못했습니다.", route=route,
+                                    answer=compose_text(NO_MODEL_NO_DOCUMENT), error_message=NO_MODEL_NO_DOCUMENT)
+            searched = project_search(self.workspace.search(question, top_k, ids), docs)
+            return build_review(ref, mode, "error", summary="답변을 생성하지 못했습니다.", route=route,
+                                notice="AI 응답 없이 검색된 원문만 제공합니다." if searched["sources"] else None,
+                                sources=searched["sources"], answer=compose_text(NO_MODEL), error_message=NO_MODEL)
+        return self._run_tool(job_id, ref, mode, question, top_k, ids, docs, decision, context, nodes)
+
+    def _search_review(self, ref: str, mode: str, question: str, top_k: int, ids: list[str], docs: dict,
+                       nodes: list[dict[str, Any]]) -> dict[str, Any]:
+        t = time.monotonic()
+        result = self.workspace.search(question, top_k, ids)  # 모델 호출 없음
+        nodes.append({"node_id": "N-01", "status": "success", "elapsed_ms": int((time.monotonic() - t) * 1000),
+                      "output": {"candidates": [s.get("chunk_id") for s in result.get("sources") or []]}})
+        view = project_search(result, docs)
+        return build_review(ref, mode, view["status"], summary=view["summary"], notice=view["notice"],
+                            sources=view["sources"], answer=view["answer"])
+
+    def _route(self, job_id: str, question: str, titles: list[str], cfg: Any, nodes: list[dict[str, Any]],
+               history: list[dict[str, str]], *, choice: bool) -> router.RouteDecision | ModelError:
+        """N-10. 사전 검증 → (모델 설정 시) AI 1회 분류 → Fail-closed 후처리. 결과는 H-02 노드로만 남긴다."""
+        t = time.monotonic()
+        decision = router.precheck(question)
+        if decision is None and choice:
+            # 사용자가 T-03 후보 칩을 눌렀다: 같은 질문의 비교 이어가기이므로 다시 분류하지 않는다.
+            decision = (router.RouteDecision("T-03", None, "T-03", "T-03", guard="comparison_choice") if titles
+                        else router.RouteDecision("needs_clarification", None, None, None,
+                                                  message=router.CLARIFY_NO_DOCUMENT, guard="tool_without_document"))
+        if decision is None and not self.models.enabled(cfg):
+            decision = router.RouteDecision("T-01", None, "T-01", "T-01", guard="model_disabled")
+        if decision is not None:
+            nodes.append({"node_id": "N-10", "status": "success", "llm_called": False,
+                          "elapsed_ms": int((time.monotonic() - t) * 1000), "output": decision.to_artifact()})
+            return decision
+        self._update(job_id, stage="질문 분류 중")
+        messages = router.build_n10_messages(question, titles, history)
+        try:
+            decision = router.interpret(self.models.chat_json(messages, cfg=cfg), question, len(titles))
+        except ModelError as exc:
+            nodes.append({"node_id": "N-10", "status": "error", "llm_called": True, "error_code": exc.code,
+                          "elapsed_ms": int((time.monotonic() - t) * 1000), "prompt_hash": _hash_messages(messages)})
+            return exc
+        nodes.append({"node_id": "N-10", "status": "success", "llm_called": True,
+                      "elapsed_ms": int((time.monotonic() - t) * 1000), "prompt_hash": _hash_messages(messages),
+                      "output": decision.to_artifact()})
+        return decision
+
+    def _run_tool(self, job_id: str, ref: str, mode: str, question: str, top_k: int, ids: list[str], docs: dict,
+                  decision: router.RouteDecision, context: dict[str, Any] | None,
+                  nodes: list[dict[str, Any]]) -> dict[str, Any]:
+        tool = decision.executed_tool
+        # 엔진 request_ref는 질의 잡마다 새로 만든다: 같은 브라우저 ref로 재시도해도 엔진이 이전 잡을 재사용하지 않고,
+        # 검증 직전 원본(private_sink)이 항상 이 잡의 것으로 짝지어진다.
+        engine_ref = f"q{job_id}"
+        history = None
+        if tool == "T-03" and context is not None:
+            history = {"turn": context["turn"], "records": context.get("records") or []}
+        try:
+            routed = self.workspace.submit_task(tool, question, top_k, ids, engine_ref, history=history,
+                                                choice=(context or {}).get("choice") if tool == "T-03" else None,
+                                                baseline_year=(context or {}).get("baseline_year")
+                                                if tool == "T-03" else None)
+        except ValueError as exc:  # 엔진 입력 검사 문장은 고정 문구다
+            message = str(exc)[:300]
+            nodes.append({"node_id": tool, "status": "error", "error_code": "rejected", "message": message})
+            return build_review(ref, mode, "error", summary="답변을 생성하지 못했습니다.", route=decision.route,
+                                answer=compose_text(message), error_message=message)
+        if "job_id" not in routed:  # 엔진이 실행 전에 되묻는 경우(T-03 후보·기준연도 선택 등)
+            result = routed["result"]
+            nodes.append({"node_id": tool, "status": "success", "output": {"clarification": jsonable(result)}})
+            message = result.get("message") or ""
+            answer = compose_text(message)
+            answer.choices = comparison_choices(result.get("comparison_context"))
+            return build_review(ref, mode, "clarification", summary=message, answer=answer, route=decision.route)
+
+        engine_id = routed["job_id"]
+        job = self._wait_engine(job_id, engine_id)
+        with self.lock:
+            captured = self.captured.pop(engine_ref, None)
+        nodes.append({"node_id": tool, "status": job["status"] if job else "expired", "engine_job_id": engine_id,
+                      "engine_kind": job["kind"] if job else None, "captured": captured,
+                      "engine_result": jsonable(job.get("result")) if job else None})
+        if job is None or job["status"] != "completed":
+            message = (job or {}).get("error") or ENGINE_EXPIRED
+            return build_review(ref, mode, "error", summary="답변을 생성하지 못했습니다.", route=decision.route,
+                                answer=compose_text(message), error_message=message)
+        result = job["result"]
+        kind = result.get("kind")
+        if kind == "workflow":
+            view = project_t01(result, docs, self._rejected_texts(captured))
+        elif kind == "criteria_review":
+            view = project_t02(result, docs, self._criteria_labels(captured))
+        elif kind == "comparison":
+            view = project_t03(result, docs)
+            view["comparison_memory"] = self._reusable_memory(view.get("comparison_memory"))
+        else:
+            raise ValueError(f"unexpected engine result: {kind}")
+        return build_review(ref, mode, view["status"], summary=view["summary"], notice=view["notice"],
+                            verified=view.get("verified"), unconfirmed=view.get("unconfirmed"),
+                            sources=view["sources"], answer=view["answer"], error_message=view["error_message"],
+                            route=decision.route, comparison_memory=view.get("comparison_memory"))
+
+    def _wait_engine(self, job_id: str, engine_id: str) -> dict[str, Any] | None:
+        stage = None
+        while not self.stopping.is_set():
+            try:
+                job = self.workspace.job(engine_id)
+            except ValueError:
+                return None
+            if job.get("stage") and job["stage"] != stage:
+                stage = job["stage"]
+                self._update(job_id, stage=stage)
+            if job["status"] in ("completed", "error"):
+                return job
+            time.sleep(0.05)
+        return None
+
+    @staticmethod
+    def _rejected_texts(captured: dict[str, Any] | None) -> frozenset[str]:
+        """H-02 원본에서 N-03 `supported`를 받지 못한 초안 문장(반박·근거 부족·근거 없음·검증 실패).
+
+        같은 문장의 확정 사본을 공개하지 않는 데 쓴다(판정이 충돌한 문장은 보류).
+        """
+        state = (captured or {}).get("state") or {}
+        texts = set()
+        for draft_key, check_key in (("n04", "n03"), ("n04_revision", "n03_recheck")):
+            claims = ((state.get(draft_key) or {}).get("data") or {}).get("claims") or []
+            checks = ((state.get(check_key) or {}).get("data") or {}).get("checks") or []
+            supported = {check.get("claim_id") for check in checks if check.get("verdict") == "supported"}
+            for claim in claims:
+                text = claim.get("claim_text") if isinstance(claim, dict) else None
+                if isinstance(text, str) and claim.get("claim_id") not in supported:
+                    texts.add(_norm(text))
+        return frozenset(texts)
+
+    @staticmethod
+    def _reusable_memory(memory: dict[str, Any] | None) -> dict[str, Any] | None:
+        """다음 턴의 `load_history`가 다시 받아들이는 비교 이력만 브라우저에 돌려준다."""
+        if not isinstance(memory, dict):
+            return None
+        try:
+            load_history({"turn": memory["turn"] + 1, "records": [memory]})
+        except (KeyError, TypeError, ValueError):
+            return None
+        return memory
+
+    @staticmethod
+    def _criteria_labels(captured: dict[str, Any] | None) -> dict[str, str]:
+        """N-05가 나눈 조건별 source_quote(사용자 기준 문장의 일부). 공개 여부는 project_t02가 다시 검사한다."""
+        state = (captured or {}).get("state") or {}
+        criteria = ((state.get("n05") or {}).get("data") or {}).get("criteria") or []
+        return {condition["condition_id"]: condition["source_quote"] for criterion in criteria
+                for condition in criterion.get("conditions") or []
+                if isinstance(condition, dict) and isinstance(condition.get("source_quote"), str)}
+
+    def _save_artifact(self, job_id: str, art: dict[str, Any]) -> None:
+        path = self.settings.artifact_dir / "h02" / f"{job_id}.json"
+        tmp = path.with_suffix(".tmp")
+        art = redact(art, self.settings.api_key)
+        with tmp.open("w", encoding="utf-8", errors="backslashreplace") as f:
+            json.dump(art, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)

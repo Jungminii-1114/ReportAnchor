@@ -1,13 +1,14 @@
-"""FastAPI 앱: 127.0.0.1 전용 REST API + (있으면) frontend/dist 정적 SPA 서빙."""
+"""FastAPI 앱: 127.0.0.1 전용 REST API + (있으면) frontend/dist 정적 SPA 서빙.
+
+문서·검색·PDF·질의 실행은 `rag_adapter.RagAdapter`(루트 `rag` Workspace)가 맡고, 앱 SQLite는 모델 설정만 보관한다.
+"""
 
 from __future__ import annotations
 
 import json
 import re
-import threading
 import uuid
 from contextlib import asynccontextmanager
-from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
@@ -15,18 +16,14 @@ import httpx
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from starlette.datastructures import UploadFile
 
 from . import VERSION
 from .config import DEV_UI_ORIGINS, MAX_UPLOAD_BYTES, Settings
-from .jobs import JobQueue, UploadService, document_meta
 from .llm import ModelManager
-from .parsing import render_page_png
-from .public_view import sanitize_legacy_review
-from .search import SearchIndex
+from .rag_adapter import MAX_ENGINE_TOP_K, RagAdapter, chunk_bboxes, chunk_detail, page_text, render_page_png
 from .store import Store
-from .workflow import QueryRunner, lookup_chunk
 
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 _SAFE_NAME_RE = re.compile(r"[\x00-\x1f<>:\"|?*]")
@@ -34,7 +31,7 @@ _SAFE_NAME_RE = re.compile(r"[\x00-\x1f<>:\"|?*]")
 
 # ---------------------------------------------------------------- 요청 모델
 class DocumentPatch(BaseModel):
-    title: str | None = Field(default=None, max_length=200)
+    title: str | None = Field(default=None, max_length=120)
     active: bool | None = None
 
 
@@ -49,14 +46,31 @@ class HistoryTurn(BaseModel):
     answer: str = Field(max_length=4000)
 
 
+class ComparisonContext(BaseModel):
+    """브라우저가 보관한 T-03 비교 이력. 레코드 형식은 엔진(`load_history`)이 다시 검사한다."""
+    turn: int = Field(ge=1, le=1_000_000)
+    records: list[dict[str, Any]] = Field(default_factory=list, max_length=24)
+    choice: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,80}$")
+    baseline_year: int | None = Field(default=None, ge=1900, le=2099)
+
+    @field_validator("records")
+    @classmethod
+    def _bounded_records(cls, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        # 레코드 내용은 엔진이 다시 검사한다. 여기서는 크기만 막는다(레코드당 4,000자).
+        if any(len(json.dumps(record, ensure_ascii=False)) > 4000 for record in records):
+            raise ValueError("비교 이력 레코드가 너무 큽니다.")
+        return records
+
+
 class QueryRequest(BaseModel):
     question: str = Field(min_length=1, max_length=4000)
     # QA 모드는 문서 0건도 허용(N-10 일반 대화·명확화). 검색 모드는 아래에서 1건 이상을 요구한다.
-    document_ids: list[str] = Field(default_factory=list, max_length=50)
+    document_ids: list[str] = Field(default_factory=list, max_length=20)
     mode: Literal["qa", "search"] = "qa"
-    top_k: int = Field(default=5, ge=1, le=20)
-    request_ref: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.:-]{1,64}$")
+    top_k: int = Field(default=5, ge=1, le=MAX_ENGINE_TOP_K)
+    request_ref: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
     conversation_history: list[HistoryTurn] = Field(default_factory=list, max_length=50)
+    comparison_context: ComparisonContext | None = None
 
 
 # ---------------------------------------------------------------- 앱 상태
@@ -67,21 +81,13 @@ class AppState:
         self.store = Store(settings.db_path)
         self.store.init()
         self.models = ModelManager(settings, self.store, transport)
-        self.index = SearchIndex(self.store)
-        self.queue = JobQueue(self.store)
-        self.uploads = UploadService(settings, self.store, self.queue)
-        self.queries = QueryRunner(self.store, self.index, self.models, settings)
-        self.query_submission_lock = threading.Lock()
-        self.queue.register("upload", self.uploads.handle, workers=1)
-        self.queue.register("query", self.queries.run, workers=settings.query_workers)
+        self.rag = RagAdapter(settings, self.models)
 
     def start(self) -> None:
-        self.models.initialize()
-        self.queue.start()
+        self.rag.start()
 
     def stop(self) -> None:
-        self.queue.stop()
-        self.uploads.shutdown()
+        self.rag.stop()
 
 
 def _hostname(value: str) -> str | None:
@@ -93,12 +99,13 @@ def _hostname(value: str) -> str | None:
 
 def _safe_filename(name: str | None) -> str:
     base = re.split(r"[\\/]", name or "")[-1].strip()
-    return _SAFE_NAME_RE.sub("_", base)[:200]
+    return _SAFE_NAME_RE.sub("_", base)[:180]
 
 
 def create_app(settings: Settings | None = None, *, ollama_transport: httpx.BaseTransport | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     state = AppState(settings, ollama_transport)
+    rag = state.rag
     allowed_origins = {
         f"http://127.0.0.1:{settings.port}", f"http://localhost:{settings.port}", *DEV_UI_ORIGINS,
     }
@@ -140,28 +147,34 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
 
     @app.post("/api/model")
     def set_model(body: ModelRequest) -> dict[str, Any]:
-        with state.query_submission_lock:
-            if state.store.has_pending_jobs("query"):
+        with rag.submission_lock:
+            if rag.has_running_queries():
                 raise HTTPException(409, "실행 중인 질문이 끝난 뒤 모델 설정을 변경해 주세요.")
+            previous = state.models.get()
             try:
                 state.models.set(body.provider, body.model, body.base_url)
             except PermissionError as exc:
                 raise HTTPException(400, str(exc)) from None
             except ValueError as exc:
                 raise HTTPException(400, f"잘못된 AI 서버 주소입니다: {exc}") from None
+            try:
+                rag.apply_model()
+            except ValueError:  # 엔진이 거부한 설정은 저장하지 않고 이전 설정으로 되돌린다
+                state.models.set(previous.provider, previous.model, previous.base_url)
+                rag.apply_model(strict=False)
+                raise HTTPException(400, "모델 설정을 확인하세요. Cloud는 서버의 OLLAMA_API_KEY가 필요합니다.") from None
             return state.models.describe()
 
     # ------------------------------------------------------------ 문서
-    def _doc_or_404(document_id: str):
-        row = state.store.get_document(document_id)
-        if row is None:
+    def _demo_or_404(document_id: str):
+        demo = rag.demo(document_id)
+        if demo is None:
             raise HTTPException(404, "문서를 찾을 수 없습니다.")
-        return row
+        return demo
 
     @app.get("/api/documents")
     def list_documents() -> dict[str, Any]:
-        return {"documents": [document_meta(r) for r in state.store.list_documents()],
-                "model": state.models.describe()}
+        return {"documents": rag.documents(), "model": state.models.describe()}
 
     @app.post("/api/documents/upload", status_code=202)
     async def upload(request: Request, filename: str | None = None) -> dict[str, Any]:
@@ -170,6 +183,8 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
         if length and length.isdigit() and int(length) > MAX_UPLOAD_BYTES + 1024 * 1024:
             raise HTTPException(413, "PDF는 30MB 이하만 올릴 수 있습니다.")
         if ctype.startswith("multipart/form-data"):
+            if not (length and length.isdigit()):  # 본문 전체를 받기 전에 크기를 확인할 수 있어야 한다
+                raise HTTPException(411, "업로드 요청에 Content-Length가 필요합니다.")
             form = await request.form(max_files=1, max_fields=5)
             file = form.get("file")
             if not isinstance(file, UploadFile):
@@ -193,28 +208,29 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
             raise HTTPException(400, "PDF 파일(.pdf)만 올릴 수 있습니다.")
         if not data.startswith(b"%PDF"):
             raise HTTPException(400, "PDF 형식이 아닌 파일입니다.")
-        return state.uploads.submit(data, name)
+        try:
+            job = rag.workspace.upload(name, data)
+        except ValueError as exc:  # 엔진 입력 검사 문장(고정 문구)
+            raise HTTPException(400, str(exc)) from None
+        return {"job_id": job["id"], "status": job["status"]}
 
     @app.patch("/api/documents/{document_id}")
     def patch_document(document_id: str, body: DocumentPatch) -> dict[str, Any]:
-        title = None
-        if body.title is not None:
-            title = body.title.strip()
-            if not title:
-                raise HTTPException(400, "제목은 비워 둘 수 없습니다.")
-        row = state.store.update_document(document_id, title, body.active)
-        if row is None:
+        if document_id not in rag.document_map():
             raise HTTPException(404, "문서를 찾을 수 없습니다.")
-        return document_meta(row)
+        try:
+            rag.workspace.update_document(document_id, title=body.title, active=body.active)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        return rag.document_map()[document_id]
 
     @app.get("/api/documents/{document_id}")
     def get_document(document_id: str) -> dict[str, Any]:
-        row = _doc_or_404(document_id)
-        return {
-            "document_id": row["document_id"], "document_version": row["document_version"], "title": row["title"],
-            "page_count": row["page_count"], "chunk_count": row["chunk_count"], "block_count": row["block_count"],
-            "active": bool(row["active"]), "pdf_available": Path(row["pdf_path"]).is_file(),
-        }
+        row = rag.document_map().get(document_id)
+        if row is None:
+            raise HTTPException(404, "문서를 찾을 수 없습니다.")
+        demo = rag.demo(document_id)
+        return {**row, "pdf_available": bool(demo is not None and demo.pdf and demo.pdf.is_file())}
 
     @app.get("/api/documents/{document_id}/pages/{page}")
     def get_page(
@@ -224,54 +240,43 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
         highlight: int = Query(default=1, ge=0, le=1),
         scale: float = Query(default=1.5, ge=0.5, le=4.0),
     ) -> Response:
-        row = _doc_or_404(document_id)
-        if not 1 <= page <= row["page_count"]:
+        demo = _demo_or_404(document_id)
+        if not 1 <= page <= rag.document_map()[document_id]["page_count"]:
             raise HTTPException(404, "페이지를 찾을 수 없습니다.")
-        if not Path(row["pdf_path"]).is_file():
+        if not demo.pdf or not demo.pdf.is_file():
             raise HTTPException(404, "원본 PDF가 없습니다.")
         bboxes: list[list[float]] = []
         if chunk_id:
-            chunk = state.store.get_chunk(chunk_id)
-            if chunk is None or chunk["document_id"] != document_id:
+            chunk = demo.lookup.get(chunk_id)
+            if chunk is None:
                 raise HTTPException(404, "청크를 찾을 수 없습니다.")
             if highlight:
-                spans = json.loads(chunk["source_spans"])
-                blocks = state.store.get_blocks([s["block_id"] for s in spans])
-                bboxes = [json.loads(b["bbox"]) for b in blocks.values() if b["page"] == page]
-        png = render_page_png(row["pdf_path"], page, scale, bboxes)
+                bboxes = chunk_bboxes(demo, chunk, page)
+        png = render_page_png(demo.pdf, page, scale, bboxes)
         return Response(png, media_type="image/png", headers={"Cache-Control": "private, max-age=300"})
 
     @app.get("/api/documents/{document_id}/pages/{page}/text")
     def get_page_text(document_id: str, page: int) -> dict[str, Any]:
-        row = _doc_or_404(document_id)
-        if not 1 <= page <= row["page_count"]:
+        demo = _demo_or_404(document_id)
+        if not 1 <= page <= rag.document_map()[document_id]["page_count"]:
             raise HTTPException(404, "페이지를 찾을 수 없습니다.")
-        blocks = state.store.get_blocks_for_page(document_id, page)
-        return {"document_id": document_id, "page": page, "text": "\n\n".join(b["raw_content"] for b in blocks)}
+        return {"document_id": document_id, "page": page, "text": page_text(demo, page)}
 
     @app.get("/api/documents/{document_id}/chunks/{chunk_id}")
     def get_chunk(document_id: str, chunk_id: str) -> dict[str, Any]:
-        _doc_or_404(document_id)
-        ev = lookup_chunk(state.store, chunk_id)
-        if ev is None or ev["document_id"] != document_id:
+        demo = _demo_or_404(document_id)
+        chunk = demo.lookup.get(chunk_id)
+        if chunk is None:
             raise HTTPException(404, "청크를 찾을 수 없습니다.")
-        return {k: ev[k] for k in ("chunk_id", "document_id", "document_version", "pages", "context_text",
-                                   "source_refs", "expanded_source_refs")}
+        return chunk_detail(demo, chunk, document_id)
 
     # ------------------------------------------------------------ 잡·질의
     @app.get("/api/jobs/{job_id}")
     def get_job(job_id: str) -> dict[str, Any]:
-        row = state.store.get_job(job_id)
-        if row is None:
+        job = rag.query_job(job_id) or rag.upload_job(job_id)
+        if job is None:
             raise HTTPException(404, "작업을 찾을 수 없습니다.")
-        result = json.loads(row["result"]) if row["result"] else None
-        if row["kind"] == "query" and result is not None and result.get("schema_version") == "1.0":
-            sanitize_legacy_review(result)
-        return {
-            "job_id": row["job_id"], "kind": row["kind"], "status": row["status"], "stage": row["stage"],
-            "progress": row["progress"], "result": result,
-            "error": row["error"],
-        }
+        return job
 
     @app.post("/api/queries", status_code=202)
     def create_query(body: QueryRequest) -> dict[str, Any]:
@@ -282,24 +287,25 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
         doc_ids = list(dict.fromkeys(body.document_ids))
         if body.mode == "search" and not doc_ids:
             raise HTTPException(400, "검색할 문서를 선택해 주세요.")
-        docs = state.store.get_documents(doc_ids)
-        missing = [d for d in doc_ids if d not in docs]
-        if missing:
+        docs = rag.document_map()
+        if any(d not in docs for d in doc_ids):
             raise HTTPException(400, "등록되지 않은 문서가 포함되어 있습니다.")
         if not all(docs[d]["active"] for d in doc_ids):
             raise HTTPException(400, "비활성 문서가 포함되어 있습니다.")
         payload = {"question": question, "document_ids": doc_ids, "mode": body.mode, "top_k": body.top_k,
                    "request_ref": body.request_ref or f"req_{uuid.uuid4().hex[:16]}",
-                   "conversation_history": [turn.model_dump() for turn in body.conversation_history]}
-        with state.query_submission_lock, state.store.tx() as conn:
-            job_id = state.store.create_job(conn, "query", payload)
-        state.queue.notify("query")
+                   "conversation_history": [turn.model_dump() for turn in body.conversation_history],
+                   "comparison_context": body.comparison_context.model_dump() if body.comparison_context else None}
+        with rag.submission_lock:
+            job_id = rag.submit_query(payload)
         return {"job_id": job_id}
 
     # ------------------------------------------------------------ 정적 SPA
     dist = settings.frontend_dist.resolve()
     data_root = settings.data_dir.resolve()
-    if (dist / "index.html").is_file():
+    index = (dist / "index.html").resolve()
+    # index.html이 링크로 데이터 디렉터리나 정적 루트 밖을 가리키면 SPA를 서빙하지 않는다.
+    if index.is_file() and index.is_relative_to(dist) and not index.is_relative_to(data_root):
 
         @app.get("/{full_path:path}", include_in_schema=False)
         def spa(full_path: str) -> FileResponse:
@@ -311,6 +317,6 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
                 raise HTTPException(404, "Not Found")
             if full_path and target.is_file() and target.is_relative_to(dist):
                 return FileResponse(target)
-            return FileResponse(dist / "index.html")
+            return FileResponse(index)
 
     return app

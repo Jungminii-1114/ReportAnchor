@@ -3,7 +3,7 @@ import { ArrowUp, Plus } from 'lucide-react';
 import { AnswerBubble } from './AnswerBubble';
 import { AnchorTile, IconButton, Popup } from './Controls';
 import { maxDocumentScope } from './contracts';
-import type { DocumentItem, EvidenceLimit, FinalReview, QueryMode, SourceReference } from './contracts';
+import type { AnswerChoice, DocumentItem, EvidenceLimit, FinalReview, QueryMode, SourceReference } from './contracts';
 
 export interface Turn {
   id: string;
@@ -14,6 +14,7 @@ export interface Turn {
   error?: string;
   notice?: string;
   scopeKey?: string;
+  choiceLabel?: string;
 }
 
 export interface UploadProgress { current: number; total: number; progress?: number }
@@ -58,6 +59,7 @@ interface ReviewPanelProps {
   onMode: (mode: QueryMode) => void;
   onLimit: (limit: EvidenceLimit) => void;
   onSubmit: (question: string) => boolean;
+  onChoose: (turn: Turn, choice: AnswerChoice) => boolean;
   onJump: (source: SourceReference, page: number, hasHighlight?: boolean) => void;
 }
 
@@ -117,9 +119,13 @@ export function ReviewPanel(props: ReviewPanelProps) {
         </li>)}
       </ul>}
       {props.turns.map((turn) => <article className="turn" key={turn.id}>
-        <p className="question-bubble">{turn.question}</p>
+        <p className="question-bubble">{turn.choiceLabel ? `${turn.question} → ${turn.choiceLabel}` : turn.question}</p>
         {turn.notice ? <p className="thread-notice" role="status">{turn.notice}</p> :
-          turn.review ? <AnswerBubble review={turn.review} documents={props.documents} onJump={props.onJump} /> :
+          turn.review ? <AnswerBubble review={turn.review} documents={props.documents} onJump={props.onJump}
+            onChoose={props.pending || !props.connectionReady ? undefined : (choice) => {
+              shouldFollow.current = true;
+              props.onChoose(turn, choice);
+            }} /> :
           <div className="answer">
             <div className="answer-header"><AnchorTile /><span className="speaker">앵커</span>
               {turn.error && <span className="thread-status status-error">오류</span>}
