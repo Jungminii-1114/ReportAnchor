@@ -61,23 +61,38 @@ Design references: [Query Agent MVP](docs/query-agent-mvp.md) and [document pipe
 
 ## How to install
 
-### 1. Prepare the code and environment (Python 3.13 + `uv`)
+### 1. Prerequisites (One-Time Setup)
 
-```bash
-git clone https://github.com/Jungminii-1114/ReportAnchor.git ReportAnchor
+You do **not** need to install Python manually — `uv` downloads and manages **Python 3.13 (`>=3.13.9`)** automatically.
+
+| Tool | Required? | Install on Windows (PowerShell) |
+|---|---|---|
+| **Git** | Required | `winget install --id Git.Git -e` *(or [git-scm.com](https://git-scm.com/downloads))* |
+| **`uv`** (Python 3.13 manager) | Required | `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 \| iex"` *(or `winget install astral-sh.uv`)* |
+| **Node.js LTS** (`20.19+` or `22.12+`) | Required for first UI build | `winget install OpenJS.NodeJS.LTS` *(or [nodejs.org](https://nodejs.org))* |
+| **Ollama** *(or Cloud/Intranet API)* | Optional *(needed for AI QA; search-only works without it)* | Install [Ollama](https://ollama.com/download) and run e.g. `ollama pull qwen3:8b`, **or** configure an API key in `.env` below |
+
+> After installing these tools, close and reopen your terminal so `git`, `uv`, and `npm` are available on `PATH`.
+
+### 2. Clone the Repository
+
+```powershell
+git clone -b integration https://github.com/Jungminii-1114/ReportAnchor.git ReportAnchor
 cd ReportAnchor
 ```
 
-Install the unified **Python 3.13 (`>=3.13.9`)** runtime with [`uv`](https://docs.astral.sh/uv/):
+### 3. (Optional) Configure `.env` for Cloud / Intranet AI
+
+If you use Ollama Cloud or an intranet Ollama server, copy `.env.example` to `.env` in the repository root and fill in the values (`.env` is gitignored):
 
 ```powershell
-$env:UV_LINK_MODE = "copy"
-uv sync --locked
+Copy-Item .env.example .env
+# Edit .env and set OLLAMA_API_KEY or REPORTANCHOR_ALLOWED_OLLAMA_HOSTS
 ```
 
-> On Windows where the `uv` cache (`C:`) and repository (`D:`) are on different drives, `UV_LINK_MODE=copy` avoids hardlink warnings. Heavy optional VLM/OCR dependencies (`docling`, `easyocr`, `torch`) stay isolated in a separate VLM environment (see [VLM integration guide](docs/vlm-integration.md)).
+If you use a local Ollama instance (`http://127.0.0.1:11434`) or search-only mode, you can skip this step and select your model inside the web app's Settings dialog.
 
-### 2. One-Click Launch (Recommended on Windows)
+### 4. One-Click Install & Launch (Windows Recommended)
 
 Double-click **`start-reportanchor.bat`** in Windows Explorer (or run it from the repository root):
 
@@ -85,11 +100,24 @@ Double-click **`start-reportanchor.bat`** in Windows Explorer (or run it from th
 .\start-reportanchor.bat
 ```
 
-- Automatically prepares the Python 3.13 environment (`uv sync --locked`) and React UI (`dist/`) when needed, loads an optional root `.env` (copy from `.env.example`), avoids port conflicts automatically (`8765` → `8766–8775`), and opens the browser once ready.
-- Optional desktop icon: `.\start-reportanchor.bat -CreateShortcut`
-- See [prototype/README.md](prototype/README.md) for terminal options (`-NoBrowser`, `-Port`, `-RebuildFrontend`).
+On the first run, this launcher automatically:
+1. Installs frontend dependencies (`npm ci`) and builds the React UI (`prototype/frontend/dist`).
+2. Installs **Python 3.13** and all locked backend/RAG dependencies (`uv sync --locked --python 3.13`, with `UV_LINK_MODE=copy` to avoid cross-drive Windows hardlink warnings).
+3. Loads `.env` (if present), automatically avoids port conflicts (`8765` → `8766–8775`), starts the server, and opens your browser.
 
-### 3. Legacy RAG Demo CLI (Optional)
+- **Create a Desktop shortcut (optional):** `.\start-reportanchor.bat -CreateShortcut`
+- **Additional launcher options** (`-NoBrowser`, `-Port`, `-RebuildFrontend`): see [prototype/README.md](prototype/README.md).
+- **Optional heavy VLM/OCR pipeline (`docling`, `easyocr`, `torch`):** kept isolated in a separate VLM environment (see [VLM integration guide](docs/vlm-integration.md)).
+
+### 5. Manual Setup (macOS / Linux / Developers)
+
+```bash
+UV_LINK_MODE=copy uv sync --locked --python 3.13
+cd prototype/frontend && npm ci && npm run build
+cd ../backend && ../../.venv/bin/python -m reportanchor
+```
+
+### 6. Legacy RAG Demo CLI (Optional)
 
 You can also run the standalone `v2` demo directly against extracted chunks or a local library:
 

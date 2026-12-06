@@ -61,23 +61,38 @@ ReportAnchor는 **반복 탐색, 원문 재확인, 검토 조건의 누락, 내�
 
 ## How to install
 
-### 1. 코드와 실행 환경 준비 (Python 3.13 + `uv`)
+### 1. 사전 준비 (최초 1회 설치)
 
-```bash
-git clone https://github.com/Jungminii-1114/ReportAnchor.git ReportAnchor
+Python을 따로 설치할 필요는 없다. **`uv`가 Python 3.13 (`>=3.13.9`)을 자동으로 내려받아 관리**한다.
+
+| 도구 | 필수 여부 | Windows 설치 명령 (PowerShell) |
+|---|---|---|
+| **Git** | 필수 | `winget install --id Git.Git -e` *(또는 [git-scm.com](https://git-scm.com/downloads))* |
+| **`uv`** (Python 3.13 자동 관리) | 필수 | `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 \| iex"` *(또는 `winget install astral-sh.uv`)* |
+| **Node.js LTS** (`20.19+` 또는 `22.12+`) | 필수 *(최초 UI 빌드용)* | `winget install OpenJS.NodeJS.LTS` *(또는 [nodejs.org](https://nodejs.org))* |
+| **Ollama** *(또는 클라우드·사내 API)* | 선택 *(AI 질의 시 필요, 검색 전용은 불필요)* | [Ollama](https://ollama.com/download) 설치 후 `ollama pull qwen3:8b` 등 실행, **또는** 아래 `.env`에 API 키 입력 |
+
+> 설치 직후에는 터미널을 한 번 닫았다가 다시 열어야 `git`, `uv`, `npm` 명령이 정상 인식된다.
+
+### 2. 저장소 내려받기
+
+```powershell
+git clone -b integration https://github.com/Jungminii-1114/ReportAnchor.git ReportAnchor
 cd ReportAnchor
 ```
 
-통합 **Python 3.13 (`>=3.13.9`)** 환경을 [`uv`](https://docs.astral.sh/uv/)로 설치한다.
+### 3. (선택) 클라우드 · 사내망 AI 설정 (`.env`)
+
+Ollama Cloud나 사내망 중앙 Ollama 서버를 쓴다면 루트의 `.env.example`을 `.env`로 복사해 값을 채운다(`.env`는 `.gitignore`로 Git에 올라가지 않는다).
 
 ```powershell
-$env:UV_LINK_MODE = "copy"
-uv sync --locked
+Copy-Item .env.example .env
+# .env 파일을 열어 OLLAMA_API_KEY 또는 REPORTANCHOR_ALLOWED_OLLAMA_HOSTS 입력
 ```
 
-> Windows에서 `uv` 캐시(`C:`)와 저장소(`D:`)가 서로 다른 드라이브에 있을 때 `UV_LINK_MODE=copy`를 지정하면 하드링크 경고 없이 설치된다. 무거운 선택형 VLM/OCR 의존성(`docling`, `easyocr`, `torch`)은 별도 VLM 환경으로 격리해 관리한다([VLM 통합 가이드](../../docs/vlm-integration.md)).
+내 PC의 로컬 Ollama(`http://127.0.0.1:11434`)만 사용하거나 검색 전용 모드로 쓸 경우 이 단계는 건너뛰고 웹 화면 설정창에서 모델을 바로 고르면 된다.
 
-### 2. 원클릭 실행 (Windows 권장)
+### 4. 원클릭 자동 설치 및 실행 (Windows 권장)
 
 Windows 탐색기에서 리포 루트의 **`start-reportanchor.bat`을 더블클릭**하거나 터미널에서 실행한다.
 
@@ -85,11 +100,24 @@ Windows 탐색기에서 리포 루트의 **`start-reportanchor.bat`을 더블클
 .\start-reportanchor.bat
 ```
 
-- 최초 실행 시 루트 Python 3.13 환경(`uv sync --locked`)과 React 화면(`dist/`)을 자동 준비하고, 선택 `.env`(`.env.example` 참고)를 자동 로드하며, 포트 충돌 시 빈 포트(`8766~8775`)를 자동 선택해 브라우저를 연다.
-- 바탕화면 바로가기 생성(선택): `.\start-reportanchor.bat -CreateShortcut`
-- 상세 옵션(`-NoBrowser`, `-Port`, `-RebuildFrontend`)은 [prototype/README.md](../../prototype/README.md)를 참고한다.
+최초 실행 시 아래 과정이 자동으로 진행된다.
+1. 웹 화면 패키지 설치(`npm ci`) 및 React UI 빌드(`prototype/frontend/dist`)
+2. **Python 3.13** 및 잠금된 백엔드·RAG 패키지 일괄 설치(`uv sync --locked --python 3.13`, `C:`/`D:` 교차 드라이브 경고 방지를 위해 `UV_LINK_MODE=copy` 자동 적용)
+3. `.env` 자동 로드, 포트 충돌 자동 회피(`8765` → `8766~8775`), 서버 시작 후 브라우저 자동 열기
 
-### 3. 레거시 RAG 데모 CLI (선택)
+- **바탕화면 바로가기 생성(선택):** `.\start-reportanchor.bat -CreateShortcut`
+- **상세 실행 옵션**(`-NoBrowser`, `-Port`, `-RebuildFrontend`): [prototype/README.md](../../prototype/README.md) 참고
+- **선택형 VLM/OCR 파이프라인(`docling`, `easyocr`, `torch`):** 기본 앱과 분리된 별도 VLM 환경에서 관리한다([VLM 통합 가이드](../../docs/vlm-integration.md)).
+
+### 5. 수동 설치 · 실행 (macOS / Linux / 개발자용)
+
+```bash
+UV_LINK_MODE=copy uv sync --locked --python 3.13
+cd prototype/frontend && npm ci && npm run build
+cd ../backend && ../../.venv/bin/python -m reportanchor
+```
+
+### 6. 레거시 RAG 데모 CLI (선택)
 
 기존 `v2` 단독 데모도 그대로 실행할 수 있다.
 
