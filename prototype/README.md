@@ -1,28 +1,52 @@
-# ReportAnchor 로컬 웹앱 프로토타입 v0.1
+# ReportAnchor 통합 로컬 웹앱 (`prototype/`)
 
-로컬 PC에서 근거 기반 보고서 검토 흐름(PDF 업로드 → 검색 → AI 초안 → 독립 검증 → 원문 하이라이트)을 확인하기 위한 **검증용 프로토타입**입니다. 제품 배포 구조는 [로컬 데몬 · 사내망 AI · DB·백업 아키텍처](../docs/local-daemon-and-deployment.md)를 따릅니다.
+로컬 PC에서 **PDF 보고서 업로드 → 한국어 검색 → 검증된 `[1][2]` 출처 답변 → PDF 원문 하이라이트 이동**까지 한 번에 실행하는 통합 로컬 웹앱입니다. 내부 분석·검증은 루트 `rag/` 엔진(`Workspace`, T-01/T-02/T-03)과 직접 연결되어 있습니다.
 
-## 포함 범위
+## 가장 쉬운 실행 방법 (원클릭)
 
-| 폴더 | 내용 |
-|---|---|
-| `backend/` | 단일 Python 로컬 데몬: FastAPI + uvicorn, SQLite WAL, PyMuPDF 파싱, Kiwi + BM25 검색, Ollama 연동 ([상세](backend/README.md)) |
-| `frontend/` | React 19 + TypeScript + Vite UI (빌드 결과 `frontend/dist`를 데몬이 `/`에서 제공) |
-| `start-local.ps1` | 원클릭 실행기 (필요 시 프론트엔드 빌드·`uv sync` 후 데몬 실행) |
+1. **Windows 탐색기에서** 저장소 루트의 **`start-reportanchor.bat`을 더블클릭**합니다.
+   - 최초 실행 시 루트 Python 3.13 가상환경(`uv sync --locked`)과 웹 화면(`dist`)을 자동 준비한 뒤 브라우저를 엽니다.
+   - 기본 주소는 `http://127.0.0.1:8765`이며, 다른 프로그램이 사용 중이면 자동으로 다음 빈 포트(`8766~8775`)를 선택합니다.
+2. **선택 설정(`.env`):** 클라우드 API 키나 사내 Ollama 서버 주소가 필요하면 루트의 [`.env.example`](../.env.example)을 `.env`로 복사해 값을 채우면 자동 로드됩니다.
+3. **바탕화면 바로가기 만들기 (선택):**
+   ```powershell
+   .\start-reportanchor.bat -CreateShortcut
+   ```
 
-## 실행 (리포 루트에서)
+### 터미널 옵션
 
 ```powershell
-.\prototype\start-local.ps1                  # http://127.0.0.1:8765, 브라우저 자동 열기
-.\prototype\start-local.ps1 -Port 8800 -NoBrowser
-.\prototype\start-local.ps1 -RebuildFrontend # UI 소스 변경 후 다시 빌드
+.\start-reportanchor.bat                     # 원클릭 실행 + 브라우저 자동 열기
+.\prototype\start-local.ps1 -NoBrowser       # 브라우저를 열지 않고 서버만 시작
+.\prototype\start-local.ps1 -Port 8800       # 특정 포트 지정
+.\prototype\start-local.ps1 -RebuildFrontend # UI 강제 재빌드 후 실행
 ```
 
-필요 도구: Python용 `uv`, Node.js(`npm`). 종료는 Ctrl+C.
+필요 도구: [`uv`](https://docs.astral.sh/uv/) (Python 3.13 자동 관리), Node.js(`npm`, UI 최초 빌드 또는 수정 시). 종료는 `Ctrl+C` 또는 창 닫기.
 
-## 테스트
+## 폴더 구성
+
+| 경로 | 역할 |
+|---|---|
+| `../start-reportanchor.bat` | Windows 탐색기 더블클릭용 루트 실행기 |
+| `start-local.ps1` | `.env` 로드 · 포트 충돌 자동 회피 · UI/Python 3.13 자동 준비 실행 스크립트 |
+| `backend/` | FastAPI 통합 입구·어댑터 (`rag_adapter.py` → 루트 `rag/ Workspace` 직접 연결, N-10 B안 라우터, P0-② 공개 필터 & H-02 보관) |
+| `frontend/` | React 19 + TypeScript + Vite M3 웹 UI (PDF 리더 + 위키형 `[1][2]` 챗봇) |
+
+## 개발자 테스트
 
 ```powershell
-cd prototype\backend;  .\.venv\Scripts\python.exe -m pytest -v   # 실제 Ollama 호출 없음
-cd prototype\frontend; npx tsc --noEmit; npm run build
+# 백엔드 통합 테스트 (루트 Python 3.13 .venv 사용, 외부 LLM 호출 없음)
+cd prototype\backend
+$env:PYTHONPATH = "."
+..\..\.venv\Scripts\python.exe -m pytest tests -v
+
+# 루트 RAG 엔진 회귀 테스트
+cd ..\..
+.\.venv\Scripts\python.exe -m unittest discover -s tests
+
+# 프론트엔드 타입 체크 및 빌드
+cd prototype\frontend
+npx tsc --noEmit
+npm run build
 ```

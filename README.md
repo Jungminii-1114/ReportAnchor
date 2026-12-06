@@ -77,13 +77,17 @@ uv sync --locked
 
 > On Windows where the `uv` cache (`C:`) and repository (`D:`) are on different drives, `UV_LINK_MODE=copy` avoids hardlink warnings. Heavy optional VLM/OCR dependencies (`docling`, `easyocr`, `torch`) stay isolated in a separate VLM environment (see [VLM integration guide](docs/vlm-integration.md)).
 
-### 2. Run the Integrated Local Web App (`prototype/`)
+### 2. One-Click Launch (Recommended on Windows)
+
+Double-click **`start-reportanchor.bat`** in Windows Explorer (or run it from the repository root):
 
 ```powershell
-.\prototype\start-local.ps1
+.\start-reportanchor.bat
 ```
 
-This builds/serves the React 19 UI and starts the FastAPI daemon on <http://127.0.0.1:8765>. See [prototype/README.md](prototype/README.md) for options (`-NoBrowser`, model configuration).
+- Automatically prepares the Python 3.13 environment (`uv sync --locked`) and React UI (`dist/`) when needed, loads an optional root `.env` (copy from `.env.example`), avoids port conflicts automatically (`8765` → `8766–8775`), and opens the browser once ready.
+- Optional desktop icon: `.\start-reportanchor.bat -CreateShortcut`
+- See [prototype/README.md](prototype/README.md) for terminal options (`-NoBrowser`, `-Port`, `-RebuildFrontend`).
 
 ### 3. Legacy RAG Demo CLI (Optional)
 

@@ -77,13 +77,17 @@ uv sync --locked
 
 > Windows에서 `uv` 캐시(`C:`)와 저장소(`D:`)가 서로 다른 드라이브에 있을 때 `UV_LINK_MODE=copy`를 지정하면 하드링크 경고 없이 설치된다. 무거운 선택형 VLM/OCR 의존성(`docling`, `easyocr`, `torch`)은 별도 VLM 환경으로 격리해 관리한다([VLM 통합 가이드](../../docs/vlm-integration.md)).
 
-### 2. 통합 로컬 웹앱 실행 (`prototype/`)
+### 2. 원클릭 실행 (Windows 권장)
+
+Windows 탐색기에서 리포 루트의 **`start-reportanchor.bat`을 더블클릭**하거나 터미널에서 실행한다.
 
 ```powershell
-.\prototype\start-local.ps1
+.\start-reportanchor.bat
 ```
 
-React 19 UI와 FastAPI 데몬을 <http://127.0.0.1:8765>에서 실행한다. 자세한 옵션(`-NoBrowser`, 모델 설정)은 [prototype/README.md](../../prototype/README.md)를 참고한다.
+- 최초 실행 시 루트 Python 3.13 환경(`uv sync --locked`)과 React 화면(`dist/`)을 자동 준비하고, 선택 `.env`(`.env.example` 참고)를 자동 로드하며, 포트 충돌 시 빈 포트(`8766~8775`)를 자동 선택해 브라우저를 연다.
+- 바탕화면 바로가기 생성(선택): `.\start-reportanchor.bat -CreateShortcut`
+- 상세 옵션(`-NoBrowser`, `-Port`, `-RebuildFrontend`)은 [prototype/README.md](../../prototype/README.md)를 참고한다.
 
 ### 3. 레거시 RAG 데모 CLI (선택)
 
