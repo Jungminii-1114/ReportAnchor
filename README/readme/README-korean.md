@@ -87,8 +87,10 @@ Ollama Cloud나 사내망 중앙 Ollama 서버를 쓴다면 루트의 `.env.exam
 
 ```powershell
 Copy-Item .env.example .env
-# .env 파일을 열어 OLLAMA_API_KEY 또는 REPORTANCHOR_ALLOWED_OLLAMA_HOSTS 입력
+# 사내 서버를 사용하려면 .env의 REPORTANCHOR_ALLOWED_OLLAMA_HOSTS에 주소 입력
 ```
+
+공개 자료로 Cloud를 실험할 때는 `REPORTANCHOR_ALLOW_CLOUD=1`과 `OLLAMA_API_KEY`를 설정한 뒤 웹 설정에서 Cloud를 선택한다. 최초 실행과 기본 추론 환경은 로컬이다.
 
 내 PC의 로컬 Ollama(`http://127.0.0.1:11434`)만 사용하거나 검색 전용 모드로 쓸 경우 이 단계는 건너뛰고 웹 화면 설정창에서 모델을 바로 고르면 된다.
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -23,7 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from . import router
-from .config import Settings
+from .config import Settings, is_cloud_model
 from .llm import ModelError, ModelManager
 from .model_bridge import ManagedChatClient
 from .public_view import (
@@ -37,6 +38,7 @@ if str(REPO_ROOT) not in sys.path:  # 루트 `rag`·`scripts` 패키지를 한 �
     sys.path.insert(0, str(REPO_ROOT))
 
 from rag.web.comparison_context import load_history  # noqa: E402
+from rag.web.conversation import is_followup, replace_question_year, year_followup  # noqa: E402
 from rag.web.workspace import Workspace  # noqa: E402
 from scripts.run_rag_demo import Demo  # noqa: E402
 
@@ -51,6 +53,8 @@ NO_MODEL_NO_DOCUMENT = ("AI 모델이 설정되지 않아 답변을 생성할 �
 UNAVAILABLE_DOCUMENT = "선택한 문서 중 사용할 수 없는 문서가 있습니다."
 UNEXPECTED_ERROR = "질문을 처리하지 못했습니다. 서버 실행 창을 확인하세요."
 ENGINE_EXPIRED = "작업 결과가 만료되었습니다. 다시 질문해 주세요."
+FOLLOWUP_CLARIFY = "어떤 항목을 이어서 확인할까요? 확인할 대상과 연도를 함께 적어 주세요."
+_QUERY_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
 
 
 def jsonable(value: Any) -> Any:
@@ -102,14 +106,42 @@ def render_page_png(path: Path, page_no: int, scale: float, highlight_bboxes: li
         return page.get_pixmap(matrix=pymupdf.Matrix(eff, eff), alpha=False).tobytes("png")
 
 
-def chunk_bboxes(demo: Any, chunk: dict[str, Any], page: int) -> list[list[float]]:
-    """청크 원문 구간이 놓인 PDF 블록 상자(해당 쪽만)."""
-    boxes = []
-    for span in chunk["source_spans"]:
-        locator = demo.blocks[span["block_id"]]["source_locator"]
+def t01_question(question: str, history: list[dict[str, str]], lookup: str | None) -> str | None:
+    """Turn an elliptical follow-up into a question the document engine can search."""
+    if not is_followup(question):
+        return question
+    prior = []
+    for turn in reversed(history):
+        route = turn.get("route")
+        if route in ("T-02", "T-03", "search"):
+            break
+        if route == "T-01" or (route is None and router.has_document_signal(turn["question"])):
+            prior.append(turn["question"])
+    if year := year_followup(question):
+        previous = next((item for item in prior if year_followup(item) is None), None)
+        if previous:
+            return replace_question_year(previous, year)
+        return question if re.fullmatch(r"\d{4}\s*년(?:도)?", question.strip()) else None
+    if prior and lookup:
+        current_numbers = set(_QUERY_NUMBER.findall(question))
+        allowed_numbers = current_numbers | set(_QUERY_NUMBER.findall(prior[0]))
+        if current_numbers <= set(_QUERY_NUMBER.findall(lookup)) <= allowed_numbers:
+            return lookup
+    return question
+
+
+def chunk_bboxes(demo: Any, chunk: dict[str, Any], page: int,
+                 block_ids: list[str] | None = None) -> list[list[float]]:
+    """Use cited blocks when available, including verified adjacent blocks in this document."""
+    if block_ids is None:
+        block_ids = [span["block_id"] for span in chunk["source_spans"]]
+    boxes = {}
+    for block_id in dict.fromkeys(block_ids):
+        locator = (demo.blocks.get(block_id) or {}).get("source_locator") or {}
         if locator.get("type") == "pdf_page_bbox" and locator.get("pdf_page") == page:
-            boxes.append(list(locator["bbox"]))
-    return boxes
+            box = list(locator["bbox"])
+            boxes[tuple(box)] = box
+    return list(boxes.values())
 
 
 def chunk_detail(demo: Any, chunk: dict[str, Any], document_id: str) -> dict[str, Any]:
@@ -133,15 +165,27 @@ def document_item(row: dict[str, Any]) -> dict[str, Any]:
     """Workspace 자료함 행 → 프론트 `DocumentItem`."""
     return {"document_id": row["id"], "document_version": row["version"], "title": row["title"],
             "active": row["active"], "page_count": row["page_count"], "chunk_count": row["chunk_count"],
-            "block_count": row.get("block_count"), "created_at": row.get("created_at")}
+            "block_count": row.get("block_count"), "created_at": row.get("created_at"),
+            "extractor": row.get("extractor") or "pymupdf", "ocr_pages": row.get("ocr_pages") or [],
+            "ocr_unavailable_pages": row.get("ocr_unavailable_pages") or [],
+            "extraction_notice": row.get("extraction_notice")}
 
 
 class RagAdapter:
     def __init__(self, settings: Settings, models: ModelManager):
         self.settings = settings
         self.models = models
-        self.workspace = Workspace(settings.data_dir / "library", Demo, pdf_python=sys.executable,
-                                   private_sink=self._capture, allow_cloud_comparison=True)
+        vlm_args = ["--run-ocr"]
+        if settings.pdf_extractor == "vlm" and settings.vlm_model:
+            if is_cloud_model(settings.vlm_model):
+                raise ValueError("REPORTANCHOR_VLM_MODEL에 로컬 모델을 지정하세요.")
+            vlm_args += ["--run-vlm", "--model", settings.vlm_model]
+        pdf_python = settings.vlm_python if settings.pdf_extractor == "vlm" else None
+        self.workspace = Workspace(settings.data_dir / "library", Demo, pdf_python=pdf_python or sys.executable,
+                                   extractor=settings.pdf_extractor, vlm_args=vlm_args, vlm_fallback=True,
+                                   ocr_language=settings.ocr_language, ocr_tessdata=settings.ocr_tessdata,
+                                   ingest_timeout=settings.ingest_timeout,
+                                   private_sink=self._capture, allow_cloud_comparison=settings.allow_cloud)
         self.pool = ThreadPoolExecutor(max_workers=settings.query_workers, thread_name_prefix="query")
         self.lock = threading.Lock()
         self.submission_lock = threading.Lock()  # 질의 접수와 모델 변경(409)을 직렬화한다
@@ -301,7 +345,8 @@ class RagAdapter:
         history = router.trim_history(payload.get("conversation_history", []), self.settings.context_turns,
                                       self.settings.context_chars)
         art["history_trimmed_turns"] = len(payload.get("conversation_history", [])) - len(history)
-        decision = self._route(job_id, question, [docs[key]["title"] for key in ids], cfg, nodes, history,
+        routed_question = t01_question(question, history, None) if year_followup(question) else None
+        decision = self._route(job_id, routed_question or question, [docs[key]["title"] for key in ids], cfg, nodes, history,
                                choice=bool(context and context.get("choice")))
         art["n10"] = decision.to_artifact() if isinstance(decision, router.RouteDecision) else None
         if isinstance(decision, ModelError):
@@ -324,6 +369,14 @@ class RagAdapter:
             return build_review(ref, mode, "error", summary="답변을 생성하지 못했습니다.", route=route,
                                 notice="AI 응답 없이 검색된 원문만 제공합니다." if searched["sources"] else None,
                                 sources=searched["sources"], answer=compose_text(NO_MODEL), error_message=NO_MODEL)
+        if decision.executed_tool == "T-01":
+            effective_question = t01_question(question, history, decision.lookup_question)
+            if effective_question is None:
+                return build_review(ref, mode, "clarification", summary=FOLLOWUP_CLARIFY,
+                                    route="needs_clarification", answer=compose_text(FOLLOWUP_CLARIFY))
+            if effective_question != question:
+                art["effective_question"] = effective_question
+            question = effective_question
         return self._run_tool(job_id, ref, mode, question, top_k, ids, docs, decision, context, nodes)
 
     def _search_review(self, ref: str, mode: str, question: str, top_k: int, ids: list[str], docs: dict,

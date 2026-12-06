@@ -38,6 +38,7 @@ export function ModelDialog({ config, onClose, onSave }: {
         <label><input type="radio" name="provider" checked={provider === 'local'} onChange={() => setProvider('local')} />로컬</label>
         <label><input type="radio" name="provider" checked={provider === 'cloud'} onChange={() => setProvider('cloud')} />클라우드</label>
       </fieldset>
+      {provider === 'cloud' && <p className="field">공개 자료 실험용입니다. 질문과 선택한 원문이 외부로 전송될 수 있습니다.</p>}
       <label className="field">모델명<input type="text" required maxLength={200} value={model} onChange={(event) => setModel(event.target.value)} /></label>
       <label className="field">서버 주소<input type="url" maxLength={300} value={addresses[provider]}
         placeholder={provider === 'local' ? 'http://127.0.0.1:11434' : 'https://ollama.com'}

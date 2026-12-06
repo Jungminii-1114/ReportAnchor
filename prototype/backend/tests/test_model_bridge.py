@@ -18,7 +18,7 @@ KEY = "mock-key-not-for-the-chat-client"
 
 @pytest.fixture
 def model_manager(tmp_path):
-    settings = Settings(data_dir=tmp_path, api_key=KEY, llm_timeout=123, autodetect_model=False)
+    settings = Settings(data_dir=tmp_path, api_key=KEY, allow_cloud=True, llm_timeout=123, autodetect_model=False)
     store = Store(settings.db_path)
     store.init()
     def unexpected_request(request):
@@ -114,3 +114,35 @@ def test_manager_retains_original_http_status(model_manager, status, code):
         model_manager.chat(MESSAGES, cfg=ModelConfig("cloud", CLOUD_BASE_URL, "mock"))
     assert (exc.value.code, exc.value.status_code) == (code, status)
     assert KEY not in str(exc.value)
+
+
+def test_cloud_requires_explicit_selection_and_development_opt_in(tmp_path):
+    store = Store(tmp_path / "models.db")
+    store.init()
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.path)
+        return httpx.Response(200, json={"models": [{"name": "remote:latest", "remote_host": "ollama.com"},
+                                                   {"name": "gemma4:cloud"}]})
+
+    settings = Settings(data_dir=tmp_path, api_key=KEY, allow_cloud=True)
+    manager = ModelManager(settings, store, httpx.MockTransport(handler))
+    manager.initialize()
+    assert manager.get() == ModelConfig("local", LOCAL_BASE_URL, "")
+    assert calls == ["/api/tags"]
+    manager.set("cloud", "mock-cloud", None)
+    manager.initialize()
+    assert manager.get().provider == "cloud"
+    settings.allow_cloud = False
+    manager.initialize()
+    assert manager.get().provider == "local"
+    with pytest.raises(PermissionError):
+        manager.set("cloud", "mock-cloud", None)
+    with pytest.raises(PermissionError):
+        manager.set("local", "gemma4:cloud", None)
+    with pytest.raises(PermissionError):
+        manager.set("local", "mock-cloud", CLOUD_BASE_URL)
+    with pytest.raises(ModelError, match="실행 모드"):
+        manager.chat(MESSAGES, cfg=ModelConfig("local", LOCAL_BASE_URL, "gpt-oss:120b-cloud"))
+    assert calls == ["/api/tags", "/api/tags"]

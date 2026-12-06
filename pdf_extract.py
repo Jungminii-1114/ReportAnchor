@@ -1,4 +1,4 @@
-"""PyMuPDF native-text demo. No OCR, VLM, or table-meaning verification."""
+"""Extract PDF blocks with original coordinates, optionally using local OCR on scanned pages."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import json
 import re
 import sys
 import unicodedata
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -108,6 +108,9 @@ def extract_pdf(
     pdf_path: str | Path,
     source_url: str | None = None,
     low_text_threshold: int = 50,
+    *,
+    ocr_language: str | None = None,
+    ocr_tessdata: str | None = None,
 ) -> PdfResult:
     """PDF를 한 번 열고 페이지 텍스트와 출처가 있는 블록을 함께 추출한다."""
     path = Path(pdf_path).expanduser().resolve()
@@ -129,15 +132,37 @@ def extract_pdf(
         manifest = build_manifest(path, document.page_count, source_url, document.metadata)
         pages: list[PageManifest] = []
         blocks: list[TextBlock] = []
+        tessdata = None
+        ocr_setup_failed = False
 
         for index, page in enumerate(document):
             page_number = index + 1  # 파일 페이지는 1부터 시작한다.
             textpage = page.get_textpage(flags=pymupdf.TEXTFLAGS_TEXT)
             text = page.get_text("text", textpage=textpage, sort=True)
-            char_count = len(text.strip())
-            status = "no_native_text" if not char_count else (
-                "low_text" if char_count < low_text_threshold else "native_text_extracted"
+            native_char_count = len(text.strip())
+            extraction_method = "native_text"
+            status = "no_native_text" if not native_char_count else (
+                "low_text" if native_char_count < low_text_threshold else "native_text_extracted"
             )
+            if ocr_language and not native_char_count and page.get_image_info():
+                if tessdata is None and not ocr_setup_failed:
+                    try:
+                        tessdata = Path(pymupdf.get_tessdata(ocr_tessdata))
+                        if not all((tessdata / f"{lang}.traineddata").is_file() for lang in ocr_language.split("+")):
+                            ocr_setup_failed = True
+                    except (OSError, RuntimeError):
+                        ocr_setup_failed = True
+                status = "ocr_unavailable"
+                if not ocr_setup_failed:
+                    try:
+                        textpage = page.get_textpage_ocr(flags=pymupdf.TEXTFLAGS_TEXT, language=ocr_language,
+                                                        dpi=200, full=True, tessdata=str(tessdata))
+                        text = page.get_text("text", textpage=textpage, sort=True)
+                        extraction_method = "ocr"
+                        status = "ocr_text_extracted" if text.strip() else "ocr_no_text"
+                    except (RuntimeError, ValueError):
+                        pass
+            char_count = len(text.strip())
             pages.append(PageManifest(
                 doc_id=manifest.doc_id,
                 version_sha256=manifest.version_sha256,
@@ -147,7 +172,8 @@ def extract_pdf(
                 text=text,
                 metadata={
                     "schema_version": SCHEMA_VERSION,
-                    "extraction_method": "native_text",
+                    "extraction_method": extraction_method,
+                    "native_char_count": native_char_count,
                     "extraction_status": status,
                     "verification_status": "unverified",
                     "needs_review": status != "native_text_extracted",
@@ -171,6 +197,7 @@ def extract_pdf(
                     block_index=block_index,
                     kind="text",
                     text=block_text,
+                    extraction_method=extraction_method,
                     source_locator={
                         "type": "pdf_page_bbox",
                         "pdf_page": page_number,
@@ -180,6 +207,8 @@ def extract_pdf(
                     },
                 ))
 
+    if ocr_language:
+        manifest = replace(manifest, metadata={**manifest.metadata, "extraction_method": "native_text_with_ocr_fallback"})
     return PdfResult(manifest, pages, blocks)
 
 
@@ -238,7 +267,8 @@ def save_result(
         "page_count": manifest.page_count,
         "block_count": len(result.blocks),
         "total_char_count": sum(page.char_count for page in result.pages),
-        "no_native_text_pages": [page.pdf_page for page in result.pages if not page.char_count],
+        "no_native_text_pages": [page.pdf_page for page in result.pages
+                                 if not page.metadata.get("native_char_count", page.char_count)],
         "low_text_pages": [
             page.pdf_page for page in result.pages
             if page.char_count and page.metadata["needs_review"]
@@ -248,7 +278,8 @@ def save_result(
         "split_pages": split_pages,
         "output_dir": str(output),
         "limitations": [
-            "native_text_only_no_ocr_or_vlm",
+            ("ocr_text_unverified" if any(block.extraction_method == "ocr" for block in result.blocks)
+             else "native_text_only_no_ocr_or_vlm"),
             "table_headers_units_and_reading_order_not_verified",
             "printed_page_labels_not_verified",
         ],

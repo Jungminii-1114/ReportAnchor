@@ -87,8 +87,10 @@ If you use Ollama Cloud or an intranet Ollama server, copy `.env.example` to `.e
 
 ```powershell
 Copy-Item .env.example .env
-# Edit .env and set OLLAMA_API_KEY or REPORTANCHOR_ALLOWED_OLLAMA_HOSTS
+# Edit .env and set REPORTANCHOR_ALLOWED_OLLAMA_HOSTS for an intranet server
 ```
+
+For public-document cloud experiments, set both `REPORTANCHOR_ALLOW_CLOUD=1` and `OLLAMA_API_KEY`, then select Cloud in Settings. Startup stays local unless a Cloud profile was explicitly saved and Cloud is allowed.
 
 If you use a local Ollama instance (`http://127.0.0.1:11434`) or search-only mode, you can skip this step and select your model inside the web app's Settings dialog.
 

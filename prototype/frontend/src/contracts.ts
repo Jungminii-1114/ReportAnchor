@@ -21,6 +21,10 @@ export interface DocumentItem {
   document_version?: string;
   chunk_count?: number;
   created_at?: string;
+  extractor?: string;
+  ocr_pages?: number[];
+  ocr_unavailable_pages?: number[];
+  extraction_notice?: string | null;
 }
 
 export interface DocumentDetail extends DocumentItem {
@@ -58,6 +62,7 @@ export interface SourceReference {
   document_version?: string;
   chunk_id: string;
   document_title?: string;
+  highlight_block_ids?: string[];
   pages?: number[];
   expanded_pages?: number[];
   page?: number;
@@ -164,7 +169,7 @@ export interface QueryRequest {
   mode: QueryMode;
   top_k: EvidenceLimit;
   request_ref: string;
-  conversation_history?: Array<{ question: string; answer: string }>;
+  conversation_history?: Array<{ question: string; answer: string; route?: string }>;
   comparison_context?: { turn: number; records: ComparisonMemory[]; choice?: string; baseline_year?: number | null };
 }
 

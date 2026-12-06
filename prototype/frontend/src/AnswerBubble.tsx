@@ -30,6 +30,7 @@ function citationSource(citation: Citation): SourceReference {
     chunk_id: citation.chunk_id,
     page: citation.page,
     quote: citation.quote,
+    highlight_block_ids: citation.highlight_block_ids,
   };
 }
 

@@ -11,6 +11,7 @@ export interface ReaderLocation {
   page: number;
   chunkId?: string;
   highlightAvailable?: boolean;
+  highlightBlockIds?: string[];
 }
 
 interface ReaderProps {
@@ -88,6 +89,9 @@ function DocumentDialog({ kind, item, viewer, onClose }: {
           <dl className="document-info">
             <dt>이름</dt><dd>{item.title}</dd>
             <dt>페이지</dt><dd>{result.count ?? item.page_count}쪽</dd>
+            {item.extraction_notice && <><dt>추출 상태</dt><dd>{item.extraction_notice}</dd></>}
+            {item.ocr_pages?.length ? <><dt>OCR</dt><dd>{item.ocr_pages.length}쪽 · 원문 대조 필요</dd></> : null}
+            {item.ocr_unavailable_pages?.length ? <><dt>OCR 미처리</dt><dd>{item.ocr_unavailable_pages.length}쪽</dd></> : null}
             {result.filename && <><dt>파일</dt><dd>{result.filename}</dd></>}
             {result.version && <><dt>버전</dt><dd className="meta">{result.version}</dd></>}
           </dl>}

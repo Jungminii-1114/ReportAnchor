@@ -24,7 +24,7 @@ CONTRA = "CONTRADICTED_MARKER"
 def env(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("ra")
     fake = FakeOllama()
-    settings = Settings(data_dir=tmp / "data", frontend_dist=tmp / "no-dist", port=8765, api_key=API_KEY,
+    settings = Settings(data_dir=tmp / "data", frontend_dist=tmp / "no-dist", port=8765, api_key=API_KEY, allow_cloud=True,
                         autodetect_model=False)
     app = create_app(settings, ollama_transport=httpx.MockTransport(fake))
     with TestClient(app, base_url=BASE) as client:
@@ -625,7 +625,7 @@ def test_query_history_reaches_only_n10(env, monkeypatch):
 
     monkeypatch.setattr(workspace, "submit_task", record)
     history = [{"question": f"이전질문카나리아 {i}", "answer": f"이전답변카나리아 {i}"} for i in range(12)]
-    question = "2024년"
+    question = "2024년 경상운영비를 알려줘"
     before = len(env["fake"].calls)
     review = run_query(env["client"], question=question, document_ids=[env["doc_id"]],
                        conversation_history=history, request_ref="req_fifo")

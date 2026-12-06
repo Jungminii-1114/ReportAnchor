@@ -5,18 +5,19 @@ export interface PdfViewerProps {
   documentId: string;
   page: number;
   chunkId?: string;
+  highlightBlockIds?: string[];
   highlight: boolean;
 }
 
-export function PdfViewer({ documentId, page, chunkId, highlight }: PdfViewerProps) {
+export function PdfViewer({ documentId, page, chunkId, highlight, highlightBlockIds }: PdfViewerProps) {
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{ key: string; url: string | null } | null>(null);
-  const key = JSON.stringify([documentId, page, chunkId, highlight, attempt]);
+  const key = JSON.stringify([documentId, page, chunkId, highlight, highlightBlockIds, attempt]);
 
   useEffect(() => {
     const controller = new AbortController();
     let url: string | undefined;
-    api.page(documentId, page, chunkId, highlight, controller.signal).then((image) => {
+    api.page(documentId, page, chunkId, highlight, controller.signal, highlightBlockIds).then((image) => {
       if (controller.signal.aborted) return;
       url = URL.createObjectURL(image);
       setResult({ key, url });
@@ -27,7 +28,7 @@ export function PdfViewer({ documentId, page, chunkId, highlight }: PdfViewerPro
       controller.abort();
       if (url) URL.revokeObjectURL(url);
     };
-  }, [documentId, page, chunkId, highlight, key]);
+  }, [documentId, page, chunkId, highlight, highlightBlockIds, key]);
 
   if (result?.key !== key) return <div className="paper-placeholder" role="status">지면 불러오는 중…</div>;
   if (!result.url) return <div className="paper-placeholder">

@@ -4,12 +4,26 @@
 
 | 단계 | 처리 |
 | --- | --- |
-| PDF 추출 | NW의 `run_pipeline.py`가 영역·원본 좌표·추출 결과를 보존한다. 기본 문서 업로드는 PyMuPDF이며 서버에서 `--extractor vlm`을 선택하면 통합 추출을 사용한다. |
+| PDF 추출 | NW의 `run_pipeline.py`가 영역·원본 좌표·추출 결과를 보존한다. 기존 데모는 기본으로 PyMuPDF를 사용하며 실행 시 `--extractor vlm`을 선택하면 통합 추출을 사용한다. |
 | 청킹·검색 | 선택 레코드를 같은 PDF SHA-256으로 연결하고, 검색 화면에서 NW 표·도식과 기본 PyMuPDF 청크를 함께 BM25로 검색한다. 웹 질의·정량 비교의 답변 후보는 원문 청크를 우선 조회하고, 보완 후보는 별도 결과로 표시한다. |
 | 근거 조회 | 페이지·블록·좌표·추출 검토 상태를 N-02와 웹에 전달한다. 기본 원문 청크를 확장할 때는 미검증 보완 블록을 섞지 않는다. |
 | 판정 | T-01·T-02의 주장과 T-03의 값이 미검증 보완 근거를 인용하면 확정을 보류한다. 답변 화면에서 해당 원문 후보로 이동해 확인할 수 있다. |
 
-## 통합 데모 열기
+## FastAPI·React 앱에서 PDF 추출 설정
+
+기본 `auto`는 PyMuPDF로 원문 텍스트를 추출하고, 원문 텍스트가 없는 이미지 지면만 로컬 Tesseract OCR로 처리한다. `kor+eng`에 해당하는 언어 데이터를 설치하고, 자동 탐색이 실패하면 `REPORTANCHOR_OCR_TESSDATA`에 `*.traineddata` 파일이 있는 폴더를 지정한다. OCR 청크는 검색할 수 있고 결과에 원문 대조 안내가 표시된다.
+
+표·그림에 NW 파이프라인을 적용하려면 루트 `.env`에 아래 값을 지정하고 앱을 다시 시작한다. `REPORTANCHOR_VLM_PYTHON`은 PyMuPDF·Docling·EasyOCR가 포함된 환경이며, 실행기는 기본 Python 환경을 준비한다.
+
+```dotenv
+REPORTANCHOR_PDF_EXTRACTOR=vlm
+REPORTANCHOR_VLM_PYTHON=/path/to/vlm-env/bin/python
+REPORTANCHOR_VLM_MODEL=qwen3-vl:4b
+```
+
+`REPORTANCHOR_VLM_MODEL`을 지정하면 NW 보완 모델은 로컬 Ollama(`127.0.0.1:11434`)에서 실행된다. 모델명을 생략하면 문서 분석과 선택적 OCR을 수행한다. 기본 제한은 auto에서 180초, NW에서 900초다. 필요하면 `REPORTANCHOR_INGEST_TIMEOUT`으로 바꾼다. 일부 영역의 VLM 추출이 실패하면 화면에 미완료 영역 수를 표시하고, NW 전체가 실패하면 기본 PDF 추출로 등록을 시도한다.
+
+## 기존 통합 데모 열기
 
 아래 명령은 이미 준비된 공개 KISTEP 샘플을 열고 새 PDF 업로드에도 NW 추출을 연결한다. 문서 이미지와 모델 입력은 로컬 Ollama로 보낸다. 먼저 `python3 scripts/setup_runtime.py`로 체크아웃 안에 Python 3.11의 `.venv`를 만든다. 이전 설치가 다른 폴더의 환경을 가리키는 링크라면 `--replace-links`를 추가한다. Docling과 EasyOCR 모델은 최초 실행 시 다운로드할 수 있다.
 

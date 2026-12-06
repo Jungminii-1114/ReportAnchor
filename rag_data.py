@@ -259,7 +259,7 @@ def build_chunks(document: ParsedDocument, config: ChunkingConfig | None = None)
                     "extraction_fingerprint": document.extraction_fingerprint,
                     "chunker_version": CHUNKER_VERSION, "config": asdict(config),
                     "source_spans": spans, "text": text}
-        chunks.append({"schema_version": CHUNK_SCHEMA,
+        chunk = {"schema_version": CHUNK_SCHEMA,
                        "chunk_id": manifest["doc_id"] + ":c_" + digest(identity)[:20],
                        "doc_id": manifest["doc_id"], "version_sha256": manifest["version_sha256"],
                        "document_title": manifest.get("document_title"),
@@ -272,7 +272,10 @@ def build_chunks(document: ParsedDocument, config: ChunkingConfig | None = None)
                        "char_count": len(text), "verification_status": "unverified",
                        "chunker_version": CHUNKER_VERSION, "chunking_config": asdict(config),
                        "extraction_fingerprint": document.extraction_fingerprint,
-                       "notes": sorted({note for u in units for note in u.notes})})
+                       "notes": sorted({note for u in units for note in u.notes})}
+        if any(u.block.get("extraction_method") == "ocr" for u in units):
+            chunk.update(review_required=True, text_origin="ocr")
+        chunks.append(chunk)
 
     for page in sorted(grouped):
         pending = []

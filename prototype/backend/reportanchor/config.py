@@ -11,7 +11,6 @@ PROTOTYPE_DIR = BACKEND_DIR.parent  # prototype/ (frontend/와 backend/를 함�
 
 LOCAL_BASE_URL = "http://127.0.0.1:11434"
 CLOUD_BASE_URL = "https://ollama.com"
-CLOUD_DEFAULT_MODEL = "deepseek-v4.1-flash"
 DEFAULT_ALLOWED_OLLAMA_HOSTS = (
     "http://127.0.0.1:11434",
     "http://localhost:11434",
@@ -27,6 +26,11 @@ DEV_UI_ORIGINS = (
 MAX_UPLOAD_BYTES = 30 * 1024 * 1024
 
 
+def is_cloud_model(model: str) -> bool:
+    tag = model.strip().casefold().rsplit("/", 1)[-1].partition(":")[2]
+    return tag == "cloud" or tag.endswith("-cloud")
+
+
 @dataclass
 class Settings:
     data_dir: Path = field(default_factory=lambda: BACKEND_DIR / ".data")
@@ -34,7 +38,14 @@ class Settings:
     port: int = 8765
     extra_allowed_ollama_hosts: tuple[str, ...] = ()
     api_key: str | None = None
+    allow_cloud: bool = False
     autodetect_model: bool = True
+    pdf_extractor: str = "auto"
+    ocr_language: str = "kor+eng"
+    ocr_tessdata: str | None = None
+    vlm_model: str | None = None
+    vlm_python: str | None = None
+    ingest_timeout: int = 180
     local_model: str | None = None
     llm_timeout: float = 120.0
     llm_think: bool = False  # False면 Ollama에 `think: false`를 보내 추론(thinking) 토큰 생성을 끈다
@@ -48,11 +59,20 @@ class Settings:
             h.strip() for h in os.environ.get("REPORTANCHOR_ALLOWED_OLLAMA_HOSTS", "").split(",") if h.strip()
         )
         data_dir = os.environ.get("REPORTANCHOR_DATA_DIR")
+        extractor = os.environ.get("REPORTANCHOR_PDF_EXTRACTOR", "auto").strip().lower()
+        ingest_timeout = 900 if extractor == "vlm" else 180
         return cls(
             data_dir=Path(data_dir) if data_dir else BACKEND_DIR / ".data",
             port=int(os.environ.get("REPORTANCHOR_PORT", "8765")),
             extra_allowed_ollama_hosts=extra,
             api_key=(os.environ.get("OLLAMA_API_KEY") or "").strip() or None,
+            allow_cloud=os.environ.get("REPORTANCHOR_ALLOW_CLOUD", "").strip().lower() in ("1", "true"),
+            pdf_extractor=extractor,
+            ocr_language=os.environ.get("REPORTANCHOR_OCR_LANGUAGE", "kor+eng").strip() or "kor+eng",
+            ocr_tessdata=(os.environ.get("REPORTANCHOR_OCR_TESSDATA") or "").strip() or None,
+            vlm_model=(os.environ.get("REPORTANCHOR_VLM_MODEL") or "").strip() or None,
+            vlm_python=(os.environ.get("REPORTANCHOR_VLM_PYTHON") or "").strip() or None,
+            ingest_timeout=int(os.environ.get("REPORTANCHOR_INGEST_TIMEOUT", str(ingest_timeout))),
             local_model=(os.environ.get("REPORTANCHOR_OLLAMA_MODEL") or "").strip() or None,
             llm_think=os.environ.get("REPORTANCHOR_OLLAMA_THINK", "").strip().lower() in ("1", "true"),
             context_turns=int(os.environ.get("REPORTANCHOR_CONTEXT_TURNS", "8")),

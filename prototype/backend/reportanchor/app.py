@@ -22,6 +22,7 @@ from starlette.datastructures import UploadFile
 from . import VERSION
 from .config import DEV_UI_ORIGINS, MAX_UPLOAD_BYTES, Settings
 from .llm import ModelManager
+from .public_view import MAX_CITATION_BLOCKS
 from .rag_adapter import MAX_ENGINE_TOP_K, RagAdapter, chunk_bboxes, chunk_detail, page_text, render_page_png
 from .store import Store
 
@@ -44,6 +45,7 @@ class ModelRequest(BaseModel):
 class HistoryTurn(BaseModel):
     question: str = Field(max_length=2000)
     answer: str = Field(max_length=4000)
+    route: str | None = Field(default=None, max_length=40)
 
 
 class ComparisonContext(BaseModel):
@@ -237,6 +239,8 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
         document_id: str,
         page: int,
         chunk_id: str | None = None,
+        citation_focus: bool = False,
+        highlight_block_id: list[str] | None = Query(default=None, max_length=MAX_CITATION_BLOCKS),
         highlight: int = Query(default=1, ge=0, le=1),
         scale: float = Query(default=1.5, ge=0.5, le=4.0),
     ) -> Response:
@@ -251,7 +255,8 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
             if chunk is None:
                 raise HTTPException(404, "청크를 찾을 수 없습니다.")
             if highlight:
-                bboxes = chunk_bboxes(demo, chunk, page)
+                block_ids = (highlight_block_id or []) if citation_focus else highlight_block_id
+                bboxes = chunk_bboxes(demo, chunk, page, block_ids)
         png = render_page_png(demo.pdf, page, scale, bboxes)
         return Response(png, media_type="image/png", headers={"Cache-Control": "private, max-age=300"})
 
@@ -294,7 +299,7 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
             raise HTTPException(400, "비활성 문서가 포함되어 있습니다.")
         payload = {"question": question, "document_ids": doc_ids, "mode": body.mode, "top_k": body.top_k,
                    "request_ref": body.request_ref or f"req_{uuid.uuid4().hex[:16]}",
-                   "conversation_history": [turn.model_dump() for turn in body.conversation_history],
+                   "conversation_history": [turn.model_dump(exclude_none=True) for turn in body.conversation_history],
                    "comparison_context": body.comparison_context.model_dump() if body.comparison_context else None}
         with rag.submission_lock:
             job_id = rag.submit_query(payload)

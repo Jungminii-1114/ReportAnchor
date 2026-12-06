@@ -35,7 +35,7 @@ class BlockingFake(FakeOllama):
 def env(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("adapter")
     fake = BlockingFake()
-    settings = Settings(data_dir=tmp / "data", frontend_dist=tmp / "no-dist", api_key=API_KEY, autodetect_model=False)
+    settings = Settings(data_dir=tmp / "data", frontend_dist=tmp / "no-dist", api_key=API_KEY, allow_cloud=True, autodetect_model=False)
     app = create_app(settings, ollama_transport=httpx.MockTransport(fake))
     with TestClient(app, base_url=BASE) as client:
         job = wait_job(client, client.post("/api/documents/upload",
@@ -72,7 +72,7 @@ def test_upload_lists_workspace_document_and_renders_highlighted_page(env):
     listed = client.get("/api/documents").json()["documents"]
     assert listed == [doc] and doc["document_id"].startswith("d_") and doc["page_count"] == 4
     assert set(doc) == {"document_id", "document_version", "title", "active", "page_count", "chunk_count",
-                        "block_count", "created_at"}
+                        "block_count", "created_at", "extractor", "ocr_pages", "ocr_unavailable_pages", "extraction_notice"}
     library = env["app"].state.ra.rag.workspace
     assert library.records[doc["document_id"]]["version"] == doc["document_version"]  # Workspace가 정본
     review = run_query(client, question="2025년 경상운영비", document_ids=[doc["document_id"]], mode="search")
@@ -374,7 +374,7 @@ def test_saved_cloud_setting_the_engine_rejects_does_not_block_startup(tmp_path)
     from reportanchor.store import Store
 
     host = "https://llm.example.com"
-    settings = Settings(data_dir=tmp_path / "data", frontend_dist=tmp_path / "none", api_key=API_KEY,
+    settings = Settings(data_dir=tmp_path / "data", frontend_dist=tmp_path / "none", api_key=API_KEY, allow_cloud=True,
                         autodetect_model=False, extra_allowed_ollama_hosts=(host,))
     settings.data_dir.mkdir(parents=True)
     store = Store(settings.db_path)
@@ -407,3 +407,154 @@ def test_spa_index_link_into_data_dir_is_not_served(tmp_path):
         for path in ("/", "/workspace/x"):
             r = client.get(path)
             assert r.status_code == 404 and "H02비공개카나리아" not in r.text
+
+
+def test_t01_year_followup_reaches_retrieval_with_previous_metric(env):
+    fake, client = env["fake"], env["client"]
+    doc_id = env["doc"]["document_id"]
+    first_question = "2024년 경상운영비는 얼마야?"
+    first = run_query(client, question=first_question, document_ids=[doc_id])
+    assert first["thread_status"] == "complete"
+    fake.claims = [("2025년 경상운영비는 4,566백만원이다.", True)]
+    before = len(fake.calls)
+    followup = run_query(client, question="그럼 2025년은?", document_ids=[doc_id], conversation_history=[
+        {"question": first_question, "answer": first["summary_text"], "route": "T-01"},
+        {"question": "고마워", "answer": "천만에요.", "route": "general_chat"},
+    ])
+    assert followup["thread_status"] == "complete" and "4,566" in followup["summary_text"]
+    calls = fake.calls[before:]
+    assert sum(call["kind"] == "N-10" for call in calls) == 1
+    assert calls[0]["body"]["messages"][-1]["content"].endswith("질문: 2025년 경상운영비는 얼마야?")
+    n04 = next(call for call in calls if call["kind"] == "N-04")
+    assert "2025년 경상운영비는 얼마야?" in n04["body"]["messages"][-1]["content"]
+    assert followup["answer"]["citations"][0]["page"] == 2
+
+
+def test_year_followup_without_subject_requests_clarification(env):
+    result = run_query(env["client"], question="그럼 2025년은?", document_ids=[env["doc"]["document_id"]])
+    assert result["thread_status"] == "clarification"
+    assert not result["sources"] and "어떤 항목" in result["summary_text"]
+
+
+def test_t03_one_verified_year_is_not_a_complete_comparison(env):
+    env["fake"].n10 = {"route": "T-03", "reason": "정량 비교"}
+    result = run_query(env["client"], question="2024년과 2026년 경상운영비를 비교해줘",
+                       document_ids=[env["doc"]["document_id"]])
+    assert result["thread_status"] == "partial"
+    assert "4,532" in result["summary_text"]
+    assert "2026년" not in result["summary_text"]
+    assert result["answer"]["notices"][0]["code"] == "comparison_withheld"
+    assert [citation["page"] for citation in result["answer"]["citations"]] == [1]
+
+
+def test_citation_focus_renders_only_selected_pdf_block(env):
+    import pymupdf
+
+    from reportanchor.rag_adapter import render_page_png
+
+    client = env["client"]
+    with pymupdf.open() as pdf:
+        page = pdf.new_page()
+        page.insert_text((72, 100), "Verified research funding", fontsize=14)
+        page.insert_text((72, 220), "Additional project notes", fontsize=14)
+        page = pdf.new_page()
+        page.insert_text((72, 100), "Other page", fontsize=14)
+        data = pdf.tobytes()
+    accepted = client.post("/api/documents/upload", files={"file": ("focus.pdf", data, "application/pdf")})
+    doc = wait_job(client, accepted.json()["job_id"])["result"]
+    doc_id = doc["document_id"]
+    demo = env["app"].state.ra.rag.demo(doc_id)
+    chunk = next(chunk for chunk in demo.chunks if len(chunk["source_block_ids"]) == 2)
+    first, _ = chunk["source_block_ids"]
+    other = next(block_id for block_id, block in demo.blocks.items() if block["pdf_page"] == 2)
+    path = f"/api/documents/{doc_id}/pages/1"
+    params = {"chunk_id": chunk["chunk_id"], "scale": 1}
+    plain = client.get(path, params={**params, "highlight": 0}).content
+    whole = client.get(path, params=params).content
+    focused = client.get(path, params={**params, "citation_focus": 1, "highlight_block_id": [first, other, first]})
+    expected = render_page_png(demo.pdf, 1, 1, [demo.blocks[first]["source_locator"]["bbox"]])
+    assert focused.content == expected and focused.content not in (plain, whole)
+    assert client.get(path, params={**params, "citation_focus": 1, "highlight_block_id": other}).content == plain
+    assert client.get(path, params={**params, "citation_focus": 1}).content == plain
+
+    env["fake"].claims = [("Verified research funding", True)]
+    review = run_query(client, question="What does the report say about research funding?", document_ids=[doc_id])
+    citation = review["answer"]["citations"][0]
+    assert citation["highlight_block_ids"] == [first]
+    assert citation["quote"].strip() == "Verified research funding"
+
+
+def _scanned_pdf():
+    import pymupdf
+
+    with pymupdf.open() as native, pymupdf.open() as scan:
+        page = native.new_page()
+        page.insert_text((72, 120), "RESEARCH TARGET 50", fontsize=30)
+        image = page.get_pixmap(matrix=pymupdf.Matrix(2, 2)).tobytes("png")
+        page = scan.new_page()
+        page.insert_image(page.rect, stream=image)
+        assert not page.get_text().strip()
+        return scan.tobytes()
+
+
+def test_scanned_pdf_is_searchable_with_local_ocr(tmp_path):
+    from pathlib import Path
+
+    import pymupdf
+
+    try:
+        tessdata = pymupdf.get_tessdata()
+    except RuntimeError:
+        pytest.skip("Tesseract language data not installed")
+    if not (Path(tessdata) / "eng.traineddata").is_file():
+        pytest.skip("Tesseract English language data not installed")
+
+    config = Settings(data_dir=tmp_path, autodetect_model=False, ocr_language="eng", ocr_tessdata=tessdata)
+    with TestClient(create_app(config), base_url=BASE) as client:
+        response = client.post("/api/documents/upload",
+                               files={"file": ("scan.pdf", _scanned_pdf(), "application/pdf")})
+        job = wait_job(client, response.json()["job_id"])
+        assert job["status"] == "completed", job
+        doc = job["result"]
+        assert doc["extractor"] == "pymupdf-ocr" and doc["ocr_pages"] == [1]
+        result = run_query(client, question="research target", document_ids=[doc["document_id"]], mode="search")
+        assert result["thread_status"] == "complete" and result["sources"][0]["pages"] == [1]
+        assert "TARGET 50" in result["sources"][0]["excerpt"]
+        assert result["answer"]["notices"][0]["code"] == "extraction_review_required"
+
+
+def test_missing_ocr_data_reports_requirement_and_keeps_native_uploads(tmp_path):
+    config = Settings(data_dir=tmp_path / "workspace", autodetect_model=False,
+                      ocr_tessdata=str(tmp_path / "missing-language-data"))
+    with TestClient(create_app(config), base_url=BASE) as client:
+        response = client.post("/api/documents/upload",
+                               files={"file": ("scan.pdf", _scanned_pdf(), "application/pdf")})
+        job = wait_job(client, response.json()["job_id"])
+        assert job["status"] == "error" and "Tesseract 언어 데이터" in job["error"]
+        assert not client.get("/api/documents").json()["documents"]
+        response = client.post("/api/documents/upload",
+                               files={"file": ("native.pdf", make_pdf(), "application/pdf")})
+        job = wait_job(client, response.json()["job_id"])
+        assert job["status"] == "completed" and job["result"]["extractor"] == "pymupdf"
+
+
+def test_nw_pipeline_timeout_registers_native_fallback(tmp_path, monkeypatch, capsys):
+    import subprocess
+    import sys
+
+    from scripts import ingest_uploaded_pdf
+
+    pdf = tmp_path / "native.pdf"
+    pdf.write_bytes(make_pdf())
+    monkeypatch.setattr(sys, "argv", ["ingest_uploaded_pdf", "--pdf", str(pdf), "--out", str(tmp_path / "result"),
+                                      "--extractor", "vlm", "--vlm-timeout", "1", "--vlm-fallback"])
+
+    def time_out(command, **kwargs):
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    monkeypatch.setattr(ingest_uploaded_pdf.subprocess, "run", time_out)
+    assert ingest_uploaded_pdf.main() == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["data"]["extractor"] == "pymupdf"
+    assert "VLM 전체 처리 시간이 초과" in report["data"]["extraction_notice"]
+    assert report["data"]["chunk_count"] > 0

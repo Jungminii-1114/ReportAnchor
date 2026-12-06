@@ -70,9 +70,14 @@ export const api = {
     body.append('file', file);
     return json<JobAccepted>('/documents/upload', { method: 'POST', body, signal });
   },
-  async page(id: string, page: number, chunkId: string | undefined, highlight: boolean, signal: AbortSignal) {
+  async page(id: string, page: number, chunkId: string | undefined, highlight: boolean, signal: AbortSignal,
+    highlightBlockIds?: string[]) {
     const params = new URLSearchParams({ highlight: highlight ? '1' : '0', scale: '1.5' });
     if (chunkId) params.set('chunk_id', chunkId);
+    if (highlight && highlightBlockIds !== undefined) {
+      params.set('citation_focus', '1');
+      highlightBlockIds.forEach((id) => params.append('highlight_block_id', id));
+    }
     const response = await checkedFetch(`${documentPath(id)}/pages/${page}?${params}`, { signal });
     const image = await response.blob();
     if (image.type !== 'image/png' || image.size === 0) throw new Error('Invalid page image');

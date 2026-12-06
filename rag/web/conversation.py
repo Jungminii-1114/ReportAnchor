@@ -43,6 +43,22 @@ def evidence_question(query):
     return None
 
 
+def year_followup(query):
+    """Read the requested year from a question that only supplies a year."""
+    match = _YEAR_ONLY.fullmatch(query.strip())
+    return match[1] if match else None
+
+
+def replace_question_year(question, year):
+    """Recover a single-year question from an earlier standalone question."""
+    years = _YEAR.findall(question)
+    if len(years) == 1:
+        return _YEAR.sub(year + "년", question)
+    if not years and not re.search(r"작년|올해|내년|전년|다음\s*해|당해", question):
+        return f"{year}년 {question}"
+    return None
+
+
 def is_followup(query):
     """Whether the question leaves out a subject that only the previous turn supplies."""
     text = query.strip()

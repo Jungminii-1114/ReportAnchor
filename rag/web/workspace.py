@@ -61,6 +61,7 @@ class Workspace:
     def __init__(self, directory: Path, factory, *, seed=None, seed_paths=None,
                  pdf_python=None, context_config=None, draft_node=None,
                  extractor="pymupdf", vlm_args=None, ingest_timeout=180,
+                 ocr_language="kor+eng", ocr_tessdata=None, vlm_fallback=False,
                  private_sink=None, allow_cloud_comparison: bool = False):
         self.directory = Path(directory).resolve()
         # private_sink(request_ref, kind, state): 검증 직전 원본 상태를 공개 jobs 밖에 보관하는 선택 훅.
@@ -69,10 +70,13 @@ class Workspace:
         self.directory.mkdir(parents=True, exist_ok=True)
         self.factory = factory
         self.pdf_python = str(pdf_python) if pdf_python else None
-        if extractor not in ("pymupdf", "vlm"):
+        if extractor not in ("pymupdf", "auto", "vlm"):
             raise ValueError("추출기는 pymupdf 또는 vlm이어야 합니다.")
         self.extractor = extractor
         self.vlm_args = list(vlm_args or [])
+        self.ocr_language = ocr_language
+        self.ocr_tessdata = ocr_tessdata
+        self.vlm_fallback = vlm_fallback
         self.ingest_timeout = ingest_timeout
         self.context_config = context_config or ContextExpansionConfig()
         self.draft_node = draft_node
@@ -159,7 +163,8 @@ class Workspace:
     @staticmethod
     def _public(row):
         fields = ("id", "kind", "title", "active", "doc_id", "version", "page_count", "chunk_count", "block_count",
-                  "created_at", "no_native_text_pages", "extractor", "review_chunks")
+                  "created_at", "no_native_text_pages", "extractor", "review_chunks",
+                  "ocr_pages", "ocr_unavailable_pages", "extraction_notice")
         return {key: deepcopy(row[key]) for key in fields if key in row}
 
     def _record(self, key, *, active=True):
@@ -302,7 +307,16 @@ class Workspace:
             if self.extractor == "vlm":
                 command += [f"--vlm-arg={value}" for value in self.vlm_args]
                 command += ["--vlm-timeout", str(self.ingest_timeout)]
-            process = subprocess.run(command, capture_output=True, timeout=self.ingest_timeout + 60)
+            use_vlm_fallback = self.extractor == "vlm" and self.vlm_fallback
+            if use_vlm_fallback:
+                command.append("--vlm-fallback")
+            if self.extractor == "auto" or use_vlm_fallback:
+                command += ["--ocr-language", self.ocr_language]
+                if self.ocr_tessdata:
+                    command += ["--ocr-tessdata", self.ocr_tessdata]
+            # NW가 전체 제한에 도달해도 로컬 OCR/기본 색인을 만들 시간이 필요하다.
+            fallback_window = 180 if use_vlm_fallback else 0
+            process = subprocess.run(command, capture_output=True, timeout=self.ingest_timeout + fallback_window + 60)
             try:
                 report = json.loads(process.stdout)
             except (ValueError, UnicodeError):
@@ -330,7 +344,9 @@ class Workspace:
                     created_at=self._now(), doc_id=data["doc_id"], version=version,
                     page_count=data["page_count"], chunk_count=data["chunk_count"], block_count=data["block_count"],
                     no_native_text_pages=data["no_native_text_pages"],
-                    extractor=data.get("extractor", "pymupdf"), review_chunks=data.get("review_chunks", 0))
+                    extractor=data.get("extractor", "pymupdf"), review_chunks=data.get("review_chunks", 0),
+                    ocr_pages=data.get("ocr_pages", []), ocr_unavailable_pages=data.get("ocr_unavailable_pages", []),
+                    extraction_notice=data.get("extraction_notice"))
                 self.records[doc_key] = row
                 try:
                     self.demo(doc_key)

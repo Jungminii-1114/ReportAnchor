@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from .config import CLOUD_BASE_URL, CLOUD_DEFAULT_MODEL, DEFAULT_ALLOWED_OLLAMA_HOSTS, LOCAL_BASE_URL, Settings
+from .config import CLOUD_BASE_URL, DEFAULT_ALLOWED_OLLAMA_HOSTS, LOCAL_BASE_URL, Settings, is_cloud_model
 from .store import Store
 
 
@@ -75,6 +75,11 @@ class ModelManager:
         except ValueError:
             return False
 
+    def _provider_allowed(self, provider: str, origin: str, model: str) -> bool:
+        if provider == "cloud":
+            return self.settings.allow_cloud
+        return provider == "local" and origin != CLOUD_BASE_URL and not is_cloud_model(model)
+
     def get(self) -> ModelConfig:
         with self._lock:
             return ModelConfig(**asdict(self._cfg))
@@ -82,6 +87,8 @@ class ModelManager:
     def enabled(self, cfg: ModelConfig | None = None) -> bool:
         cfg = cfg or self.get()
         if not cfg.model or not self.is_allowed(cfg.base_url):
+            return False
+        if not self._provider_allowed(cfg.provider, normalize_origin(cfg.base_url), cfg.model):
             return False
         return cfg.provider == "local" or bool(self.settings.api_key)
 
@@ -102,6 +109,8 @@ class ModelManager:
         origin = normalize_origin(url)  # 형식 오류는 ValueError
         if origin not in self.allowed:
             raise PermissionError("허용 주소 목록(Allowlist)에 없는 AI 서버 주소입니다.")
+        if not self._provider_allowed(provider, origin, model):
+            raise PermissionError("로컬 서버를 선택하세요. Cloud는 공개 자료용 설정을 켜고 별도로 선택해야 합니다.")
         cfg = ModelConfig(provider, origin, model.strip())
         self.store.put_setting("model", asdict(cfg))  # 저장에 성공한 뒤에만 실행 설정을 바꾼다
         with self._lock:
@@ -113,21 +122,15 @@ class ModelManager:
         if isinstance(saved, dict):
             try:
                 cfg = ModelConfig(str(saved["provider"]), normalize_origin(str(saved["base_url"])), str(saved["model"]))
-                if cfg.provider in ("local", "cloud") and cfg.base_url in self.allowed:
+                if cfg.base_url in self.allowed and self._provider_allowed(cfg.provider, cfg.base_url, cfg.model):
                     with self._lock:
                         self._cfg = cfg
                     return
             except (KeyError, ValueError):
                 pass
-        if not self.settings.autodetect_model:
-            return
-        local_model = self._probe_local()
-        if local_model:
-            cfg = ModelConfig("local", LOCAL_BASE_URL, local_model)
-        elif self.settings.api_key:
-            cfg = ModelConfig("cloud", CLOUD_BASE_URL, CLOUD_DEFAULT_MODEL)
-        else:
-            cfg = ModelConfig("local", LOCAL_BASE_URL, self.settings.local_model or "")
+        local_model = self._probe_local() if self.settings.autodetect_model else None
+        model = local_model or self.settings.local_model or ""
+        cfg = ModelConfig("local", LOCAL_BASE_URL, model if not is_cloud_model(model) else "")
         with self._lock:
             self._cfg = cfg
 
@@ -137,11 +140,13 @@ class ModelManager:
                 r = c.get(LOCAL_BASE_URL + "/api/tags")
             if r.status_code != 200:
                 return None
-            names = [m.get("name") for m in r.json().get("models", []) if isinstance(m, dict) and m.get("name")]
+            names = [item["name"] for item in r.json().get("models", [])
+                     if isinstance(item, dict) and isinstance(item.get("name"), str)
+                     and not (item.get("remote_model") or item.get("remote_host") or is_cloud_model(item["name"]))]
         except (httpx.HTTPError, ValueError):
             return None
-        if self.settings.local_model:
-            return self.settings.local_model if (not names or self.settings.local_model in names) else None
+        if self.settings.local_model in names:
+            return self.settings.local_model
         return names[0] if names else None
 
     # ---- 호출 ----
@@ -155,8 +160,8 @@ class ModelManager:
             origin = normalize_origin(cfg.base_url)
         except ValueError:
             raise ModelError("blocked", "허용되지 않은 AI 서버 주소입니다.") from None
-        if origin not in self.allowed:
-            raise ModelError("blocked", "허용되지 않은 AI 서버 주소입니다.")
+        if origin not in self.allowed or not self._provider_allowed(cfg.provider, origin, cfg.model):
+            raise ModelError("blocked", "허용되지 않은 AI 서버 주소 또는 실행 모드입니다.")
         payload: dict[str, Any] = {"model": cfg.model, "messages": messages, "stream": False}
         if not self.settings.llm_think:
             # 추론형 모델의 사고(thinking) 토큰 폭주를 막는다(실측: N-03 108초 → 수 초).

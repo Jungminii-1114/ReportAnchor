@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import re
+import unicodedata
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any, Literal
 
@@ -170,11 +172,14 @@ def unconfirmed_item(claim_id: str, refs: list[str], reason_code: str) -> dict:
     }
 
 
+MAX_CITATION_BLOCKS = 32
+
+
 class CitationRegistry:
     def __init__(self, ev_by_id: dict[str, dict], docs: dict):
         self._evidence = ev_by_id
         self._docs = docs
-        self._by_key: dict[tuple[str, int, str], Citation] = {}
+        self._by_key: dict[tuple[str, int, str, tuple[str, ...]], Citation] = {}
 
     def numbers(self, refs: list[str]) -> list[int]:
         numbers: dict[int, None] = {}
@@ -183,14 +188,15 @@ class CitationRegistry:
             if ev is None:
                 continue
             document_id, page, chunk_id = ev["document_id"], ev["pages"][0], ev["chunk_id"]
-            key = (document_id, page, chunk_id)
+            blocks = list(dict.fromkeys(ref["block_id"] for ref in ev["source_refs"]))[:MAX_CITATION_BLOCKS]
+            key = (document_id, page, chunk_id, tuple(sorted(blocks)))
             citation = self._by_key.get(key)
             if citation is None:
                 citation = Citation(
                     n=len(self._by_key) + 1, document_id=document_id, document_version=ev["document_version"],
                     title=self._docs[document_id]["title"], chunk_id=chunk_id, page=page,
                     quote=ev["chunk_text"][:EXCERPT_CHARS],
-                    highlight_block_ids=list(dict.fromkeys(ref["block_id"] for ref in ev["source_refs"])),
+                    highlight_block_ids=blocks,
                 )
                 self._by_key[key] = citation
             numbers[citation.n] = None
@@ -293,10 +299,14 @@ def _evidence_entry(source: dict, docs: dict) -> dict | None:
     if (not isinstance(chunk_id, str) or key not in docs or not pages
             or source.get("summary_passage") or source.get("reported_change") is not None):
         return None
-    spans = [*(source.get("source_spans") or []), *(source.get("context_source_spans") or [])]
+    spans = source.get("source_spans") or source.get("context_source_spans") or []
+    with_text = [*(source.get("context_source_spans") or []), *spans]
     return {
+        "block_texts": {s["block_id"]: s["text"] for s in with_text
+                        if isinstance(s.get("block_id"), str) and isinstance(s.get("text"), str)},
         "chunk_id": chunk_id, "document_id": key, "document_version": docs[key]["document_version"],
         "pages": pages, "chunk_text": source.get("text") or "", "expanded_pages": [],
+        "review_required": source.get("review_required", False),
         "source_refs": [{"block_id": s["block_id"]} for s in spans if isinstance(s.get("block_id"), str)],
     }
 
@@ -311,7 +321,58 @@ def evidence_index(sources: list[dict], docs: dict) -> dict[str, dict]:
     return index
 
 
-def located_refs(verified_sources: list[dict] | None, refs: list[str], evidence: dict[str, dict]) -> list[str]:
+_HIGHLIGHT_YEAR = re.compile(r"(?<!\d)(?:\d{4}|[’'‘]\d{2})\s*년(?:도)?")
+_HIGHLIGHT_NUMBER = re.compile(r"\d+(?:,\d{3})*(?:\.\d+)?")
+_HIGHLIGHT_WORD = re.compile(r"[^\W\d_]{2,}")
+_HIGHLIGHT_ENDING = re.compile(r"(?:입니다|이다|에서|으로|은|는|이|가|을|를|의)$")
+
+
+def _citation_signature(text: str) -> tuple[set[str], set[str], set[str]]:
+    normalized = unicodedata.normalize("NFKC", text).casefold()
+    years = {re.sub(r"\D", "", year) for year in _HIGHLIGHT_YEAR.findall(normalized)}
+    years = {f"20{year}" if len(year) == 2 else year for year in years}
+    body = _HIGHLIGHT_YEAR.sub(" ", normalized)
+    amounts = {amount.replace(",", "") for amount in _HIGHLIGHT_NUMBER.findall(body)}
+    words = {_HIGHLIGHT_ENDING.sub("", word) for word in _HIGHLIGHT_WORD.findall(body)}
+    return years, amounts, {word for word in words if len(word) >= 2}
+
+
+def _focused_blocks(refs: list[dict], texts: dict[str, str], claim_text: str) -> list[str]:
+    """Choose display boxes within verified evidence, without changing the verdict."""
+    anchored = list(dict.fromkeys(ref["block_id"] for ref in refs if ref.get("verified_anchor") is True))
+    if anchored:
+        return anchored
+    block_ids = list(dict.fromkeys(ref["block_id"] for ref in refs))
+    if len(block_ids) <= 1 or not claim_text:
+        return block_ids[:1]
+
+    years, amounts, words = _citation_signature(claim_text)
+    ranked = []
+    for block_id in block_ids:
+        text = texts.get(block_id, "")
+        block_years, block_amounts, _ = _citation_signature(text)
+        compact = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text).casefold())
+        term_score = sum(min(len(word), 6) for word in words if word in compact)
+        if years and block_years and not years & block_years:
+            continue
+        matches = amounts & block_amounts
+        if (amounts and matches) or (not amounts and term_score):
+            ranked.append((block_id, matches, term_score + 3 * len(years & block_years)))
+    ranked.sort(key=lambda item: (len(item[1]), item[2]), reverse=True)
+    if not amounts:
+        return [item[0] for item in ranked[:1]]
+    selected, covered = [], set()
+    for block_id, matches, _ in ranked:
+        if matches - covered:
+            selected.append(block_id)
+            covered.update(matches)
+            if len(selected) == 3 or covered == amounts:
+                break
+    return selected
+
+
+def located_refs(verified_sources: list[dict] | None, refs: list[str], evidence: dict[str, dict],
+                 claim_text: str = "") -> list[str]:
     """검증 단계가 확인한 원문 위치(source_refs의 PDF 쪽·블록)로 각주 근거 키를 만든다.
 
     청크가 여러 쪽에 걸쳐도 각주는 실제로 확인된 쪽을 가리킨다. 위치 정보가 없으면 청크 첫 쪽을 쓴다.
@@ -322,15 +383,18 @@ def located_refs(verified_sources: list[dict] | None, refs: list[str], evidence:
         base = evidence.get(chunk_id) if isinstance(chunk_id, str) else None
         if base is None:
             continue
-        by_page: dict[int, list[str]] = {}
+        by_page: dict[int, list[dict]] = {}
         for ref in source.get("source_refs") or []:
             page = (ref.get("source_locator") or {}).get("pdf_page") if isinstance(ref, dict) else None
             if type(page) is int and page >= 1 and isinstance(ref.get("block_id"), str):
-                by_page.setdefault(page, []).append(ref["block_id"])
-        for page, blocks in sorted(by_page.items()):
-            key = f"{chunk_id}@{page}"
-            evidence.setdefault(key, {**base, "pages": [page],
-                                      "source_refs": [{"block_id": block} for block in dict.fromkeys(blocks)]})
+                by_page.setdefault(page, []).append(ref)
+        for page, spans in sorted(by_page.items()):
+            texts = base.get("block_texts") or {}
+            blocks = _focused_blocks(spans, texts, claim_text)
+            key = f"{chunk_id}@{page}:{tuple(sorted(blocks))!r}"
+            excerpt = "\n".join(texts.get(block, "") for block in blocks).strip()
+            evidence.setdefault(key, {**base, "pages": [page], "chunk_text": excerpt or base["chunk_text"],
+                                      "source_refs": [{"block_id": block} for block in blocks]})
             keys.append(key)
         if not by_page:
             keys.append(chunk_id)
@@ -352,10 +416,14 @@ def review_sources(evidence: list[dict], docs: dict) -> list[dict]:
 def project_search(result: dict, docs: dict) -> dict:
     evidence = evidence_index(result.get("sources") or [], docs)
     used = list(evidence.values())
+    answer = compose_search(used, docs)
+    if any(entry["review_required"] for entry in used):
+        answer.notices.append(AnswerNotice(code="extraction_review_required",
+                                           text="OCR·VLM 추출 결과는 원문과 대조해 주세요."))
     return {"status": "complete" if used else "insufficient",
             "summary": f"관련 원문 {len(used)}건을 찾았습니다." if used else "선택한 문서에서 관련 원문을 찾지 못했습니다.",
             "notice": None if used else "검색어를 바꾸거나 다른 문서를 선택해 보세요.",
-            "sources": review_sources(used, docs), "answer": compose_search(used, docs)}
+            "sources": review_sources(used, docs), "answer": answer}
 
 
 def _norm(text: str) -> str:
@@ -382,7 +450,7 @@ def project_t01(result: dict, docs: dict, rejected_texts: frozenset[str] = froze
             continue
         verified.append({"claim_id": claim["claim_id"], "claim_text": claim["claim_text"], "verdict": "supported",
                          "reason": None, "evidence_refs": refs})
-        cite_refs[claim["claim_id"]] = located_refs(claim.get("sources"), refs, evidence)
+        cite_refs[claim["claim_id"]] = located_refs(claim.get("sources"), refs, evidence, claim["claim_text"])
     for number, item in enumerate(workflow["unconfirmed_items"], 1):
         if item["reason_code"] == "scope_limited":
             notices.append(AnswerNotice(code="scope_limited", text=SCOPE_LIMITED_NOTICE))
@@ -442,7 +510,7 @@ def project_t02(result: dict, docs: dict, labels: dict[str, str] | None = None) 
                 text = condition.get("verified_claim_text")
                 detail = text if isinstance(text, str) and text.strip() else None
                 refs = located_refs(condition.get("sources"),
-                                    [ref for ref in condition["evidence_refs"] if ref in evidence], evidence)
+                                    [ref for ref in condition["evidence_refs"] if ref in evidence], evidence, detail or label)
             counts[verdict] += 1
             items.append(ChecklistItem(label=label.strip(), verdict=verdict, detail=detail,
                                        cite=registry.numbers(refs)))
@@ -503,12 +571,14 @@ def project_t03(result: dict, docs: dict) -> dict:
     metric = spec.get("metric") or ""
     values = {value["target_id"]: value for value in comparison.get("verified_values") or []}
     parts: list[tuple[str, list[str]]] = []
+    displayed_targets: set[str] = set()
     for target_id, target in targets.items():
         value = values.get(target_id)
         if value and value.get("raw_value_text"):
             label, raw, unit = target["period"]["label"], value["raw_value_text"], value.get("raw_unit")
             if unit and not raw.rstrip(")").endswith(unit):  # 단위가 표 머리글에만 있는 값
                 raw += unit
+            displayed_targets.add(target_id)
             parts.append((f"{label} {metric}{_topic(metric)} {raw}입니다.",
                           [chunk_for[target_id]] if target_id in chunk_for else []))
     computed = [calc for calc in comparison.get("calculations") or [] if calc.get("status") == "computed"]
@@ -533,11 +603,16 @@ def project_t03(result: dict, docs: dict) -> dict:
         status = "clarification"
     elif outcome == "unsupported_comparison":
         status = "unsupported"
-    elif parts and len(computed) >= len(spec.get("operations") or []):  # 요청한 계산을 모두 마쳤거나 나란히 보기
+    elif (engine_status == "success" and outcome in (None, "comparison_confirmed")
+          and bool(targets) and displayed_targets == targets.keys()
+          and set(spec.get("operations") or []) <= {calc["operation"] for calc in computed}):
         status = "complete"
     elif parts:
         status = "partial"
-        notices.append(AnswerNotice(code="comparison_withheld", text=COMPARISON_WITHHELD_NOTICE))
+        missing = [target["period"]["label"] for key, target in targets.items() if key not in displayed_targets]
+        text = (f"{', '.join(missing)} 값은 원문에서 확인하지 못했습니다. 확인된 값만 표시합니다."
+                if missing else COMPARISON_WITHHELD_NOTICE)
+        notices.append(AnswerNotice(code="comparison_withheld", text=text))
     else:
         status = "insufficient"
     if any(not change.get("matches", True) for change in comparison.get("reported_changes") or []):

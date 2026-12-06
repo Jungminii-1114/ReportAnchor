@@ -33,6 +33,7 @@ function conversationHistory(turns: Turn[], scopeKey: string): NonNullable<Query
     return {
       question: Array.from(question).slice(0, 2000).join(''),
       answer: Array.from(answer).slice(0, 4000).join(''),
+      route: review.mode === 'search' ? 'search' : review.route ?? undefined,
     };
   });
 }
@@ -128,7 +129,8 @@ export default function App() {
       return;
     }
     setHighlight(true);
-    navigate({ documentId: source.document_id, page, chunkId: source.chunk_id, highlightAvailable: hasHighlight });
+    navigate({ documentId: source.document_id, page, chunkId: source.chunk_id,
+      highlightBlockIds: source.highlight_block_ids, highlightAvailable: hasHighlight });
   }
 
   function select(id: string, checked: boolean) {
@@ -199,6 +201,9 @@ export default function App() {
         for (const item of newlyAvailable) next.add(item.document_id);
         return next;
       });
+      for (const item of newlyAvailable) {
+        if (item.extraction_notice) errors.push(item.extraction_notice);
+      }
       if (newlyAvailable[0]) open(newlyAvailable[0]);
     } catch (error) {
       if (!signal.aborted) errors.push(apiErrorText(error, '자료 목록을 새로 불러오지 못했습니다.'));
