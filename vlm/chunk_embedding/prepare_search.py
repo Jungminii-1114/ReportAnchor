@@ -4,12 +4,14 @@ import collections
 import copy
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import shutil
 import unicodedata
+from source_anchors import SourceAnchors
 
-VERSION='readable-search/5-split-row-context'
+VERSION='readable-search/9-contiguous-original-spans'
 def read(path):
     return [json.loads(x) for x in Path(path).read_text(encoding='utf-8-sig').splitlines() if x.strip()]
 def write(path,rows):
@@ -26,13 +28,14 @@ def parse(text):
 
 class SearchUnit(str):
     """Readable table content with context that must survive length splitting."""
-    def __new__(cls, context, body, layout='form_row'):
+    def __new__(cls, context, body, layout='form_row', cell_lines=()):
         context=clean_context(context)
         value=(context+'\n'+body).strip() if context else body.strip()
         obj=super().__new__(cls,value)
         obj.context=context
         obj.body=body
         obj.layout=layout
+        obj.cell_lines=list(cell_lines)
         return obj
 
 def clean_context(text):
@@ -41,9 +44,13 @@ def clean_context(text):
 def normalized_cells(obj):
     """Accept stored canonical cells, Docling cells, and VLM table-cell items."""
     raw=obj.get('cells')
-    if raw is None:raw=obj.get('table_cells')
+    field='cells'
+    if raw is None:
+        raw=obj.get('table_cells')
+        field='table_cells'
     if raw is None and isinstance(obj.get('items'),list):
-        raw=[i for i in obj['items'] if isinstance(i,dict) and i.get('type')!='table' and
+        raw=[dict(i, _pointer=f'/items/{index}') for index,i in enumerate(obj['items'])
+             if isinstance(i,dict) and i.get('type')!='table' and
              ((isinstance(i.get('rows'),list) and isinstance(i.get('columns'),list)) or
               (isinstance(i.get('row_range'),list) and isinstance(i.get('column_range'),list)) or
               ('row' in i and ('col' in i or 'column' in i)))]
@@ -53,18 +60,22 @@ def normalized_cells(obj):
             if isinstance(row,dict) and isinstance(row.get('cells'),list):
                 for ci,cell in enumerate(row['cells']):
                     copy_cell=dict(cell);copy_cell.setdefault('row',row.get('row_index',ri))
-                    copy_cell.setdefault('col',cell.get('column_index',ci));raw.append(copy_cell)
+                    copy_cell.setdefault('col',cell.get('column_index',ci))
+                    copy_cell['_pointer']=f'/rows/{ri}/cells/{ci}'
+                    raw.append(copy_cell)
         if not raw and all(isinstance(row,list) for row in obj['rows']):
             header_rows=obj.get('header_rows',[])
             matrix=[*header_rows,*obj['rows']]
-            raw=[{'row':ri,'col':ci,'text':str(value),'header':ri<len(header_rows)}
+            raw=[{'row':ri,'col':ci,'text':str(value),'header':ri<len(header_rows),
+                  '_pointer': f'/header_rows/{ri}/{ci}' if ri<len(header_rows)
+                  else f'/rows/{ri-len(header_rows)}/{ci}'}
                  for ri,row in enumerate(matrix) for ci,value in enumerate(row)]
     if not raw and isinstance(obj.get('data'),list) and all(isinstance(row,list) for row in obj['data']):
-        raw=[{'row':ri,'col':ci,'text':str(value),'header':False}
+        raw=[{'row':ri,'col':ci,'text':str(value),'header':False,'_pointer':f'/data/{ri}/{ci}'}
              for ri,row in enumerate(obj['data']) for ci,value in enumerate(row)]
     if not raw:return []
     cells=[]
-    for c in raw:
+    for index,c in enumerate(raw):
         text=str(c.get('text',''))
         if 'rows' in c and 'columns' in c:
             rows,cols=c['rows'],c['columns']
@@ -83,12 +94,56 @@ def normalized_cells(obj):
                 or min(*rows,*cols)<0 or rows[1]<=rows[0] or cols[1]<=cols[0]):
             raise ValueError('표 셀의 행·열 범위가 잘못됐습니다.')
         cells.append({'rows':list(rows),'columns':list(cols),'text':text,
+            'pointer':c.get('_pointer',f'/{field}/{index}'),
+            'bbox_pdf_pt':c.get('bbox_pdf_pt'), 'bbox_origin':c.get('bbox_origin'),
+            'source_ref':c.get('source_ref'), 'source_cell_index':c.get('source_cell_index'),
             'split_row_context':copy.deepcopy(c.get('split_row_context')),
             'header':bool(c.get('header',c.get('is_header',c.get('column_header',c.get('role')=='column_header'))))})
     return cells
 
 def cells_in_row(cells,row):
     return sorted((c for c in cells if c['rows'][0]<=row<c['rows'][1]),key=lambda c:c['columns'][0])
+
+
+def cell_reference(cell):
+    ref={'json_pointer':cell['pointer'], 'row_range':cell['rows'], 'column_range':cell['columns']}
+    for key in ('source_ref','source_cell_index'):
+        if cell.get(key) is not None:
+            ref[key]=cell[key]
+    box=cell.get('bbox_pdf_pt')
+    if (isinstance(box,(list,tuple)) and len(box)==4
+            and all(type(v) in (int,float) and math.isfinite(v) for v in box)
+            and box[0]<box[2] and box[1]<box[3]):
+        ref['bbox_pdf_pt']=list(box)
+        if cell.get('bbox_origin'):
+            ref['bbox_origin']=cell['bbox_origin']
+    return ref
+
+
+def cell_context(cell, cells, labels=()):
+    # Use containment, never a header from an adjacent panel or an arbitrary year
+    # for a cell that spans multiple leaf columns.
+    col0,col1=cell['columns']
+    headers=sorted((h for h in cells if h['header'] and h['rows'][1]<=cell['rows'][0]
+                    and h['columns'][0]<=col0 and col1<=h['columns'][1] and clean(h['text'])),
+                   key=lambda h:(h['rows'][0],h['columns'][0],-h['columns'][1]))
+    row_context=next((label['split_row_context'] for label in labels if label.get('split_row_context')),None)
+    row_sources=[label for label in labels if label is not cell]
+    if row_context:
+        by_index={c['source_cell_index']:c for c in cells if c.get('source_cell_index') is not None}
+        path=row_context.get('path_source_cell_indices',[])
+        if path and all(index in by_index for index in path):
+            row_sources=[by_index[index] for index in path]
+    return {
+        'value':clean(cell['text']),
+        'row_header_path':unique(row_context.get('path_texts',[]) if row_context else
+                                 (clean(label['text']) for label in labels if label is not cell)),
+        'column_header_path':unique(clean(h['text']) for h in headers),
+        'source_cell':cell_reference(cell),
+        'row_header_sources':[cell_reference(label) for label in row_sources],
+        'column_header_sources':[cell_reference(h) for h in headers],
+        **({'split_row_context':row_context} if row_context else {}),
+    }
 
 def form_shape(cells):
     """Distinguish form rows from true column-header matrices using span layout."""
@@ -116,24 +171,32 @@ def form_units(cells,caption):
         if not row or not any(c['rows'][0]==rownum for c in row):continue
         first=row[0]
         if first['columns'][0]!=0 or len(clean(first['text']))>120:
-            units.append(SearchUnit(caption or '', '\n'.join(c['text'] for c in row)))
+            units.append(SearchUnit(caption or '', '\n'.join(c['text'] for c in row),
+                                    cell_lines=[(c['text'],cell_context(c,cells)) for c in row]))
             continue
         labels=[clean(first['text'])];payload=row[1:]
+        label_cells=[first]
         # An odd payload begins with a shared row field before repeated key/value pairs.
         if len(payload)>=3 and len(payload)%2==1 and len(clean(payload[0]['text']))<=60:
-            labels.append(clean(payload.pop(0)['text']))
+            label_cells.append(payload.pop(0))
+            labels.append(clean(label_cells[-1]['text']))
         context='\n'.join(x for x in [caption,' / '.join(unique(labels))] if x)
         if not payload:
-            units.append(SearchUnit(caption or '',first['text']));continue
+            units.append(SearchUnit(caption or '',first['text'],
+                                    cell_lines=[(first['text'],cell_context(first,cells))]))
+            continue
         if len(payload)%2==0 and all(0<len(clean(payload[i]['text']))<=60 for i in range(0,len(payload),2)):
-            pairs=[(clean(payload[i]['text']),payload[i+1]['text']) for i in range(0,len(payload),2)]
+            pairs=[(clean(k['text']),v['text'],cell_context(v,cells,[*label_cells,k]))
+                   for k,v in zip(payload[::2],payload[1::2])]
             if len(pairs)==1:
-                key,value=pairs[0]
-                units.append(SearchUnit(context+' / '+key,value))
+                key,value,refs=pairs[0]
+                units.append(SearchUnit(context+' / '+key,value,cell_lines=[(value,refs)]))
             else:
-                units.append(SearchUnit(context,'\n'.join(k+': '+clean(v) for k,v in pairs)))
+                lines=[(k+': '+clean(v),refs) for k,v,refs in pairs]
+                units.append(SearchUnit(context,'\n'.join(line for line,_ in lines),cell_lines=lines))
         else:
-            units.append(SearchUnit(context,'\n'.join(c['text'] for c in payload)))
+            units.append(SearchUnit(context,'\n'.join(c['text'] for c in payload),
+                         cell_lines=[(c['text'],cell_context(c,cells,label_cells)) for c in payload]))
     return units
 
 def grouped_row_units(cells):
@@ -160,8 +223,12 @@ def grouped_row_units(cells):
                      if i>0 and v and len(v)<=80 and
                      row[i]['rows']==[rownum,rownum+1]]
         if not identifiers:continue
-        body=[k+': '+v for k,v in pairs if v and k+': '+v not in identifiers]
-        units.append(SearchUnit('\n'.join(identifiers),'\n'.join(body),layout='grouped_row'))
+        body=[(k+': '+v,cell_context(c,cells,row[:1])) for (k,v),c in zip(pairs,row)
+              if v and k+': '+v not in identifiers]
+        identity_cells=[(k+': '+v,cell_context(c,cells,row[:1])) for (k,v),c in zip(pairs,row)
+                        if k+': '+v in identifiers]
+        units.append(SearchUnit('\n'.join(identifiers),'\n'.join(line for line,_ in body),
+                                layout='grouped_row',cell_lines=identity_cells+body))
     return units
 
 def table_units(obj):
@@ -173,9 +240,6 @@ def table_units(obj):
     is_form,caption=form_shape(cells)
     if is_form:return form_units(cells,caption)
     ncols=max(c['columns'][1] for c in cells)
-    def at(row,col):
-        return unique(clean(c['text']) for c in cells if c['rows'][0]<=row<c['rows'][1]
-                      and c['columns'][0]<=col<c['columns'][1])
     # A side-by-side table has its own row-label axis in each panel.
     # Only explicit label headers establish a new axis; do not infer it from values.
     label_cols={0}
@@ -191,11 +255,21 @@ def table_units(obj):
         lines=[]
         for c in sorted(cells,key=lambda c:(c['rows'][0],c['columns'][0])):
             if c.get('header') or not c['columns'][0]<=col<c['columns'][1]:continue
-            labels=at(c['rows'][0],label_col)
+            label_cells=[label for label in cells_in_row(cells,c['rows'][0])
+                         if label['columns'][0]<=label_col<label['columns'][1]]
+            labels=unique(clean(label['text']) for label in label_cells)
             value=clean(c.get('text'))
-            if value:lines.append((' / '.join(labels)+': ' if labels else '')+value)
-        if lines:units.append(SearchUnit(' / '.join(headers) or '열','\n'.join(unique(lines)),layout='column_matrix'))
-    return units or [SearchUnit('','\n'.join(unique(clean(c.get('text')) for c in cells)),layout='cell_text')]
+            if value:
+                line=(' / '.join(labels)+': ' if labels else '')+value
+                body_labels=[label for label in label_cells if not label['header'] and clean(label['text'])]
+                lines.append((line,cell_context(c,cells,body_labels if len(body_labels)==1 else ())))
+        if lines:
+            units.append(SearchUnit(' / '.join(headers) or '열','\n'.join(unique(line for line,_ in lines)),
+                                    layout='column_matrix',cell_lines=lines))
+    if units:
+        return units
+    lines=[(clean(c['text']),cell_context(c,cells)) for c in cells if clean(c['text'])]
+    return [SearchUnit('','\n'.join(unique(line for line,_ in lines)),layout='cell_text',cell_lines=lines)]
 
 
 def split_context_units(cells):
@@ -227,8 +301,11 @@ def split_context_units(cells):
             headers=unique(clean(h['text']) for h in cells if h['header']
                            and h['columns'][0]<=c['columns'][0]<h['columns'][1]
                            and h['columns']!=[left,right])
-            if clean(c['text']):lines.append((' / '.join(headers) or '열')+': '+clean(c['text']))
-        unit=SearchUnit(context,'\n'.join(lines) if lines else clean(label['text']),layout='split_row_context')
+            if clean(c['text']):
+                line=(' / '.join(headers) or '열')+': '+clean(c['text'])
+                lines.append((line,cell_context(c,cells,[label])))
+        unit=SearchUnit(context,'\n'.join(line for line,_ in lines) if lines else clean(label['text']),
+                        layout='split_row_context',cell_lines=lines)
         unit.row_context=copy.deepcopy(ctx)
         units.append(unit)
     expected=[id(c) for c in cells if not c['header'] and clean(c['text'])]
@@ -242,13 +319,13 @@ def explicit_table_rows(obj):
     items=obj.get('items',[])
     if not any(isinstance(x,dict) and x.get('type')=='table_row' for x in items):return None
     headers={};units=[];columns={};generation=0
-    for item in items:
+    for item_index,item in enumerate(items):
         if not isinstance(item,dict):continue
         side=clean(item.get('side',''))
         cells=item.get('cells')
         if item.get('type')=='table_header' and isinstance(cells,list):
             generation+=1
-            headers[side]=(generation,[clean(x) for x in cells])
+            headers[side]=(generation,[clean(x) for x in cells],item_index)
         elif item.get('type')=='table_row' and isinstance(cells,list) and cells:
             values=[clean(x) for x in cells];entry=headers.get(side)
             header=entry[1] if entry else None
@@ -257,14 +334,22 @@ def explicit_table_rows(obj):
                 for ci,(title,value) in enumerate(zip(header[1:],values[1:]),1):
                     if value:
                         context=' / '.join(x for x in [side,title] if x)
-                        columns.setdefault((entry[0],ci,context),[]).append(label+': '+value)
+                        refs={
+                            'value':value, 'row_header_path':unique([label]),
+                            'column_header_path':unique([side,title]),
+                            'source_cell':{'json_pointer':f'/items/{item_index}/cells/{ci}'},
+                            'row_header_sources':[{'json_pointer':f'/items/{item_index}/cells/0'}],
+                            'column_header_sources':[{'json_pointer':f'/items/{entry[2]}/cells/{ci}'}],
+                        }
+                        columns.setdefault((entry[0],ci,context),[]).append((label+': '+value,refs))
             else:
                 # Preserve unbound rows without inventing a year/column relationship.
                 units.append(SearchUnit(side,' / '.join(values),layout='unbound_table_row'))
         elif item.get('type') not in {'table_header','table_superheader','table_row'}:
             lines=item_lines(item)
             if lines:units.append('\n'.join(lines))
-    units.extend(SearchUnit(context,'\n'.join(lines),layout='explicit_table_row')
+    units.extend(SearchUnit(context,'\n'.join(line for line,_ in lines),
+                            layout='explicit_table_row',cell_lines=lines)
                  for (_,_,context),lines in columns.items())
     return units
 
@@ -302,9 +387,12 @@ def readable_units(obj):
     items=obj['items']
     if any(isinstance(x,dict) and x.get('type')=='table' for x in items):
         units=[]
-        for item in items:
+        for index,item in enumerate(items):
             if isinstance(item,dict) and item.get('type')=='table':
-                units.extend(readable_units(item))
+                for unit in readable_units(item):
+                    if isinstance(unit,SearchUnit):
+                        unit.table_pointer=f'/items/{index}'+getattr(unit,'table_pointer','')
+                    units.append(unit)
             else:
                 lines=item_lines(item)
                 if lines:units.append('\n'.join(lines))
@@ -377,11 +465,60 @@ def table_above_context(record, records):
             candidates.append((bottom, 'unit', other, label))
         elif re.fullmatch(r"[❍○◦]\s*[가-힣A-Za-z].{0,79}", label):
             candidates.append((bottom, 'title', other, label))
+        elif re.fullmatch(r'(?:\d+[).]|[가-힣][.)])\s*\S.{0,79}',label):
+            candidates.append((bottom, 'numbered_title', other, label))
     context = {}
     for bottom, kind, other, label in sorted(candidates, key=lambda item: item[0], reverse=True):
         if bottom >= boundary:
             context.setdefault(kind, (other, label))
     return context
+
+
+def projected_table_context(record, unit, piece, role, variant_id, nearby):
+    """Export facts scoped to this projection and pointers into its saved extraction.
+
+    Character spans continue to address the projected text for N-02. Cell
+    pointers address the parsed extraction JSON within the named source field.
+    """
+    body_lines={clean(line) for line in piece.splitlines()}
+    facts=[copy.deepcopy(fact) for line,fact in unit.cell_lines
+           if clean(line) and all(clean(part) in body_lines for part in line.splitlines() if clean(part))]
+    raw = {'file':'source_records.jsonl','block_id':record['block_id'],'field':'primary_text'}
+    if role=='alternative':
+        index=next(i for i,alt in enumerate(record['source_alternatives']) if alt['block_id']==variant_id)
+        raw.update(field='text', alternative_index=index, alternative_block_id=variant_id)
+    table_pointer=getattr(unit,'table_pointer','')
+    raw['table_json_pointer']=table_pointer
+    # These pointers address parsed primary/alternative extraction JSON, not
+    # offsets in the rendered search sentence and not a verified PDF quotation.
+    for fact in facts:
+        for key in ('source_cell','row_header_sources','column_header_sources'):
+            values=fact.get(key,[])
+            if isinstance(values,dict):values=[values]
+            for ref in values:
+                ref.update(source_record=copy.deepcopy(raw),
+                           original_block_id=record['block_id'])
+                if 'json_pointer' in ref:
+                    ref['json_pointer']=table_pointer+ref['json_pointer']
+    refs=unique([record.get('source_ref'),*record.get('source_refs',[])])
+    physical_ref=refs[0] if len(refs)==1 and not table_pointer else None
+    table_id=(f"{record['doc_id']}:p{record['pdf_page']:04d}:{physical_ref}"
+              if physical_ref else record['block_id']+table_pointer)
+    result={'table_id':table_id, 'pdf_page':record['pdf_page'],
+            'verification_status':'unverified', 'source_record':raw,
+            'cells':facts}
+    if physical_ref:
+        result['source_ref']=physical_ref
+    title=nearby.get('title') or nearby.get('numbered_title')
+    if title:
+        title_record,result['title']=title
+        result['title_source']={'block_id':title_record['block_id'],'bbox_pdf_pt':title_record['bbox']}
+    if 'unit' in nearby:
+        unit_record,raw_unit=nearby['unit']
+        result['unit']=re.sub(r'^[（(]?\s*단위\s*[:：]\s*','',raw_unit).rstrip('）)').strip()
+        result['unit_source']={'block_id':unit_record['block_id'],'bbox_pdf_pt':unit_record['bbox'],
+                               'text':raw_unit}
+    return result
 
 
 def same_line_labels(record,records):
@@ -410,26 +547,31 @@ def pack_native(chunks,max_chars):
     for c in chunks:
         eligible=lambda x:(x['search_projection']['role']=='primary' and
                           x['search_projection']['source_kind']=='text' and x['search_projection']['plain_text'])
-        if result and eligible(c) and eligible(result[-1]) and c['pdf_pages']==result[-1]['pdf_pages'] and len(c['text'])+len(result[-1]['text'])+1<=max_chars:
+        if (result and eligible(c) and eligible(result[-1]) and c['pdf_pages']==result[-1]['pdf_pages']
+                and len(c['text'])+len(result[-1]['text'])+1<=max_chars
+                and len(c['search_text'])+len(result[-1]['search_text'])+1<=max_chars):
             prev=result[-1]
             prev['text']+='\n'+c['text'];prev['search_text']+='\n'+c['search_text'];prev['char_count']=len(prev['text'])
-            for key in ('source_block_ids','source_spans','source_record_ids','block_reviews','source_locators','structured_source_refs'):
+            for key in ('source_block_ids','source_spans','source_record_ids','block_reviews','source_locators','structured_source_refs','original_source_spans'):
                 prev[key]+=c[key]
             prev['review_required']=prev['review_required'] or c['review_required']
             if prev['review_required']:prev['answer_policy']='cite_with_uncertainty_do_not_resolve_conflicts'
-            prev['chunk_id']=prev['doc_id']+':packed_'+hashlib.sha256((''.join(prev['source_block_ids'])).encode()).hexdigest()[:20]
+            prev['chunk_id']=prev['doc_id']+':packed_'+hashlib.sha256(
+                json.dumps(prev['source_spans'],sort_keys=True).encode()).hexdigest()[:20]
             prev['search_projection']['variant_source_block_ids']+=c['search_projection']['variant_source_block_ids']
         else:result.append(copy.deepcopy(c))
     return result
 
 
-def prepare(folder,output,max_chars=1000):
+def prepare(folder,output,max_chars=1000,max_source_chars=4000):
     root=Path(folder).resolve();out=Path(output).resolve()
     if out==root or (out.exists() and any(out.iterdir())):
         raise ValueError('새 빈 output 폴더를 지정하세요.')
     records=read(root/'source_records.jsonl')
     manifest=json.loads((root/'manifest.json').read_text(encoding='utf-8-sig'))
     original_blocks={b['block_id']:b for b in read(root/'blocks.jsonl')}
+    input_blocks=copy.deepcopy(original_blocks)
+    anchors=SourceAnchors(records,original_blocks)
     chunks=[];blocks=[];by_page=collections.defaultdict(list);unrendered=[]
     for r in records:
         primary=r.get('primary_text')
@@ -442,10 +584,14 @@ def prepare(folder,output,max_chars=1000):
         contexts=nearby_headings(r,records) if obj is not None else []
         table_context = table_above_context(r, records) if r['kind'] == 'table' and obj is not None else {}
         contributors = linked + [entry[0] for entry in table_context.values()]
+        contributors = list({x['block_id']:x for x in contributors}.values())
         prefix=manifest['document_title']+'\n'
         if 'title' in table_context:
             contexts = []
             prefix += '표 소제목: ' + table_context['title'][1] + '\n'
+        elif 'numbered_title' in table_context:
+            contexts = []
+            prefix += '표 소제목: ' + table_context['numbered_title'][1] + '\n'
         elif contexts:
             prefix += '관련 페이지 제목: ' + ' / '.join(x[1] for x in contexts) + '\n'
         if 'unit' in table_context:
@@ -477,9 +623,11 @@ def prepare(folder,output,max_chars=1000):
                 for piece in paragraphs(unit,max(100,max_chars-len(prefix))):
                     text=(prefix+piece).strip()
                     # Identical alternatives remain in raw records, but need no duplicate vector.
-                    if text in seen:continue
-                    seen.add(text)
-                    bid=r['block_id']+':search_'+hashlib.sha256((role+variant_id+text).encode()).hexdigest()[:16]
+                    table_pointer=getattr(unit,'table_pointer','')
+                    identity=(table_pointer,text)
+                    if identity in seen:continue
+                    seen.add(identity)
+                    bid=r['block_id']+':search_'+hashlib.sha256((role+variant_id+table_pointer+text).encode()).hexdigest()[:16]
                     block=copy.deepcopy(origin)
                     block.update(block_id=bid,block_index=len(blocks),text=text,
                                  source_record_ref={'file':'source_records.jsonl','block_id':r['block_id']},
@@ -509,6 +657,7 @@ def prepare(folder,output,max_chars=1000):
                         'block_reviews':[{'block_id':bid,'review_required':r['review_required'],
                                          'review_reasons':r.get('review_reasons',[]),'answer_policy':r['answer_policy']}],
                         'source_record_ids':[r['block_id']],'source_records_file':'source_records.jsonl',
+                        'original_source_spans':[],
                         'source_locators':copy.deepcopy(origin.get('source_components',[])),
                         'structured_source_refs':[{'file':'source_records.jsonl','block_id':r['block_id']}],
                         'search_projection':{'version':VERSION,'role':role,'source_kind':r['kind'],
@@ -517,6 +666,10 @@ def prepare(folder,output,max_chars=1000):
                         'text_origin':'readable_projection_not_verbatim_pdf_quote'}
                     if hasattr(unit,'row_context'):
                         chunk['search_projection']['split_row_context']=copy.deepcopy(unit.row_context)
+                    if isinstance(unit,SearchUnit):
+                        structured_context=projected_table_context(r,unit,piece,role,variant_id,table_context)
+                        chunk['table_id']=structured_context['table_id']
+                        chunk['table_context']=structured_context
                     if contributors:
                         chunk['source_spans'][0]['source_locator']=copy.deepcopy(block['source_locator'])
                         chunk['source_locators']=copy.deepcopy(block['source_components'])
@@ -530,21 +683,61 @@ def prepare(folder,output,max_chars=1000):
                             chunk['search_projection']['same_line_context_record_ids']=[x['block_id'] for x in linked]
                         if table_context:
                             chunk['search_projection']['table_context_record_ids'] = {
-                                kind: entry[0]['block_id'] for kind, entry in table_context.items()}
-                    chunks.append(chunk)
-    chunks=pack_native(chunks,max_chars)
+                                kind: entry[0]['block_id'] for kind, entry in table_context.items()
+                                }
+                    for source_id in dict.fromkeys(chunk['source_record_ids']):
+                        raw_block=original_blocks[source_id]
+                        chunk['original_source_spans'].append({
+                            'file':'original_blocks.jsonl', 'block_id':source_id,
+                            'pdf_page':r['pdf_page'], 'start_char':0,
+                            'end_char':len(raw_block['text']),
+                            'source_locator':copy.deepcopy(raw_block['source_locator']),
+                            'scope':'source_block_context_not_rendered_text_alignment'})
+                    chunks.extend(anchors.anchor(chunk,piece,max_source_chars))
+    # Do not pack independent source windows: the unchanged N-02 contract
+    # requires each chunk to reconstruct from a contiguous page region.
+    unique_chunks={}
+    identical_chunks=0
+    for chunk in chunks:
+        key=chunk['chunk_id']
+        if key in unique_chunks:
+            if unique_chunks[key]!=chunk:
+                raise ValueError('Conflicting chunks share an original-source ID: '+key)
+            identical_chunks+=1
+        else:
+            unique_chunks[key]=chunk
+    chunks=list(unique_chunks.values())
     out.mkdir(parents=True)
     shutil.copyfile(root/'source_records.jsonl',out/'source_records.jsonl')
+    shutil.copyfile(root/'blocks.jsonl',out/'original_blocks.jsonl')
     manifest=copy.deepcopy(manifest);manifest.setdefault('metadata',{})['search_projection_version']=VERSION
     (out/'manifest.json').write_text(json.dumps(manifest,ensure_ascii=False,indent=2),encoding='utf-8')
-    write(out/'blocks.jsonl',blocks);write(out/'chunks.jsonl',chunks)
-    write(out/'pages.jsonl',[{'doc_id':manifest['doc_id'],'version_sha256':manifest['version_sha256'],
-        'pdf_page':p,'text':'\n'.join(by_page[p]),'char_count':len('\n'.join(by_page[p]).strip()),'text_origin':VERSION} for p in range(1,manifest['page_count']+1)])
+    # The canonical source inventory is never replaced with search projections.
+    write(out/'blocks.jsonl',list(original_blocks.values()))
+    write(out/'search_projection_blocks.jsonl',blocks)
+    write(out/'chunks.jsonl',chunks)
+    if (root/'pages.jsonl').is_file():
+        shutil.copyfile(root/'pages.jsonl',out/'pages.jsonl')
+    else:
+        source_pages=collections.defaultdict(list)
+        for b in original_blocks.values():source_pages[b['pdf_page']].append(b['text'])
+        write(out/'pages.jsonl',[{'doc_id':manifest['doc_id'],'version_sha256':manifest['version_sha256'],
+            'pdf_page':p,'text':'\n'.join(source_pages[p]),'char_count':len('\n'.join(source_pages[p]))}
+            for p in range(1,manifest['page_count']+1)])
     report={'version':VERSION,'source_records':len(records),'chunks':len(chunks),
         'primary_chunks':sum(c['search_projection']['role']=='primary' for c in chunks),
         'alternative_chunks':sum(c['search_projection']['role']=='alternative' for c in chunks),
         'review_chunks':sum(c['review_required'] for c in chunks),
         'source_records_byte_identical':(root/'source_records.jsonl').read_bytes()==(out/'source_records.jsonl').read_bytes(),
+        'original_blocks_byte_identical':(root/'blocks.jsonl').read_bytes()==(out/'original_blocks.jsonl').read_bytes(),
+        'source_span_contract':'text reconstructs from original blocks; readable projection retained in search_text',
+        'canonical_blocks_byte_identical':(root/'blocks.jsonl').read_bytes()==(out/'blocks.jsonl').read_bytes(),
+        'input_original_blocks_unchanged':all(original_blocks[key]==value for key,value in input_blocks.items()),
+        'retained_original_alternative_blocks_added':len(anchors.added_alternative_block_ids),
+        'rag_compatibility_requirement':'unchanged N-02 contiguous source contract',
+        'max_source_chars_target':max_source_chars,
+        'source_windows_exceeding_target':sum(c['search_projection'].get('source_window_exceeds_target',False) for c in chunks),
+        'identical_source_chunks_reused':identical_chunks,
         'unrendered_records_preserved_in_source_records':unrendered,
         'table_layout_chunks':dict(collections.Counter(c['search_projection']['table_layout'] for c in chunks if c['search_projection'].get('table_layout'))),
         'automatic_spelling_corrections':0,'model_calls':0,'semantic_accuracy':'unverified'}
@@ -555,8 +748,11 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--input',required=True);p.add_argument('--output',required=True)
     p.add_argument('--max-chars',type=int,default=1000)
+    p.add_argument('--max-source-chars',type=int,default=4000,
+                   help='Target original-window characters; a single atomic table cell/row may exceed it')
     a=p.parse_args()
     if a.max_chars<500:p.error('max-chars >=500')
-    print(json.dumps(prepare(a.input,a.output,a.max_chars),ensure_ascii=False,indent=2))
+    if a.max_source_chars<500:p.error('max-source-chars >=500')
+    print(json.dumps(prepare(a.input,a.output,a.max_chars,a.max_source_chars),ensure_ascii=False,indent=2))
 if __name__=='__main__':main()
 
