@@ -3,8 +3,9 @@ import collections
 import json
 import re
 import unicodedata
+from source_text_audit import audit_source_text
 
-VERSION='retrieval-with-review-2'
+VERSION='retrieval-with-review-3-ocr-source-review'
 ACTIVE={'vlm_candidate','review_required'}
 
 
@@ -218,6 +219,15 @@ def select_records(records,entry):
     for record in records:
         if not record['rag_eligible']:
             continue
+        # Explicitly retain uncertainty for standalone OCR. A well-formed OCR
+        # string can still be a wrong name/headline; regex checks cannot prove it.
+        method = record['extraction_method']
+        standalone = method == 'docling_native_or_easyocr'
+        ocr = record.get('ocr') if record.get('decision') == 'ocr_candidate' else None
+        extra = audit_source_text(record['text'], method=method, ocr=ocr, standalone=standalone)
+        if extra:
+            record['review_required'] = True
+            record['review_reasons'].extend(extra)
         if entry.get('status') and entry['status']!='selected':
             record['review_required']=True
             record['review_reasons'].append({'code':'page_processing_incomplete',

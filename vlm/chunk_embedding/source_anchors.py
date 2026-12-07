@@ -284,6 +284,8 @@ class SourceAnchors:
                 # Rebuild each split projection from only its own mapped facts.
                 context = result.get('table_context', {})
                 lines = [result['document_title']]
+                for note in result.get('chart_context',{}).get('shared_notes',[]):
+                    lines.append('공통 조사조건: '+note['text'].strip())
                 if context.get('title'):lines.append('표 소제목: '+context['title'])
                 if context.get('unit'):lines.append('(단위: '+context['unit']+')')
                 if group_facts:

@@ -521,6 +521,35 @@ def projected_table_context(record, unit, piece, role, variant_id, nearby):
     return result
 
 
+def chart_common_context(record, records):
+    """Page-wide survey-note candidates, linked to originals without rewriting text.
+
+    A wide note must precede the first chart and contain an explicit numeric
+    survey scope. A later scope boundary blocks inheritance. No model calls.
+    """
+    kinds={'diagram','quantitative_picture','visual_numeric_panel'}
+    if record.get('kind') not in kinds:return []
+    peers=[r for r in records if r['pdf_page']==record['pdf_page'] and r.get('kind') in kinds]
+    if not peers:return []
+    left=min(r['bbox'][0] for r in peers);right=max(r['bbox'][2] for r in peers)
+    top=min(r['bbox'][1] for r in peers)
+    scoped=[]
+    for r in records:
+        if r['pdf_page']!=record['pdf_page'] or r.get('kind') not in {'text','paragraph','list_item'}:continue
+        text=r.get('primary_text','')
+        if parse(text) is not None or len(text)>400:continue
+        if not re.search(r'\d',text) or not re.search(r'응답|표본|조사|설문',text):continue
+        b=r['bbox']
+        if min(right,b[2])-max(left,b[0]) < .75*(right-left):continue
+        if b[3]-b[1]>65:continue
+        scoped.append(r)
+    candidates=[r for r in scoped if 0<=top-r['bbox'][3]<=200]
+    if not candidates:return []
+    note=max(candidates,key=lambda r:r['bbox'][3])
+    if any(note['bbox'][3]<r['bbox'][1]<record['bbox'][1] for r in scoped if r is not note):return []
+    return [note]
+
+
 def same_line_labels(record,records):
     """Recover a short left-hand label beside a numeric value, using geometry.
 
@@ -583,7 +612,8 @@ def prepare(folder,output,max_chars=1000,max_source_chars=4000):
         linked=same_line_labels(r,records) if obj is None else []
         contexts=nearby_headings(r,records) if obj is not None else []
         table_context = table_above_context(r, records) if r['kind'] == 'table' and obj is not None else {}
-        contributors = linked + [entry[0] for entry in table_context.values()]
+        common_chart_notes = chart_common_context(r,records)
+        contributors = linked + [entry[0] for entry in table_context.values()] + common_chart_notes
         contributors = list({x['block_id']:x for x in contributors}.values())
         prefix=manifest['document_title']+'\n'
         if 'title' in table_context:
@@ -597,6 +627,7 @@ def prepare(folder,output,max_chars=1000,max_source_chars=4000):
         if 'unit' in table_context:
             prefix += table_context['unit'][1] + '\n'
         if linked:prefix+='같은 줄의 항목: '+' / '.join(clean(x['primary_text']) for x in linked)+'\n'
+        for note in common_chart_notes:prefix += '공통 조사조건: '+clean(note['primary_text'])+'\n'
         # Record titles repeat across a long structured record; no invented topic tags.
         titles=[]
         if isinstance(obj,dict):
@@ -664,6 +695,17 @@ def prepare(folder,output,max_chars=1000,max_source_chars=4000):
                             'plain_text':obj is None,'table_layout':getattr(unit,'layout',None),'variant_source_block_ids':variant_id.split('|'),
                             'page_context_record_ids':[x[2] for x in contexts]},
                         'text_origin':'readable_projection_not_verbatim_pdf_quote'}
+                    if common_chart_notes:
+                        chunk['chart_context']={'version':'shared-chart-source-context-1',
+                            'scope':'page_wide_chart_scope_candidate_unverified',
+                            'verification_status':'unverified','shared_notes':[
+                            {'text':note['primary_text'], 'source_span':{
+                                'file':'original_blocks.jsonl','block_id':note['block_id'],
+                                'pdf_page':note['pdf_page'],'start_char':0,
+                                'end_char':len(original_blocks[note['block_id']]['text']),
+                                'source_locator':copy.deepcopy(original_blocks[note['block_id']]['source_locator'])}}
+                            for note in common_chart_notes]}
+                        chunk['search_projection']['chart_context_record_ids']=[n['block_id'] for n in common_chart_notes]
                     if hasattr(unit,'row_context'):
                         chunk['search_projection']['split_row_context']=copy.deepcopy(unit.row_context)
                     if isinstance(unit,SearchUnit):
