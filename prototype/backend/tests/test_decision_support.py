@@ -1,4 +1,6 @@
 import hashlib
+
+import pymupdf
 from decimal import Decimal
 
 import httpx
@@ -8,7 +10,9 @@ from fastapi.testclient import TestClient
 from ollama_fake import API_KEY, BASE, FakeOllama, make_pdf, run_query, wait_job
 from reportanchor.app import create_app
 from reportanchor.config import Settings
-from reportanchor.decision_support import analyze, augment, parse, route_hint
+from reportanchor.decision_support import (INFO, INFO_STATED, NEUTRAL_IDS, BudgetRequest, Decision, StatedReason,
+                                           analyze, augment, candidates, decide, find_stated_reason, model_state,
+                                           next_step, parse, route_hint)
 from reportanchor.public_view import compose_text
 from rag.llm.zoro import Choice, ZoroClient, ZoroError
 
@@ -113,17 +117,25 @@ def test_budget_pilot_routes_with_real_workspace_and_checks_source_and_boundary(
     zoro = ZoroClient("http://127.0.0.1:30001", "zoro", "fixture")
     requests = []
     fail = False
+    weak = False
     revoke_during_choice = False
 
     def choose(state, question, actions):
-        requests.append((state, actions))
+        # 모델에는 중립 ID만 간다. 기록은 설명문으로 원래 정보 ID를 되찾아 남긴다.
+        assert set(actions) <= set(NEUTRAL_IDS)
+        by_text = {text: info for info, text in INFO.items()}
+        requests.append((state, {by_text[text]: name for name, text in actions.items()}))
+        if weak:
+            name = {by_text[text]: name for name, text in actions.items()}
+            return Choice(name["essential_floor"], {name["essential_floor"]: 0.4, name["reducible_items"]: 0.35,
+                                                    name["increase_reason"]: 0.25})
         if revoke_during_choice:
             workspace = app.state.ra.rag.workspace
             with workspace.lock:
                 workspace.review_revision += 1
         if fail:
             raise ZoroError("unavailable")
-        return Choice("request_details", {"request_details": 1})
+        return Choice(next(iter(actions)), {next(iter(actions)): 1})
 
     monkeypatch.setattr(zoro, "choose", choose)
     monkeypatch.setattr(ZoroClient, "from_env", lambda: zoro)
@@ -157,17 +169,40 @@ def test_budget_pilot_routes_with_real_workspace_and_checks_source_and_boundary(
         assert "16백만원" in checklist["items"][0]["detail"]
         assert "18백만원" in checklist["items"][1]["detail"]
         assert all(item["cite"] for item in checklist["items"])
-        assert "maintain" not in requests[-1][1]
-        assert "freeze" in requests[-1][1]
+        state, offered = requests[-1]
+        assert state["focus"] == "freeze" and "maintain" not in offered
+        assert list(offered) == ["increase_reason", "essential_floor", "reducible_items"]
+        assert "동결안이 조건을 충족해요" in review["summary_text"] and "34백만원" in review["summary_text"]
         for expression, expected in (("이하", "met"), ("미만", "not_met")):
             query = "의사결정: 2024년과 2025년 경상운영비를 비교하고, 차년도 상한은 4,566백만원 " + expression
             result = run_query(client, question=query, document_ids=[public_id])
             assert result["answer"]["blocks"][1]["items"][0]["verdict"] == expected, result
 
+        # 두 가정이 모두 충족하고 여유가 넉넉하면 현행 예산안 기준으로 증감 사유만 안내하고 모델을 부르지 않는다.
+        calls = len(requests)
         both_eligible = run_query(client, question=QUESTION.replace("4,550백만원", "5,000백만원"),
                                   document_ids=[public_id])
-        assert both_eligible["thread_status"] == "complete"
-        assert list(requests[-1][1]) == ["maintain", "freeze", "request_details"]
+        assert both_eligible["thread_status"] == "complete" and len(requests) == calls
+        assert "decision_rule" in [notice["code"] for notice in both_eligible["answer"]["notices"]]
+        assert "증가분 34백만원" in both_eligible["summary_text"]
+        assert "현행 예산안(최근 예산 수준 유지안)을 기준으로" in both_eligible["summary_text"]
+
+        # 두 가정 모두 상한을 넘으면 절감에 필요한 정보 두 개 중에서 고른다.
+        none_eligible = run_query(client, question=QUESTION.replace("4,550백만원", "4,500백만원"),
+                                  document_ids=[public_id])
+        assert none_eligible["thread_status"] == "complete"
+        assert requests[-1][0]["focus"] == "cut"
+        assert list(requests[-1][1]) == ["essential_floor", "reducible_items"]
+        assert "추가 절감이 필요해요" in none_eligible["summary_text"]
+        codes = [notice["code"] for notice in none_eligible["answer"]["notices"]]
+        assert "decision_low_confidence" not in codes and "decision_rule" not in codes
+
+        weak = True
+        hesitant = run_query(client, question="의사결정: " + QUESTION, document_ids=[public_id])
+        weak = False
+        assert hesitant["thread_status"] == "complete"
+        low = [n for n in hesitant["answer"]["notices"] if n["code"] == "decision_low_confidence"]
+        assert len(low) == 1 and "필수 고정 운영비 내역" in low[0]["text"] and "증감 사유" in low[0]["text"]
 
         fail = True
         fallback = run_query(client, question="의사결정: " + QUESTION, document_ids=[public_id])
@@ -220,3 +255,189 @@ def test_bound_check_keeps_normal_routing_when_pilot_is_on(routed_budget_app):
         result = run_query(client, question="2025년 경상운영비가 상한 5,000백만원 이하야?", document_ids=[document_id])
         assert result["route"] != "decision_support"
         assert ollama.kinds(start)[:1] == ["N-10"]
+
+
+def budget(limit, operator="<="):
+    return BudgetRequest("경상운영비", (2024, 2025), Decimal(limit), "백만원", operator)
+
+
+AMOUNTS = {2024: Decimal("4532"), 2025: Decimal("4566")}
+
+
+@pytest.mark.parametrize(("limit", "operator", "focus", "offered"), [
+    ("4500", "<=", "cut", ["essential_floor", "reducible_items"]),
+    ("4550", "<=", "freeze", ["increase_reason", "essential_floor", "reducible_items"]),
+    ("4566", "<", "freeze", ["increase_reason", "essential_floor", "reducible_items"]),
+    ("5000", "<=", "both_ample", ["increase_reason"]),
+    ("4600", "<=", "both_ample", ["increase_reason"]),  # 여유 34 = 변동폭 34
+    ("4580", "<=", "both_tight", ["increase_reason", "reducible_items"]),
+    ("4566", "<=", "both_tight", ["increase_reason", "reducible_items"]),
+    ("4520", ">=", "both_tight", ["increase_reason"]),
+    ("4400", ">=", "both_ample", ["increase_reason"]),
+    ("4550", ">=", "maintain", ["increase_reason"]),
+    ("4600", ">=", "raise", ["increase_basis"]),
+])
+def test_code_sets_the_focus_and_offers_only_information_to_confirm(limit, operator, focus, offered):
+    options = candidates(AMOUNTS, budget(limit, operator))
+    assert options.focus == focus and list(options.allowed) == offered
+    assert not {"maintain", "freeze", "hold", "request_details"} & set(options.allowed)
+
+
+def test_single_or_no_candidate_is_decided_by_rule_without_the_model():
+    options = candidates(AMOUNTS, budget("4600", ">="))
+    decision = decide(None, {}, options.allowed)
+    assert decision == Decision("increase_basis", "rule") and not decision.low_confidence
+    assert "부족한 34백만원" in next_step(decision.action, options, budget("4600", ">="))
+    with pytest.raises(ZoroError):
+        decide(None, {}, candidates(AMOUNTS, budget("4550")).allowed)
+    same = candidates({2024: Decimal("4532"), 2025: Decimal("4532")}, budget("5000"))
+    assert same.allowed == {} and decide(None, {}, same.allowed) == Decision(None, "rule")
+    assert "현행 수준" in next_step(None, same, budget("5000"))
+
+
+def test_next_step_names_the_gap_and_handles_an_equal_bound():
+    request = budget("4550")
+    options = candidates(AMOUNTS, request)
+    assert "유지안을 기준값까지 16백만원 줄일 수 있는지" in next_step("reducible_items", options, request)
+    assert "동결안(4,532백만원)에서도" in next_step("essential_floor", options, request)
+    facility = budget("1780")
+    falling = candidates({2024: Decimal("1914"), 2025: Decimal("1765")}, facility)
+    message = next_step("increase_reason", falling, facility)
+    assert "감소분 149백만원" in message and "다음 해에도 이어지는지" in message and "꼭 필요한 비용" not in message
+    strict = budget("4566", "<")
+    assert "0백만원" not in next_step("reducible_items", candidates(AMOUNTS, strict), strict)
+    lower = budget("4550", ">=")
+    assert "이 안이 타당한지" in next_step("increase_reason", candidates(AMOUNTS, lower), lower)
+
+
+@pytest.mark.parametrize(("probabilities", "low"), [
+    ({"freeze": 0.64, "request_details": 0.36}, False),
+    ({"freeze": 0.49, "request_details": 0.26, "maintain": 0.25}, True),  # 최고 확률 0.5 미만
+    ({"maintain": 0.55, "freeze": 0.46}, True),  # 1·2위 차 0.1 미만
+    ({"freeze": 1.0}, False),
+])
+def test_low_confidence_marks_weak_model_choices(probabilities, low):
+    assert Decision("freeze", "model", probabilities).low_confidence is low
+
+
+def test_both_eligible_uses_the_current_plan_and_flags_a_tight_bound_by_the_change():
+    ample = budget("5000")
+    assert "현행 예산안(최근 예산 수준 유지안)을 기준으로" in next_step(
+        "increase_reason", candidates(AMOUNTS, ample), ample)
+    tight = budget("4580")
+    options = candidates(AMOUNTS, tight)
+    assert (options.slack, options.closest) == (Decimal("14"), "maintain")
+    message = next_step("reducible_items", options, tight)
+    assert "여유가 14백만원뿐이에요" in message and "여유를 만들 수 있는지" in message
+    edge = budget("4566")
+    assert "여유가 없어요" in next_step("increase_reason", candidates(AMOUNTS, edge), edge)
+    # 나중 연도가 줄었으면 상한에서 빠듯한 쪽은 동결안이라 여유를 만들 정보는 열지 않는다.
+    decreased = {2024: Decimal("4566"), 2025: Decimal("4532")}
+    options = candidates(decreased, budget("4580"))
+    assert options.focus == "both_tight" and options.closest == "freeze"
+    assert list(options.allowed) == ["increase_reason"]
+    assert "감소분 34백만원" in next_step("increase_reason", options, budget("4580"))
+
+
+def test_model_sees_neutral_ids_and_the_decision_maps_back():
+    options = candidates(AMOUNTS, budget("4550"))
+    seen = {}
+
+    class Client:
+        def choose(self, state, question, actions):
+            seen.update(actions)
+            return Choice("b", {"a": 0.2, "b": 0.7, "c": 0.1}, 143)
+
+    decision = decide(Client(), {}, options.allowed)
+    assert list(seen) == ["a", "b", "c"] and list(seen.values()) == list(options.allowed.values())
+    assert decision == Decision("essential_floor", "model",
+                                {"increase_reason": 0.2, "essential_floor": 0.7, "reducible_items": 0.1}, 143)
+
+
+ROW = "경상운영비\n4,532\n4,566\n34 ∘ 신규인력(5명) 복리후생비 및 공공요금 등 증액\n"
+
+
+def block(text, block_id="b1", **extra):
+    return {"block_id": block_id, "pdf_page": 109, "text": text, **extra}
+
+
+def test_stated_reason_is_read_from_the_same_row_as_the_values():
+    reason = find_stated_reason([block("❍지출계획\n"), block(ROW)], "경상운영비", Decimal("4532"), Decimal("4566"))
+    assert reason == StatedReason("신규인력(5명) 복리후생비 및 공공요금 등 증액", 109, "b1", 23, 49)
+    assert ROW[reason.start:reason.end] == reason.text
+    decrease = "시설비\n1,914\n1,765\n△149 ∘ 전년도 이월금 미반영\n"
+    assert find_stated_reason([block(decrease)], "시설비", Decimal("1914"), Decimal("1765")).text == "전년도 이월금 미반영"
+
+
+@pytest.mark.parametrize("blocks", [
+    [block(ROW, review_required=True)],  # 승인 전 블록
+    [block(ROW.replace("34 ∘", "35 ∘"))],  # 변동액 불일치
+    [block(ROW.replace("34 ∘", "△34 ∘"))],  # 부호 불일치
+    [block(ROW.replace("경상운영비", "인건비"))],  # 다른 항목의 줄
+    [block(ROW.replace("4,532\n", ""))],  # 한 값만 있는 줄
+    [block(ROW), block(ROW.replace("신규인력", "기존인력"), "b2")],  # 사유가 둘이라 모호
+    [block("경상운영비 4,532 4,566 34 증가\n")],  # 글머리표 없는 서술
+])
+def test_stated_reason_is_not_inferred_from_weak_matches(blocks):
+    assert find_stated_reason(blocks, "경상운영비", Decimal("4532"), Decimal("4566")) is None
+
+
+def test_stated_reason_changes_the_request_and_reaches_the_model_state():
+    reason = StatedReason("신규인력(5명) 복리후생비 및 공공요금 등 증액", 109, "b1", 23, 49)
+    request = budget("4550")
+    options = candidates(AMOUNTS, request, reason)
+    assert options.allowed["increase_reason"] == INFO_STATED["increase_reason"]
+    message = next_step("increase_reason", options, request)
+    assert "문서에 적힌 증가 사유(‘신규인력(5명)" in message and "항목별 금액" in message
+    assert "어떤 항목에서 왜" not in message
+    assert model_state(request, options)["document_context"]["change_reason"] == {
+        "status": "stated", "text": reason.text, "page": 109}
+    unknown = model_state(request, candidates(AMOUNTS, request))["document_context"]
+    assert unknown == {"change_reason": {"status": "unknown"}, "essential_costs": {"status": "unknown"}}
+
+
+def _reason_pdf() -> bytes:
+    doc = pymupdf.open()
+    doc.new_page().insert_text((72, 100), "2024년 경상운영비 (본예산, 기관 전체 합계) 4,532백만원", fontname="korea", fontsize=11)
+    page = doc.new_page()
+    page.insert_text((72, 100), "2025년 경상운영비 (본예산, 기관 전체 합계) 4,566백만원", fontname="korea", fontsize=11)
+    # 내장 한글 글꼴에 '∘'가 없어 같은 글머리표 계열인 '·'로 쓴다.
+    page.insert_text((72, 300), ROW.rstrip("\n").replace("∘", "·"), fontname="korea", fontsize=11)
+    for text in ("정책 사업 계획 및 지침", "독립 항목 및 추진 전략"):
+        doc.new_page().insert_text((72, 100), text, fontname="korea", fontsize=11)
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def test_document_reason_is_cited_and_sent_to_the_model(tmp_path, monkeypatch):
+    data = _reason_pdf()
+    settings = Settings(data_dir=tmp_path / "data", frontend_dist=tmp_path / "missing", api_key=API_KEY,
+                        allow_cloud=True, autodetect_model=False, zoro_budget_pilot=True,
+                        zoro_public_pdf_shas=frozenset({hashlib.sha256(data).hexdigest()}))
+    zoro = ZoroClient("http://127.0.0.1:30001", "zoro", "fixture")
+    states = []
+
+    def choose(state, question, actions):
+        states.append((state, actions))
+        return Choice(next(iter(actions)), {next(iter(actions)): 1})
+
+    monkeypatch.setattr(zoro, "choose", choose)
+    monkeypatch.setattr(ZoroClient, "from_env", lambda: zoro)
+    app = create_app(settings, ollama_transport=httpx.MockTransport(FakeOllama()))
+    with TestClient(app, base_url=BASE) as client:
+        job_id = client.post("/api/documents/upload", files={"file": ("budget.pdf", data, "application/pdf")}).json()["job_id"]
+        document_id = wait_job(client, job_id)["result"]["document_id"]
+        assert client.post("/api/model", json={"provider": "cloud", "model": "mock-cloud"}).status_code == 200
+        review = run_query(client, question="의사결정: " + QUESTION, document_ids=[document_id])
+    assert review["thread_status"] == "complete", review
+    paragraph = [b for b in review["answer"]["blocks"] if b["type"] == "paragraph"]
+    assert paragraph, review["answer"]["blocks"]
+    segment = paragraph[-1]["segments"][0]
+    assert segment["text"] == "문서에 적힌 2025년 증가 사유: ‘신규인력(5명) 복리후생비 및 공공요금 등 증액’"
+    citation = next(c for c in review["answer"]["citations"] if c["n"] == segment["cite"][0])
+    assert citation["page"] == 2 and citation["quote"] == "신규인력(5명) 복리후생비 및 공공요금 등 증액"
+    state, actions = states[-1]
+    assert state["document_context"]["change_reason"]["status"] == "stated"
+    assert INFO_STATED["increase_reason"] in actions.values()
+    assert "문서에 적힌 증가 사유" in review["summary_text"]

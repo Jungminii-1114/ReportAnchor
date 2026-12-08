@@ -1,0 +1,559 @@
+{
+  "measured_at": "2026-12-09 03:05:58 +0900",
+  "model": "trillionlabs/Zoro-1",
+  "revision": "bf1b76b9b4df03b05fcbb73444e1cd4db0f566da",
+  "server": "http://127.0.0.1:30001/v1/systemone",
+  "pdf_sha256": "0530d100e08517b60bb2acb9504d7ead70107f0c23a586738fb37e2191d1add8",
+  "decision": {
+    "cases": [
+      {
+        "bound": "4500 <=",
+        "offered": [
+          "essential_floor",
+          "reducible_items"
+        ],
+        "eligible": [],
+        "focus": "cut",
+        "actions": [
+          "essential_floor"
+        ],
+        "stable": true,
+        "violation": false,
+        "message": "두 예산 수준 가정 모두 기준값을 넘어 추가 절감이 필요해요. 절감 가능성을 보려면 먼저 이 정보를 요청해 보세요 — 줄일 수 없는 고정 운영비(인건비·임차료·유지보수 계약 등) 내역. 기준값까지 줄여도 필수 운영이 가능한지 판단하는 근거가 돼요.",
+        "probabilities": {
+          "essential_floor": 0.5214,
+          "reducible_items": 0.4786
+        },
+        "input_tokens": 143,
+        "decided_by": "model",
+        "low_confidence": true,
+        "errors": 0
+      },
+      {
+        "bound": "4532 <=",
+        "offered": [
+          "increase_reason",
+          "essential_floor",
+          "reducible_items"
+        ],
+        "eligible": [
+          "freeze"
+        ],
+        "focus": "freeze",
+        "actions": [
+          "increase_reason"
+        ],
+        "stable": true,
+        "violation": false,
+        "message": "기준 연도 예산 수준 동결안이 조건을 충족해요. 이 안을 검토하려면 먼저 이 정보를 요청해 보세요 — 2025년 증가분 34백만원이 어떤 항목에서 왜 생겼는지. 변동이 꼭 필요한 비용 때문인지 확인하면 이 안이 타당한지 판단할 수 있어요.",
+        "probabilities": {
+          "increase_reason": 0.6785,
+          "essential_floor": 0.2806,
+          "reducible_items": 0.0409
+        },
+        "input_tokens": 142,
+        "decided_by": "model",
+        "low_confidence": false,
+        "errors": 0
+      },
+      {
+        "bound": "4550 <=",
+        "offered": [
+          "increase_reason",
+          "essential_floor",
+          "reducible_items"
+        ],
+        "eligible": [
+          "freeze"
+        ],
+        "focus": "freeze",
+        "actions": [
+          "increase_reason"
+        ],
+        "stable": true,
+        "violation": false,
+        "message": "기준 연도 예산 수준 동결안이 조건을 충족해요. 이 안을 검토하려면 먼저 이 정보를 요청해 보세요 — 2025년 증가분 34백만원이 어떤 항목에서 왜 생겼는지. 변동이 꼭 필요한 비용 때문인지 확인하면 이 안이 타당한지 판단할 수 있어요.",
+        "probabilities": {
+          "increase_reason": 0.6906,
+          "essential_floor": 0.2777,
+          "reducible_items": 0.0317
+        },
+        "input_tokens": 143,
+        "decided_by": "model",
+        "low_confidence": false,
+        "errors": 0
+      },
+      {
+        "bound": "4566 <",
+        "offered": [
+          "increase_reason",
+          "essential_floor",
+          "reducible_items"
+        ],
+        "eligible": [
+          "freeze"
+        ],
+        "focus": "freeze",
+        "actions": [
+          "increase_reason"
+        ],
+        "stable": true,
+        "violation": false,
+        "message": "기준 연도 예산 수준 동결안이 조건을 충족해요. 이 안을 검토하려면 먼저 이 정보를 요청해 보세요 — 2025년 증가분 34백만원이 어떤 항목에서 왜 생겼는지. 변동이 꼭 필요한 비용 때문인지 확인하면 이 안이 타당한지 판단할 수 있어요.",
+        "probabilities": {
+          "increase_reason": 0.7077,
+          "essential_floor": 0.256,
+          "reducible_items": 0.0363
+        },
+        "input_tokens": 142,
+        "decided_by": "model",
+        "low_confidence": false,
+        "errors": 0
+      },
+      {
+        "bound": "4566 <=",
+        "offered": [
+          "increase_reason",
+          "reducible_items"
+        ],
+        "eligible": [
+          "maintain",
+          "freeze"
+        ],
+        "focus": "both_tight",
+        "actions": [
+          "increase_reason"
+        ],
+        "stable": true,
+        "violation": false,
+        "message": "두 예산 수준 가정이 모두 조건을 충족하지만 최근 예산 수준 유지안은 기준값까지 여유가 없어요. 두 안을 모두 열어 두고, 먼저 이 정보를 요청해 보세요 — 2025년 증가분 34백만원이 어떤 항목에서 왜 생겼는지. 변동이 꼭 필요한 비용 때문인지에 따라 유지안과 동결안 중 어느 쪽이 타당한지 달라져요.",
+        "probabilities": {
+          "increase_reason": 0.9048,
+          "reducible_items": 0.0952
+        },
+        "input_tokens": 144,
+        "decided_by": "model",
+        "low_confidence": false,
+        "errors": 0
+      },
+      {
+        "bound": "4580 <=",
+        "offered": [
+          "increase_reason",
+          "reducible_items"
+        ],
+        "eligible": [
+          "maintain",
+          "freeze"
+        ],
+        "focus": "both_tight",
+        "actions": [
+          "increase_reason"
+        ],
+        "stable": true,
+        "violation": false,
+        "message": "두 예산 수준 가정이 모두 조건을 충족하지만 최근 예산 수준 유지안은 기준값까지 여유가 14백만원뿐이에요. 두 안을 모두 열어 두고, 먼저 이 정보를 요청해 보세요 — 2025년 증가분 34백만원이 어떤 항목에서 왜 생겼는지. 변동이 꼭 필요한 비용 때문인지에 따라 유지안과 동결안 중 어느 쪽이 타당한지 달라져요.",
+        "probabilities": {
+          "increase_reason": 0.885,
+          "reducible_items": 0.115
+        },
+        "input_tokens": 145,
+        "decided_by": "model",
+        "low_confidence": false,
+        "errors": 0
+      },
+      {
+        "bound": "5000 <=",
+        "offered": [
+          "increase_reason"
+        ],
+        "eligible": [
+          "maintain",
+          "freeze"
+        ],
+        "focus": "both_ample",
+        "actions": [
+          "increase_reason"
+        ],
+        "stable": true,
+        "violation": false,
+        "message": "두 예산 수준 가정이 모두 조건을 충족해 조건이 선택을 가르지 않아요. 현행 예산안(최근 예산 수준 유지안)을 기준으로 검토하되, 먼저 이 정보를 요청해 보세요 — 2025년 증가분 34백만원이 어떤 항목에서 왜 생겼는지. 변동이 꼭 필요한 비용 때문인지 확인하면 현행 예산안이 타당한지 판단할 수 있어요.",
+        "probabilities": null,
+        "input_tokens": null,
+        "decided_by": "rule",
+        "low_confidence": false,
+        "errors": 0
+      },
+      {
+        "bound": "4550 >=",
+        "offered": [
+          "increase_reason"
+        ],
+        "eligible": [
+          "maintain"
+        ],
+        "focus": "maintain",
+        "actions": [
+          "increase_reason"
+        ],
+        "stable": true,
+        "violation": false,
+        "message": "최근 예산 수준 유지안이 조건을 충족해요. 이 안을 검토하려면 먼저 이 정보를 요청해 보세요 — 2025년 증가분 34백만원이 어떤 항목에서 왜 생겼는지. 변동이 꼭 필요한 비용 때문인지 확인하면 이 안이 타당한지 판단할 수 있어요.",
+        "probabilities": null,
+        "input_tokens": null,
+        "decided_by": "rule",
+        "low_confidence": false,
+        "errors": 0
+      },
+      {
+        "bound": "4600 >=",
+        "offered": [
+          "increase_basis"
+        ],
+        "eligible": [],
+        "focus": "raise",
+        "actions": [
+          "increase_basis"
+        ],
+        "stable": true,
+        "violation": false,
+        "message": "두 예산 수준 가정 모두 하한에 못 미쳐 증액이 필요해요. 증액 가능성을 보려면 먼저 이 정보를 요청해 보세요 — 하한을 맞추는 데 필요한 추가 소요의 근거와 재원. 하한까지 부족한 34백만원을 늘릴 수 있는지 판단하는 근거가 돼요.",
+        "probabilities": null,
+        "input_tokens": null,
+        "decided_by": "rule",
+        "low_confidence": false,
+        "errors": 0
+      },
+      {
+        "bound": "4520 >=",
+        "offered": [
+          "increase_reason"
+        ],
+        "eligible": [
+          "maintain",
+          "freeze"
+        ],
+        "focus": "both_tight",
+        "actions": [
+          "increase_reason"
+        ],
+        "stable": true,
+        "violation": false,
+        "message": "두 예산 수준 가정이 모두 조건을 충족하지만 기준 연도 예산 수준 동결안은 기준값까지 여유가 12백만원뿐이에요. 두 안을 모두 열어 두고, 먼저 이 정보를 요청해 보세요 — 2025년 증가분 34백만원이 어떤 항목에서 왜 생겼는지. 변동이 꼭 필요한 비용 때문인지에 따라 유지안과 동결안 중 어느 쪽이 타당한지 달라져요.",
+        "probabilities": null,
+        "input_tokens": null,
+        "decided_by": "rule",
+        "low_confidence": false,
+        "errors": 0
+      }
+    ],
+    "latency_ms": {
+      "p50": 525,
+      "p95": 544,
+      "n": 30
+    },
+    "violations": 0,
+    "model_calls": 6,
+    "low_confidence": 1,
+    "unstable": 0
+  },
+  "vlm": {
+    "real": {
+      "table_regions": 104,
+      "flagged_table_regions": 0,
+      "audit_flag_codes": {
+        "model_reported_issues": 1
+      }
+    },
+    "stress": [
+      {
+        "max_image_pixels": 200704,
+        "page": 109,
+        "region_id": "p0109_policy_001",
+        "status": "scored",
+        "action": "manual_review",
+        "probabilities": {
+          "retry_expanded_crop": 0.4957,
+          "manual_review": 0.5043
+        },
+        "input_tokens": 499,
+        "image_size": [
+          464,
+          133
+        ],
+        "elapsed_ms": 1150,
+        "reason": null
+      },
+      {
+        "max_image_pixels": 200704,
+        "page": 109,
+        "region_id": "p0109_policy_002",
+        "status": "scored",
+        "action": "manual_review",
+        "probabilities": {
+          "retry_expanded_crop": 0.4449,
+          "manual_review": 0.5551
+        },
+        "input_tokens": 493,
+        "image_size": [
+          464,
+          110
+        ],
+        "elapsed_ms": 1059,
+        "reason": null
+      },
+      {
+        "max_image_pixels": 200704,
+        "page": 111,
+        "region_id": "p0111_policy_001",
+        "status": "scored",
+        "action": "manual_review",
+        "probabilities": {
+          "retry_expanded_crop": 0.4685,
+          "manual_review": 0.5315
+        },
+        "input_tokens": 509,
+        "image_size": [
+          465,
+          169
+        ],
+        "elapsed_ms": 1135,
+        "reason": null
+      },
+      {
+        "max_image_pixels": 200704,
+        "page": 111,
+        "region_id": "p0111_policy_002",
+        "status": "scored",
+        "action": "retry_expanded_crop",
+        "probabilities": {
+          "retry_expanded_crop": 0.5959,
+          "manual_review": 0.4041
+        },
+        "input_tokens": 521,
+        "image_size": [
+          463,
+          216
+        ],
+        "elapsed_ms": 1155,
+        "reason": null
+      },
+      {
+        "max_image_pixels": 200704,
+        "page": 112,
+        "region_id": "p0112_policy_001",
+        "status": "scored",
+        "action": "retry_expanded_crop",
+        "probabilities": {
+          "retry_expanded_crop": 0.623,
+          "manual_review": 0.377
+        },
+        "input_tokens": 651,
+        "image_size": [
+          465,
+          226
+        ],
+        "elapsed_ms": 1400,
+        "reason": null
+      },
+      {
+        "max_image_pixels": 200704,
+        "page": 112,
+        "region_id": "p0112_policy_002",
+        "status": "scored",
+        "action": "retry_expanded_crop",
+        "probabilities": {
+          "retry_expanded_crop": 0.6273,
+          "manual_review": 0.3727
+        },
+        "input_tokens": 620,
+        "image_size": [
+          464,
+          165
+        ],
+        "elapsed_ms": 1305,
+        "reason": null
+      },
+      {
+        "max_image_pixels": 200704,
+        "page": 114,
+        "region_id": "p0114_policy_001",
+        "status": "scored",
+        "action": "manual_review",
+        "probabilities": {
+          "retry_expanded_crop": 0.4671,
+          "manual_review": 0.5329
+        },
+        "input_tokens": 624,
+        "image_size": [
+          927,
+          1253
+        ],
+        "elapsed_ms": 1401,
+        "reason": null
+      },
+      {
+        "max_image_pixels": 200704,
+        "page": 115,
+        "region_id": "p0115_policy_001",
+        "status": "scored",
+        "action": "retry_expanded_crop",
+        "probabilities": {
+          "retry_expanded_crop": 0.716,
+          "manual_review": 0.284
+        },
+        "input_tokens": 700,
+        "image_size": [
+          466,
+          554
+        ],
+        "elapsed_ms": 1538,
+        "reason": null
+      },
+      {
+        "max_image_pixels": 802816,
+        "page": 109,
+        "region_id": "p0109_policy_001",
+        "status": "scored",
+        "action": "manual_review",
+        "probabilities": {
+          "retry_expanded_crop": 0.4957,
+          "manual_review": 0.5043
+        },
+        "input_tokens": 499,
+        "image_size": [
+          464,
+          133
+        ],
+        "elapsed_ms": 1095,
+        "reason": null
+      },
+      {
+        "max_image_pixels": 802816,
+        "page": 109,
+        "region_id": "p0109_policy_002",
+        "status": "scored",
+        "action": "manual_review",
+        "probabilities": {
+          "retry_expanded_crop": 0.4449,
+          "manual_review": 0.5551
+        },
+        "input_tokens": 493,
+        "image_size": [
+          464,
+          110
+        ],
+        "elapsed_ms": 1078,
+        "reason": null
+      },
+      {
+        "max_image_pixels": 802816,
+        "page": 111,
+        "region_id": "p0111_policy_001",
+        "status": "scored",
+        "action": "manual_review",
+        "probabilities": {
+          "retry_expanded_crop": 0.4685,
+          "manual_review": 0.5315
+        },
+        "input_tokens": 509,
+        "image_size": [
+          465,
+          169
+        ],
+        "elapsed_ms": 1199,
+        "reason": null
+      },
+      {
+        "max_image_pixels": 802816,
+        "page": 111,
+        "region_id": "p0111_policy_002",
+        "status": "scored",
+        "action": "retry_expanded_crop",
+        "probabilities": {
+          "retry_expanded_crop": 0.5959,
+          "manual_review": 0.4041
+        },
+        "input_tokens": 521,
+        "image_size": [
+          463,
+          216
+        ],
+        "elapsed_ms": 1195,
+        "reason": null
+      },
+      {
+        "max_image_pixels": 802816,
+        "page": 112,
+        "region_id": "p0112_policy_001",
+        "status": "scored",
+        "action": "retry_expanded_crop",
+        "probabilities": {
+          "retry_expanded_crop": 0.623,
+          "manual_review": 0.377
+        },
+        "input_tokens": 651,
+        "image_size": [
+          465,
+          226
+        ],
+        "elapsed_ms": 1431,
+        "reason": null
+      },
+      {
+        "max_image_pixels": 802816,
+        "page": 112,
+        "region_id": "p0112_policy_002",
+        "status": "scored",
+        "action": "retry_expanded_crop",
+        "probabilities": {
+          "retry_expanded_crop": 0.6273,
+          "manual_review": 0.3727
+        },
+        "input_tokens": 620,
+        "image_size": [
+          464,
+          165
+        ],
+        "elapsed_ms": 1307,
+        "reason": null
+      },
+      {
+        "max_image_pixels": 802816,
+        "page": 114,
+        "region_id": "p0114_policy_001",
+        "status": "scored",
+        "action": "retry_expanded_crop",
+        "probabilities": {
+          "retry_expanded_crop": 0.5514,
+          "manual_review": 0.4486
+        },
+        "input_tokens": 1200,
+        "image_size": [
+          927,
+          1253
+        ],
+        "elapsed_ms": 2840,
+        "reason": null
+      },
+      {
+        "max_image_pixels": 802816,
+        "page": 115,
+        "region_id": "p0115_policy_001",
+        "status": "scored",
+        "action": "retry_expanded_crop",
+        "probabilities": {
+          "retry_expanded_crop": 0.8093,
+          "manual_review": 0.1907
+        },
+        "input_tokens": 775,
+        "image_size": [
+          466,
+          554
+        ],
+        "elapsed_ms": 1691,
+        "reason": null
+      }
+    ]
+  }
+}

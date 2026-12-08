@@ -1,0 +1,348 @@
+"""Reference labels for the Zoro-1 decision pilot: build the label sheet, run the model on it, score both.
+
+    python scripts/zoro_labels.py sheet --out docs/zoro-labels
+    python scripts/zoro_labels.py measure --out docs/zoro-labels          # needs REPORTANCHOR_ZORO_* and a server
+    python scripts/zoro_labels.py score --out docs/zoro-labels --labels labels_a.csv labels_b.csv \\
+        [--consensus labels_consensus.csv]
+
+`sheet` writes cases.json (answer key: which letter is which candidate), sheet.csv (what labelers fill in) and
+GUIDE.md. Candidates are shown as letters in a per-case shuffled order and the model's choice is never shown,
+so neither the order nor the model can steer a label. Each labeler fills a copy of sheet.csv on their own.
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import random
+import sys
+import time
+from collections import Counter
+from decimal import ROUND_HALF_UP, Decimal
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT / "prototype" / "backend")]
+
+from rag.llm.zoro import ZoroClient, ZoroError  # noqa: E402
+from reportanchor import decision_support as ds  # noqa: E402
+
+UNIT = "백만원"
+YEARS = (2024, 2025)
+# KISTEP 2025 사업계획서의 항목. 사유는 find_stated_reason이 실제 블록에서 찾은 것만 넣는다(인건비·시설비는 같은 줄
+# 사유가 없어 시스템이 '미확인'으로 다룬다). 경상운영비는 사유가 없다고 가정한 변형도 둬서 사유의 효과를 본다.
+REASON = ds.StatedReason("신규인력(5명) 복리후생비 및 공공요금 등 증액", 109, "doc_0530d100e08517b6:p0109:b0019", 23, 49)
+METRICS = (
+    {"key": "opex", "metric": "경상운영비", "earlier": 4532, "later": 4566, "pages": "p.109, p.112", "reason": REASON},
+    {"key": "opex_noreason", "metric": "경상운영비", "earlier": 4532, "later": 4566, "pages": "p.109, p.112",
+     "reason": None, "note": "변형: 문서 사유를 시스템이 찾지 못했다고 가정"},
+    {"key": "personnel", "metric": "인건비", "earlier": 29486, "later": 30572, "pages": "p.105, p.111", "reason": None},
+    {"key": "facility", "metric": "시설비", "earlier": 1914, "later": 1765, "pages": "p.110, p.113", "reason": None},
+)
+# (이름, 연산자, 기준값 = f(기준 연도 E, 비교 연도 L, 변동폭 c)). 한 항목에서 상황별로 기준값을 만든다.
+BOUNDS = (
+    ("upper_deep_cut", "<=", lambda e, l, c: min(e, l) - 3 * c),
+    ("upper_shallow_cut", "<=", lambda e, l, c: min(e, l) - c / 4),
+    ("upper_one_near_low", "<=", lambda e, l, c: min(e, l) + c / 10),
+    ("upper_one_near_high", "<=", lambda e, l, c: max(e, l) - c / 10),
+    ("upper_edge_strict", "<", lambda e, l, c: max(e, l)),
+    ("upper_tight_small", "<=", lambda e, l, c: max(e, l) + c / 4),
+    ("upper_tight_large", "<=", lambda e, l, c: max(e, l) + c * Decimal("0.9")),
+    ("upper_ample", "<=", lambda e, l, c: max(e, l) + 2 * c),
+    ("lower_one", ">=", lambda e, l, c: min(e, l) + c / 2),
+    ("lower_raise", ">=", lambda e, l, c: max(e, l) + c),
+    ("lower_tight", ">=", lambda e, l, c: min(e, l) - c / 2),
+    ("lower_ample", ">=", lambda e, l, c: min(e, l) - 2 * c),
+)
+LETTERS = "ABC"
+OPERATOR_WORD = {"<=": "이하", "<": "미만", ">=": "이상", ">": "초과"}
+FOCUS_TEXT = {
+    "maintain": "최근 예산 수준 유지안만 조건 충족", "freeze": "기준 연도 예산 수준 동결안만 조건 충족",
+    "both_ample": "두 안 모두 충족(여유 넉넉)", "both_tight": "두 안 모두 충족(여유 빠듯)",
+    "cut": "두 안 모두 상한 초과(추가 절감 필요)", "raise": "두 안 모두 하한 미달(증액 필요)",
+}
+LABEL_COLUMNS = ("허용(A,B,C 중 복수)", "최선(1개)", "확신도(높음/보통/낮음)", "이유(한 줄)", "규칙 동의(예/아니오)",
+                 "원문 메모")
+CONFIDENCE = {"높음", "보통", "낮음"}
+
+
+def request_for(case: dict) -> ds.BudgetRequest:
+    return ds.BudgetRequest(case["metric"], YEARS, Decimal(case["bound"]), UNIT, case["operator"])
+
+
+def reason_for(case: dict) -> ds.StatedReason | None:
+    return ds.StatedReason(**case["reason"]) if case.get("reason") else None
+
+
+def options_for(case: dict) -> ds.Options:
+    return ds.candidates({YEARS[0]: Decimal(case["earlier"]), YEARS[1]: Decimal(case["later"])},
+                         request_for(case), reason_for(case))
+
+
+def build_cases(seed: int) -> list[dict]:
+    rng = random.Random(seed)
+    cases, seen = [], set()
+    for metric in METRICS:
+        e, l = Decimal(metric["earlier"]), Decimal(metric["later"])
+        c = abs(l - e)
+        for name, operator, bound_of in BOUNDS:
+            bound = Decimal(bound_of(e, l, c)).quantize(Decimal("1"), ROUND_HALF_UP)
+            key = (metric["key"], operator, bound)
+            if bound <= 0 or key in seen:
+                continue
+            seen.add(key)
+            reason = metric["reason"]
+            case = {"case_id": f"{metric['key']}-{name}", "metric": metric["metric"], "earlier": str(e),
+                    "later": str(l), "bound": str(bound), "operator": operator, "pages": metric["pages"],
+                    "note": metric.get("note", ""), "reason": reason.__dict__ if reason else None}
+            options = options_for(case)
+            infos = list(options.allowed)
+            rng.shuffle(infos)
+            case.update(kind="model" if len(infos) > 1 else "rule", focus=options.focus,
+                        letters=dict(zip(LETTERS, infos)))
+            cases.append(case)
+    return cases
+
+
+def ask_text(case: dict, info: str | None) -> str:
+    message = ds.next_step(info, options_for(case), request_for(case))
+    return message.split(" — ", 1)[1] if " — " in message else message
+
+
+def sheet_rows(cases: list[dict]) -> list[dict]:
+    rows = []
+    for case in cases:
+        options = options_for(case)
+        scenario = {s["id"]: s for s in options.scenarios}
+        def verdict(sid):
+            s = scenario[sid]
+            delta = Decimal(s["difference_from_bound"])
+            side = f"기준값보다 {ds._display(abs(delta))} {'높음' if delta > 0 else '낮음'}" if delta else "기준값과 같음"
+            return f"{'충족' if s['eligible'] else '미충족'} ({ds._display(Decimal(s['budget_assumption']))}, {side})"
+        change = Decimal(case["later"]) - Decimal(case["earlier"])
+        row = {
+            "case_id": case["case_id"], "종류": "모델 선택" if case["kind"] == "model" else "코드 규칙",
+            "항목": case["metric"], "2024년": ds._display(Decimal(case["earlier"])),
+            "2025년": ds._display(Decimal(case["later"])),
+            "변동": ("+" if change > 0 else "△") + ds._display(abs(change)),
+            "차년도 조건": f"{ds._display(Decimal(case['bound']))}{UNIT} {OPERATOR_WORD[case['operator']]}",
+            "유지안(2025년 수준)": verdict("maintain"), "동결안(2024년 수준)": verdict("freeze"),
+            "상황": FOCUS_TEXT[case["focus"]],
+            "시스템이 확인한 문서 사유": case["reason"]["text"] if case["reason"] else "미확인",
+            "원문 쪽": case["pages"], "비고": case["note"],
+        }
+        for letter in LETTERS:
+            info = case["letters"].get(letter)
+            row[f"후보 {letter}"] = ask_text(case, info) if info else ""
+        if case["kind"] == "rule":  # 규칙 사례는 사용자에게 보일 안내 전체를 보여 주고 동의 여부만 받는다
+            row["후보 A"] = ds.next_step(case["letters"].get("A"), options, request_for(case))
+        row.update({column: "" for column in LABEL_COLUMNS})
+        rows.append(row)
+    return rows
+
+
+GUIDE = """# Zoro-1 의사결정 정답 라벨링 안내
+
+이 시트는 사업계획 의사결정 파일럿이 **다음에 확인할 정보**를 맞게 고르는지 평가하기 위한 정답을 만든다.
+두 사람이 **서로 상의하지 않고 각자** 라벨링한 뒤, 다른 사례만 함께 보고 합의한다.
+
+## 진행
+
+1. `sheet.csv`를 각자 복사한다(`labels_<이름>.csv`). 엑셀·구글 시트에서 열어도 된다(UTF-8).
+2. 사례별로 오른쪽 라벨 열만 채운다. 다른 사람의 라벨과 모델 결과는 보지 않는다.
+3. 다 채우면 `python scripts/zoro_labels.py score --out docs/zoro-labels --labels labels_a.csv labels_b.csv`로 일치도와 불일치 사례를 본다.
+4. 불일치 사례를 함께 보고 `labels_consensus.csv`에 합의 결과를 적는다(같은 열). 합의가 안 되면 `최선`에 `애매`라고 적는다. 애매한 사례는 합격 판정에서 빠진다.
+
+## 판단 기준
+
+- 화면에 보이는 사실(두 연도 금액, 조건, 두 안의 충족 여부, 시스템이 확인한 문서 사유)만 아는 검토자라고 생각한다. 원문을 더 보면 알 수 있는 것은 `원문 메모`에 적되 라벨에는 반영하지 않는다.
+- 질문은 하나다: **이 결정을 위해 담당 부서에 가장 먼저 요청할 정보는 무엇인가?**
+
+## 열 설명
+
+| 열 | 쓰는 법 |
+|---|---|
+| 허용 | 먼저 요청해도 합리적인 후보를 모두. 예: `A,C` |
+| 최선 | 가장 먼저 요청할 후보 하나. 예: `A` (합의 시트에서만 `애매` 가능) |
+| 확신도 | `높음` / `보통` / `낮음` |
+| 이유 | 한 줄 |
+| 규칙 동의 | `코드 규칙` 사례만. 후보 A 안내에 동의하면 `예`, 아니면 `아니오`(이유에 대안) |
+| 원문 메모 | 선택. 원문에 이미 답이 있거나 다른 정보가 더 중요하면 적는다 |
+
+후보 순서는 사례마다 섞여 있다. 순서에는 의미가 없다.
+
+## 합격 기준 (초안, 팀 확정 전)
+
+- 제약 위반·승인 전 근거 사용·잘못된 인용 0건
+- 모델 1순위가 합의 허용 범위에 드는 비율 ≥ max(80%, 두 사람의 허용 범위 상호 적중률)
+- 최선 일치율, 판단 약함과 사람 확신도 `낮음`의 겹침, 확률 구간별 적중률은 기록만 한다
+"""
+
+
+def write_sheet(out: Path, seed: int) -> None:
+    out.mkdir(parents=True, exist_ok=True)
+    cases = build_cases(seed)
+    (out / "cases.json").write_text(json.dumps({"seed": seed, "unit": UNIT, "years": YEARS, "cases": cases},
+                                               ensure_ascii=False, indent=2), encoding="utf-8")
+    rows = sheet_rows(cases)
+    with (out / "sheet.csv").open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    (out / "GUIDE.md").write_text(GUIDE, encoding="utf-8")
+    kinds = Counter(case["kind"] for case in cases)
+    print(json.dumps({"cases": len(cases), "model": kinds["model"], "rule": kinds["rule"], "out": str(out)},
+                     ensure_ascii=False))
+
+
+def measure(out: Path) -> None:
+    client = ZoroClient.from_env()
+    if client is None:
+        raise SystemExit("Set REPORTANCHOR_ZORO_URL, REPORTANCHOR_ZORO_MODEL and REPORTANCHOR_ZORO_REVISION")
+    cases = json.loads((out / "cases.json").read_text(encoding="utf-8"))["cases"]
+    results = {}
+    for case in cases:
+        if case["kind"] != "model":
+            continue
+        options = options_for(case)
+        # 시트와 같은 후보 순서로 보낸다(모델 입력 순서도 사례마다 섞인다).
+        ordered = {info: options.allowed[info] for info in case["letters"].values()}
+        try:
+            decision = ds.decide(client, ds.model_state(request_for(case), options), ordered)
+            results[case["case_id"]] = {"action": decision.action, "probabilities": decision.probabilities,
+                                        "low_confidence": decision.low_confidence,
+                                        "violation": decision.action not in ordered}
+        except ZoroError as exc:
+            results[case["case_id"]] = {"error": str(exc)}
+    (out / "model_choices.json").write_text(json.dumps(
+        {"measured_at": time.strftime("%Y-%m-%d %H:%M:%S %z"), "model": client.model, "revision": client.revision,
+         "results": results}, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(json.dumps({"measured": len(results), "errors": sum("error" in r for r in results.values())}))
+
+
+def read_labels(path: Path, cases: dict[str, dict]) -> dict[str, dict]:
+    labels, problems = {}, []
+    with path.open(encoding="utf-8-sig", newline="") as handle:
+        for row in csv.DictReader(handle):
+            case = cases.get(row.get("case_id", ""))
+            if case is None:
+                continue
+            letters = case["letters"]
+            allowed = {x.strip().upper() for x in row[LABEL_COLUMNS[0]].replace("，", ",").split(",") if x.strip()}
+            best = row[LABEL_COLUMNS[1]].strip().upper()
+            confidence = row[LABEL_COLUMNS[2]].strip()
+            if case["kind"] == "model":
+                if best != "애매" and (best not in letters or not allowed <= set(letters) or best not in allowed):
+                    problems.append(f"{path.name} {case['case_id']}: 허용·최선을 후보 글자로 적고 최선을 허용에 포함해 주세요")
+                    continue
+                if confidence and confidence not in CONFIDENCE:
+                    problems.append(f"{path.name} {case['case_id']}: 확신도는 높음/보통/낮음")
+                labels[case["case_id"]] = {"allowed": {letters[x] for x in allowed},
+                                           "best": None if best == "애매" else letters[best],
+                                           "confidence": confidence, "reason": row[LABEL_COLUMNS[3]].strip()}
+            else:
+                agree = row[LABEL_COLUMNS[4]].strip()
+                if agree:
+                    labels[case["case_id"]] = {"rule_agree": agree == "예", "reason": row[LABEL_COLUMNS[3]].strip()}
+    if problems:
+        raise SystemExit("\n".join(problems))
+    return labels
+
+
+def kappa(pairs: list[tuple[str, str]]) -> float | None:
+    if not pairs:
+        return None
+    observed = sum(a == b for a, b in pairs) / len(pairs)
+    left, right = Counter(a for a, _ in pairs), Counter(b for _, b in pairs)
+    expected = sum(left[k] * right[k] for k in left) / len(pairs) ** 2
+    return 1.0 if expected == 1 else round((observed - expected) / (1 - expected), 3)
+
+
+def score(out: Path, label_paths: list[Path], consensus_path: Path | None) -> None:
+    cases = {case["case_id"]: case for case in json.loads((out / "cases.json").read_text(encoding="utf-8"))["cases"]}
+    a, b = (read_labels(path, cases) for path in label_paths)
+    model_ids = [cid for cid, case in cases.items() if case["kind"] == "model"]
+    both = [cid for cid in model_ids if cid in a and cid in b and a[cid]["best"] and b[cid]["best"]]
+    mutual = [cid for cid in both if a[cid]["best"] in b[cid]["allowed"] and b[cid]["best"] in a[cid]["allowed"]]
+    disagreements = [cid for cid in both if a[cid]["best"] != b[cid]["best"]]
+    consensus = read_labels(consensus_path, cases) if consensus_path else {}
+    final = {}
+    for cid in model_ids:
+        if cid in consensus:
+            final[cid] = consensus[cid]
+        elif cid in a and cid in b:  # 합의 시트가 없으면 두 허용 범위의 교집합, 최선은 같을 때만
+            allowed = a[cid]["allowed"] & b[cid]["allowed"]
+            best = a[cid]["best"] if a[cid]["best"] == b[cid]["best"] else None
+            final[cid] = {"allowed": allowed, "best": best}
+    usable = {cid: label for cid, label in final.items() if label["allowed"]}
+    choices_path = out / "model_choices.json"
+    model = json.loads(choices_path.read_text(encoding="utf-8"))["results"] if choices_path.exists() else {}
+    scored = [cid for cid in usable if "action" in model.get(cid, {})]
+    hit = [cid for cid in scored if model[cid]["action"] in usable[cid]["allowed"]]
+    best_scored = [cid for cid in scored if usable[cid]["best"]]
+    best_hit = [cid for cid in best_scored if model[cid]["action"] == usable[cid]["best"]]
+    mutual_rate = len(mutual) / len(both) if both else None
+    bar = max(0.8, mutual_rate or 0)
+    bins = {"< 0.5": [], "0.5–0.7": [], "≥ 0.7": []}
+    for cid in scored:
+        top = max(model[cid]["probabilities"].values())
+        bins["< 0.5" if top < 0.5 else "0.5–0.7" if top < 0.7 else "≥ 0.7"].append(cid in hit)
+    low_model = [cid for cid in scored if model[cid]["low_confidence"]]
+    low_human = [cid for cid in low_model if "낮음" in (a.get(cid, {}).get("confidence"), b.get(cid, {}).get("confidence"))]
+    rule_ids = [cid for cid, case in cases.items() if case["kind"] == "rule"]
+    rule_votes = [(cid, a.get(cid, {}).get("rule_agree"), b.get(cid, {}).get("rule_agree")) for cid in rule_ids]
+    violations = sum(r.get("violation", False) for r in model.values())
+
+    pct = lambda n, d: f"{n}/{d} ({n / d:.0%})" if d else "-"
+    lines = ["# Zoro-1 의사결정 정답 라벨 채점", "",
+             f"- 라벨: {', '.join(p.name for p in label_paths)}" + (f" · 합의: {consensus_path.name}" if consensus_path else " · 합의 시트 없음(교집합 사용)"),
+             f"- 모델 결과: {'model_choices.json' if model else '없음(measure 먼저 실행)'}", "",
+             "## 사람 사이 일치", "",
+             f"- 최선 일치 κ = {kappa([(a[c]['best'], b[c]['best']) for c in both])} (n={len(both)})",
+             f"- 허용 범위 상호 적중: {pct(len(mutual), len(both))}",
+             f"- 최선이 다른 사례 {len(disagreements)}건: {', '.join(disagreements) or '없음'}", "",
+             "## 모델 채점", "",
+             f"- 제약 위반: {violations}건 (기준 0)",
+             f"- 1순위가 허용 범위 안: {pct(len(hit), len(scored))} · 합격선 {bar:.0%} → "
+             + ("**통과**" if scored and len(hit) / len(scored) >= bar and violations == 0 else "**미달**" if scored else "-"),
+             f"- 최선 일치(기록용): {pct(len(best_hit), len(best_scored))}",
+             f"- 애매·허용 범위 없음으로 제외: {len(final) - len(usable)}건",
+             f"- 모델 판단 약함 {len(low_model)}건 중 사람 확신도 '낮음' 포함 {len(low_human)}건", "",
+             "| 모델 최고 확률 | 사례 | 허용 범위 적중 |", "|---|---|---|"]
+    lines += [f"| {name} | {len(v)} | {pct(sum(v), len(v))} |" for name, v in bins.items()]
+    lines += ["", "## 코드 규칙 동의", "", "| 사례 | 라벨러 1 | 라벨러 2 |", "|---|---|---|"]
+    mark = {True: "예", False: "아니오", None: "-"}
+    lines += [f"| {cid} | {mark[x]} | {mark[y]} |" for cid, x, y in rule_votes]
+    lines += ["", "## 사례별", "", "| 사례 | 상황 | 합의 허용 | 합의 최선 | 모델 | 확률 | 적중 |", "|---|---|---|---|---|---|---|"]
+    for cid in model_ids:
+        label, choice = final.get(cid), model.get(cid, {})
+        probs = ", ".join(f"{k} {v:.2f}" for k, v in (choice.get("probabilities") or {}).items())
+        lines.append(f"| {cid} | {cases[cid]['focus']} | {', '.join(sorted(label['allowed'])) if label else '-'} | "
+                     f"{(label or {}).get('best') or '애매/불일치'} | {choice.get('action', '-')} | {probs or '-'} | "
+                     f"{'예' if cid in hit else '아니오' if cid in scored else '-'} |")
+    (out / "score.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"wrote {out / 'score.md'}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name in ("sheet", "measure", "score"):
+        command = sub.add_parser(name)
+        command.add_argument("--out", required=True, type=Path)
+        if name == "sheet":
+            command.add_argument("--seed", type=int, default=20261209)
+        if name == "score":
+            command.add_argument("--labels", required=True, type=Path, nargs=2)
+            command.add_argument("--consensus", type=Path)
+    args = parser.parse_args()
+    if args.command == "sheet":
+        write_sheet(args.out, args.seed)
+    elif args.command == "measure":
+        measure(args.out)
+    else:
+        score(args.out, args.labels, args.consensus)
+
+
+if __name__ == "__main__":
+    main()

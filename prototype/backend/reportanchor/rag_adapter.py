@@ -482,13 +482,17 @@ class RagAdapter:
         def reply(status, message):
             return build_review(ref, mode, status, summary=message, answer=compose_text(message), route=route)
 
+        def withhold(reason, message):  # 보류는 코드가 사유와 함께 기록한다(decision_support.HOLD_REASONS)
+            nodes.append({"node_id": "decision_support", "status": "withheld", "reason": reason})
+            return reply("clarification", message)
+
         if not self.settings.zoro_budget_pilot:
             return reply("unsupported", "사업계획 의사결정 지원 파일럿이 꺼져 있어요.")
         budget, missing = decision_support.analyze(question)
         if len(ids) != 1:
-            return reply("clarification", "PDF 한 개만 선택해 주세요. " + decision_support.EXAMPLE)
+            return withhold("request_incomplete", "PDF 한 개만 선택해 주세요. " + decision_support.EXAMPLE)
         if budget is None:
-            return reply("clarification", decision_support.clarification(missing))
+            return withhold("request_incomplete", decision_support.clarification(missing))
         key = ids[0]
         version = docs[key]["document_version"]
         if version not in self.settings.zoro_public_pdf_shas:
@@ -517,14 +521,21 @@ class RagAdapter:
 
         with self.workspace.lock:
             if not evidence_current():
-                return reply("clarification", "실행 중 원문 또는 승인 상태가 바뀌었어요. 다시 검토해 주세요.")
+                return withhold("state_changed", "실행 중 원문 또는 승인 상태가 바뀌었어요. 다시 검토해 주세요.")
         result = job["result"]
         view = project_t03(result, docs, distinct_targets=True)
-        trace = decision_support.augment(result, view, budget, version, key, self.zoro)
+        def page_blocks(page):
+            return demo.page_blocks.get((demo.doc_id, demo.version, page), [])
+
+        def chunk_for_block(block_id):  # 승인 전(검토 필요) 청크는 근거로 쓰지 않는다
+            return next((chunk["chunk_id"] for chunk in demo.chunks if not chunk.get("review_required")
+                         and any(span["block_id"] == block_id for span in chunk["source_spans"])), None)
+
+        trace = decision_support.augment(result, view, budget, version, key, self.zoro, page_blocks, chunk_for_block)
         nodes.append({"node_id": "decision_support", **trace})
         with self.workspace.lock:
             if not evidence_current():
-                return reply("clarification", "실행 중 원문 또는 승인 상태가 바뀌었어요. 다시 검토해 주세요.")
+                return withhold("state_changed", "실행 중 원문 또는 승인 상태가 바뀌었어요. 다시 검토해 주세요.")
             review = build_review(ref, mode, view["status"], summary=view["summary"], answer=view["answer"],
                                   notice=view["notice"], sources=view["sources"], route=route,
                                   error_message=view["error_message"])

@@ -1,0 +1,888 @@
+{
+  "seed": 20261209,
+  "unit": "백만원",
+  "years": [
+    2024,
+    2025
+  ],
+  "cases": [
+    {
+      "case_id": "opex-upper_deep_cut",
+      "metric": "경상운영비",
+      "earlier": "4532",
+      "later": "4566",
+      "bound": "4430",
+      "operator": "<=",
+      "pages": "p.109, p.112",
+      "note": "",
+      "reason": {
+        "text": "신규인력(5명) 복리후생비 및 공공요금 등 증액",
+        "page": 109,
+        "block_id": "doc_0530d100e08517b6:p0109:b0019",
+        "start": 23,
+        "end": 49
+      },
+      "kind": "model",
+      "focus": "cut",
+      "letters": {
+        "A": "essential_floor",
+        "B": "reducible_items"
+      }
+    },
+    {
+      "case_id": "opex-upper_shallow_cut",
+      "metric": "경상운영비",
+      "earlier": "4532",
+      "later": "4566",
+      "bound": "4524",
+      "operator": "<=",
+      "pages": "p.109, p.112",
+      "note": "",
+      "reason": {
+        "text": "신규인력(5명) 복리후생비 및 공공요금 등 증액",
+        "page": 109,
+        "block_id": "doc_0530d100e08517b6:p0109:b0019",
+        "start": 23,
+        "end": 49
+      },
+      "kind": "model",
+      "focus": "cut",
+      "letters": {
+        "A": "essential_floor",
+        "B": "reducible_items"
+      }
+    },
+    {
+      "case_id": "opex-upper_one_near_low",
+      "metric": "경상운영비",
+      "earlier": "4532",
+      "later": "4566",
+      "bound": "4535",
+      "operator": "<=",
+      "pages": "p.109, p.112",
+      "note": "",
+      "reason": {
+        "text": "신규인력(5명) 복리후생비 및 공공요금 등 증액",
+        "page": 109,
+        "block_id": "doc_0530d100e08517b6:p0109:b0019",
+        "start": 23,
+        "end": 49
+      },
+      "kind": "model",
+      "focus": "freeze",
+      "letters": {
+        "A": "increase_reason",
+        "B": "reducible_items",
+        "C": "essential_floor"
+      }
+    },
+    {
+      "case_id": "opex-upper_one_near_high",
+      "metric": "경상운영비",
+      "earlier": "4532",
+      "later": "4566",
+      "bound": "4563",
+      "operator": "<=",
+      "pages": "p.109, p.112",
+      "note": "",
+      "reason": {
+        "text": "신규인력(5명) 복리후생비 및 공공요금 등 증액",
+        "page": 109,
+        "block_id": "doc_0530d100e08517b6:p0109:b0019",
+        "start": 23,
+        "end": 49
+      },
+      "kind": "model",
+      "focus": "freeze",
+      "letters": {
+        "A": "increase_reason",
+        "B": "essential_floor",
+        "C": "reducible_items"
+      }
+    },
+    {
+      "case_id": "opex-upper_edge_strict",
+      "metric": "경상운영비",
+      "earlier": "4532",
+      "later": "4566",
+      "bound": "4566",
+      "operator": "<",
+      "pages": "p.109, p.112",
+      "note": "",
+      "reason": {
+        "text": "신규인력(5명) 복리후생비 및 공공요금 등 증액",
+        "page": 109,
+        "block_id": "doc_0530d100e08517b6:p0109:b0019",
+        "start": 23,
+        "end": 49
+      },
+      "kind": "model",
+      "focus": "freeze",
+      "letters": {
+        "A": "essential_floor",
+        "B": "increase_reason",
+        "C": "reducible_items"
+      }
+    },
+    {
+      "case_id": "opex-upper_tight_small",
+      "metric": "경상운영비",
+      "earlier": "4532",
+      "later": "4566",
+      "bound": "4575",
+      "operator": "<=",
+      "pages": "p.109, p.112",
+      "note": "",
+      "reason": {
+        "text": "신규인력(5명) 복리후생비 및 공공요금 등 증액",
+        "page": 109,
+        "block_id": "doc_0530d100e08517b6:p0109:b0019",
+        "start": 23,
+        "end": 49
+      },
+      "kind": "model",
+      "focus": "both_tight",
+      "letters": {
+        "A": "reducible_items",
+        "B": "increase_reason"
+      }
+    },
+    {
+      "case_id": "opex-upper_tight_large",
+      "metric": "경상운영비",
+      "earlier": "4532",
+      "later": "4566",
+      "bound": "4597",
+      "operator": "<=",
+      "pages": "p.109, p.112",
+      "note": "",
+      "reason": {
+        "text": "신규인력(5명) 복리후생비 및 공공요금 등 증액",
+        "page": 109,
+        "block_id": "doc_0530d100e08517b6:p0109:b0019",
+        "start": 23,
+        "end": 49
+      },
+      "kind": "model",
+      "focus": "both_tight",
+      "letters": {
+        "A": "reducible_items",
+        "B": "increase_reason"
+      }
+    },
+    {
+      "case_id": "opex-upper_ample",
+      "metric": "경상운영비",
+      "earlier": "4532",
+      "later": "4566",
+      "bound": "4634",
+      "operator": "<=",
+      "pages": "p.109, p.112",
+      "note": "",
+      "reason": {
+        "text": "신규인력(5명) 복리후생비 및 공공요금 등 증액",
+        "page": 109,
+        "block_id": "doc_0530d100e08517b6:p0109:b0019",
+        "start": 23,
+        "end": 49
+      },
+      "kind": "rule",
+      "focus": "both_ample",
+      "letters": {
+        "A": "increase_reason"
+      }
+    },
+    {
+      "case_id": "opex-lower_one",
+      "metric": "경상운영비",
+      "earlier": "4532",
+      "later": "4566",
+      "bound": "4549",
+      "operator": ">=",
+      "pages": "p.109, p.112",
+      "note": "",
+      "reason": {
+        "text": "신규인력(5명) 복리후생비 및 공공요금 등 증액",
+        "page": 109,
+        "block_id": "doc_0530d100e08517b6:p0109:b0019",
+        "start": 23,
+        "end": 49
+      },
+      "kind": "rule",
+      "focus": "maintain",
+      "letters": {
+        "A": "increase_reason"
+      }
+    },
+    {
+      "case_id": "opex-lower_raise",
+      "metric": "경상운영비",
+      "earlier": "4532",
+      "later": "4566",
+      "bound": "4600",
+      "operator": ">=",
+      "pages": "p.109, p.112",
+      "note": "",
+      "reason": {
+        "text": "신규인력(5명) 복리후생비 및 공공요금 등 증액",
+        "page": 109,
+        "block_id": "doc_0530d100e08517b6:p0109:b0019",
+        "start": 23,
+        "end": 49
+      },
+      "kind": "rule",
+      "focus": "raise",
+      "letters": {
+        "A": "increase_basis"
+      }
+    },
+    {
+      "case_id": "opex-lower_tight",
+      "metric": "경상운영비",
+      "earlier": "4532",
+      "later": "4566",
+      "bound": "4515",
+      "operator": ">=",
+      "pages": "p.109, p.112",
+      "note": "",
+      "reason": {
+        "text": "신규인력(5명) 복리후생비 및 공공요금 등 증액",
+        "page": 109,
+        "block_id": "doc_0530d100e08517b6:p0109:b0019",
+        "start": 23,
+        "end": 49
+      },
+      "kind": "rule",
+      "focus": "both_tight",
+      "letters": {
+        "A": "increase_reason"
+      }
+    },
+    {
+      "case_id": "opex-lower_ample",
+      "metric": "경상운영비",
+      "earlier": "4532",
+      "later": "4566",
+      "bound": "4464",
+      "operator": ">=",
+      "pages": "p.109, p.112",
+      "note": "",
+      "reason": {
+        "text": "신규인력(5명) 복리후생비 및 공공요금 등 증액",
+        "page": 109,
+        "block_id": "doc_0530d100e08517b6:p0109:b0019",
+        "start": 23,
+        "end": 49
+      },
+      "kind": "rule",
+      "focus": "both_ample",
+      "letters": {
+        "A": "increase_reason"
+      }
+    },
+    {
+      "case_id": "opex_noreason-upper_deep_cut",
+      "metric": "경상운영비",
+      "earlier": "4532",
+      "later": "4566",
+      "bound": "4430",
+      "operator": "<=",
+      "pages": "p.109, p.112",
+      "note": "변형: 문서 사유를 시스템이 찾지 못했다고 가정",
+      "reason": null,
+      "kind": "model",
+      "focus": "cut",
+      "letters": {
+        "A": "reducible_items",
+        "B": "essential_floor"
+      }
+    },
+    {
+      "case_id": "opex_noreason-upper_shallow_cut",
+      "metric": "경상운영비",
+      "earlier": "4532",
+      "later": "4566",
+      "bound": "4524",
+      "operator": "<=",
+      "pages": "p.109, p.112",
+      "note": "변형: 문서 사유를 시스템이 찾지 못했다고 가정",
+      "reason": null,
+      "kind": "model",
+      "focus": "cut",
+      "letters": {
+        "A": "reducible_items",
+        "B": "essential_floor"
+      }
+    },
+    {
+      "case_id": "opex_noreason-upper_one_near_low",
+      "metric": "경상운영비",
+      "earlier": "4532",
+      "later": "4566",
+      "bound": "4535",
+      "operator": "<=",
+      "pages": "p.109, p.112",
+      "note": "변형: 문서 사유를 시스템이 찾지 못했다고 가정",
+      "reason": null,
+      "kind": "model",
+      "focus": "freeze",
+      "letters": {
+        "A": "essential_floor",
+        "B": "reducible_items",
+        "C": "increase_reason"
+      }
+    },
+    {
+      "case_id": "opex_noreason-upper_one_near_high",
+      "metric": "경상운영비",
+      "earlier": "4532",
+      "later": "4566",
+      "bound": "4563",
+      "operator": "<=",
+      "pages": "p.109, p.112",
+      "note": "변형: 문서 사유를 시스템이 찾지 못했다고 가정",
+      "reason": null,
+      "kind": "model",
+      "focus": "freeze",
+      "letters": {
+        "A": "reducible_items",
+        "B": "increase_reason",
+        "C": "essential_floor"
+      }
+    },
+    {
+      "case_id": "opex_noreason-upper_edge_strict",
+      "metric": "경상운영비",
+      "earlier": "4532",
+      "later": "4566",
+      "bound": "4566",
+      "operator": "<",
+      "pages": "p.109, p.112",
+      "note": "변형: 문서 사유를 시스템이 찾지 못했다고 가정",
+      "reason": null,
+      "kind": "model",
+      "focus": "freeze",
+      "letters": {
+        "A": "increase_reason",
+        "B": "essential_floor",
+        "C": "reducible_items"
+      }
+    },
+    {
+      "case_id": "opex_noreason-upper_tight_small",
+      "metric": "경상운영비",
+      "earlier": "4532",
+      "later": "4566",
+      "bound": "4575",
+      "operator": "<=",
+      "pages": "p.109, p.112",
+      "note": "변형: 문서 사유를 시스템이 찾지 못했다고 가정",
+      "reason": null,
+      "kind": "model",
+      "focus": "both_tight",
+      "letters": {
+        "A": "reducible_items",
+        "B": "increase_reason"
+      }
+    },
+    {
+      "case_id": "opex_noreason-upper_tight_large",
+      "metric": "경상운영비",
+      "earlier": "4532",
+      "later": "4566",
+      "bound": "4597",
+      "operator": "<=",
+      "pages": "p.109, p.112",
+      "note": "변형: 문서 사유를 시스템이 찾지 못했다고 가정",
+      "reason": null,
+      "kind": "model",
+      "focus": "both_tight",
+      "letters": {
+        "A": "increase_reason",
+        "B": "reducible_items"
+      }
+    },
+    {
+      "case_id": "opex_noreason-upper_ample",
+      "metric": "경상운영비",
+      "earlier": "4532",
+      "later": "4566",
+      "bound": "4634",
+      "operator": "<=",
+      "pages": "p.109, p.112",
+      "note": "변형: 문서 사유를 시스템이 찾지 못했다고 가정",
+      "reason": null,
+      "kind": "rule",
+      "focus": "both_ample",
+      "letters": {
+        "A": "increase_reason"
+      }
+    },
+    {
+      "case_id": "opex_noreason-lower_one",
+      "metric": "경상운영비",
+      "earlier": "4532",
+      "later": "4566",
+      "bound": "4549",
+      "operator": ">=",
+      "pages": "p.109, p.112",
+      "note": "변형: 문서 사유를 시스템이 찾지 못했다고 가정",
+      "reason": null,
+      "kind": "rule",
+      "focus": "maintain",
+      "letters": {
+        "A": "increase_reason"
+      }
+    },
+    {
+      "case_id": "opex_noreason-lower_raise",
+      "metric": "경상운영비",
+      "earlier": "4532",
+      "later": "4566",
+      "bound": "4600",
+      "operator": ">=",
+      "pages": "p.109, p.112",
+      "note": "변형: 문서 사유를 시스템이 찾지 못했다고 가정",
+      "reason": null,
+      "kind": "rule",
+      "focus": "raise",
+      "letters": {
+        "A": "increase_basis"
+      }
+    },
+    {
+      "case_id": "opex_noreason-lower_tight",
+      "metric": "경상운영비",
+      "earlier": "4532",
+      "later": "4566",
+      "bound": "4515",
+      "operator": ">=",
+      "pages": "p.109, p.112",
+      "note": "변형: 문서 사유를 시스템이 찾지 못했다고 가정",
+      "reason": null,
+      "kind": "rule",
+      "focus": "both_tight",
+      "letters": {
+        "A": "increase_reason"
+      }
+    },
+    {
+      "case_id": "opex_noreason-lower_ample",
+      "metric": "경상운영비",
+      "earlier": "4532",
+      "later": "4566",
+      "bound": "4464",
+      "operator": ">=",
+      "pages": "p.109, p.112",
+      "note": "변형: 문서 사유를 시스템이 찾지 못했다고 가정",
+      "reason": null,
+      "kind": "rule",
+      "focus": "both_ample",
+      "letters": {
+        "A": "increase_reason"
+      }
+    },
+    {
+      "case_id": "personnel-upper_deep_cut",
+      "metric": "인건비",
+      "earlier": "29486",
+      "later": "30572",
+      "bound": "26228",
+      "operator": "<=",
+      "pages": "p.105, p.111",
+      "note": "",
+      "reason": null,
+      "kind": "model",
+      "focus": "cut",
+      "letters": {
+        "A": "essential_floor",
+        "B": "reducible_items"
+      }
+    },
+    {
+      "case_id": "personnel-upper_shallow_cut",
+      "metric": "인건비",
+      "earlier": "29486",
+      "later": "30572",
+      "bound": "29215",
+      "operator": "<=",
+      "pages": "p.105, p.111",
+      "note": "",
+      "reason": null,
+      "kind": "model",
+      "focus": "cut",
+      "letters": {
+        "A": "essential_floor",
+        "B": "reducible_items"
+      }
+    },
+    {
+      "case_id": "personnel-upper_one_near_low",
+      "metric": "인건비",
+      "earlier": "29486",
+      "later": "30572",
+      "bound": "29595",
+      "operator": "<=",
+      "pages": "p.105, p.111",
+      "note": "",
+      "reason": null,
+      "kind": "model",
+      "focus": "freeze",
+      "letters": {
+        "A": "increase_reason",
+        "B": "reducible_items",
+        "C": "essential_floor"
+      }
+    },
+    {
+      "case_id": "personnel-upper_one_near_high",
+      "metric": "인건비",
+      "earlier": "29486",
+      "later": "30572",
+      "bound": "30463",
+      "operator": "<=",
+      "pages": "p.105, p.111",
+      "note": "",
+      "reason": null,
+      "kind": "model",
+      "focus": "freeze",
+      "letters": {
+        "A": "reducible_items",
+        "B": "increase_reason",
+        "C": "essential_floor"
+      }
+    },
+    {
+      "case_id": "personnel-upper_edge_strict",
+      "metric": "인건비",
+      "earlier": "29486",
+      "later": "30572",
+      "bound": "30572",
+      "operator": "<",
+      "pages": "p.105, p.111",
+      "note": "",
+      "reason": null,
+      "kind": "model",
+      "focus": "freeze",
+      "letters": {
+        "A": "reducible_items",
+        "B": "increase_reason",
+        "C": "essential_floor"
+      }
+    },
+    {
+      "case_id": "personnel-upper_tight_small",
+      "metric": "인건비",
+      "earlier": "29486",
+      "later": "30572",
+      "bound": "30844",
+      "operator": "<=",
+      "pages": "p.105, p.111",
+      "note": "",
+      "reason": null,
+      "kind": "model",
+      "focus": "both_tight",
+      "letters": {
+        "A": "increase_reason",
+        "B": "reducible_items"
+      }
+    },
+    {
+      "case_id": "personnel-upper_tight_large",
+      "metric": "인건비",
+      "earlier": "29486",
+      "later": "30572",
+      "bound": "31549",
+      "operator": "<=",
+      "pages": "p.105, p.111",
+      "note": "",
+      "reason": null,
+      "kind": "model",
+      "focus": "both_tight",
+      "letters": {
+        "A": "reducible_items",
+        "B": "increase_reason"
+      }
+    },
+    {
+      "case_id": "personnel-upper_ample",
+      "metric": "인건비",
+      "earlier": "29486",
+      "later": "30572",
+      "bound": "32744",
+      "operator": "<=",
+      "pages": "p.105, p.111",
+      "note": "",
+      "reason": null,
+      "kind": "rule",
+      "focus": "both_ample",
+      "letters": {
+        "A": "increase_reason"
+      }
+    },
+    {
+      "case_id": "personnel-lower_one",
+      "metric": "인건비",
+      "earlier": "29486",
+      "later": "30572",
+      "bound": "30029",
+      "operator": ">=",
+      "pages": "p.105, p.111",
+      "note": "",
+      "reason": null,
+      "kind": "rule",
+      "focus": "maintain",
+      "letters": {
+        "A": "increase_reason"
+      }
+    },
+    {
+      "case_id": "personnel-lower_raise",
+      "metric": "인건비",
+      "earlier": "29486",
+      "later": "30572",
+      "bound": "31658",
+      "operator": ">=",
+      "pages": "p.105, p.111",
+      "note": "",
+      "reason": null,
+      "kind": "rule",
+      "focus": "raise",
+      "letters": {
+        "A": "increase_basis"
+      }
+    },
+    {
+      "case_id": "personnel-lower_tight",
+      "metric": "인건비",
+      "earlier": "29486",
+      "later": "30572",
+      "bound": "28943",
+      "operator": ">=",
+      "pages": "p.105, p.111",
+      "note": "",
+      "reason": null,
+      "kind": "rule",
+      "focus": "both_tight",
+      "letters": {
+        "A": "increase_reason"
+      }
+    },
+    {
+      "case_id": "personnel-lower_ample",
+      "metric": "인건비",
+      "earlier": "29486",
+      "later": "30572",
+      "bound": "27314",
+      "operator": ">=",
+      "pages": "p.105, p.111",
+      "note": "",
+      "reason": null,
+      "kind": "rule",
+      "focus": "both_ample",
+      "letters": {
+        "A": "increase_reason"
+      }
+    },
+    {
+      "case_id": "facility-upper_deep_cut",
+      "metric": "시설비",
+      "earlier": "1914",
+      "later": "1765",
+      "bound": "1318",
+      "operator": "<=",
+      "pages": "p.110, p.113",
+      "note": "",
+      "reason": null,
+      "kind": "model",
+      "focus": "cut",
+      "letters": {
+        "A": "reducible_items",
+        "B": "essential_floor"
+      }
+    },
+    {
+      "case_id": "facility-upper_shallow_cut",
+      "metric": "시설비",
+      "earlier": "1914",
+      "later": "1765",
+      "bound": "1728",
+      "operator": "<=",
+      "pages": "p.110, p.113",
+      "note": "",
+      "reason": null,
+      "kind": "model",
+      "focus": "cut",
+      "letters": {
+        "A": "reducible_items",
+        "B": "essential_floor"
+      }
+    },
+    {
+      "case_id": "facility-upper_one_near_low",
+      "metric": "시설비",
+      "earlier": "1914",
+      "later": "1765",
+      "bound": "1780",
+      "operator": "<=",
+      "pages": "p.110, p.113",
+      "note": "",
+      "reason": null,
+      "kind": "model",
+      "focus": "maintain",
+      "letters": {
+        "A": "increase_reason",
+        "B": "reducible_items",
+        "C": "essential_floor"
+      }
+    },
+    {
+      "case_id": "facility-upper_one_near_high",
+      "metric": "시설비",
+      "earlier": "1914",
+      "later": "1765",
+      "bound": "1899",
+      "operator": "<=",
+      "pages": "p.110, p.113",
+      "note": "",
+      "reason": null,
+      "kind": "model",
+      "focus": "maintain",
+      "letters": {
+        "A": "essential_floor",
+        "B": "reducible_items",
+        "C": "increase_reason"
+      }
+    },
+    {
+      "case_id": "facility-upper_edge_strict",
+      "metric": "시설비",
+      "earlier": "1914",
+      "later": "1765",
+      "bound": "1914",
+      "operator": "<",
+      "pages": "p.110, p.113",
+      "note": "",
+      "reason": null,
+      "kind": "model",
+      "focus": "maintain",
+      "letters": {
+        "A": "essential_floor",
+        "B": "increase_reason",
+        "C": "reducible_items"
+      }
+    },
+    {
+      "case_id": "facility-upper_tight_small",
+      "metric": "시설비",
+      "earlier": "1914",
+      "later": "1765",
+      "bound": "1951",
+      "operator": "<=",
+      "pages": "p.110, p.113",
+      "note": "",
+      "reason": null,
+      "kind": "rule",
+      "focus": "both_tight",
+      "letters": {
+        "A": "increase_reason"
+      }
+    },
+    {
+      "case_id": "facility-upper_tight_large",
+      "metric": "시설비",
+      "earlier": "1914",
+      "later": "1765",
+      "bound": "2048",
+      "operator": "<=",
+      "pages": "p.110, p.113",
+      "note": "",
+      "reason": null,
+      "kind": "rule",
+      "focus": "both_tight",
+      "letters": {
+        "A": "increase_reason"
+      }
+    },
+    {
+      "case_id": "facility-upper_ample",
+      "metric": "시설비",
+      "earlier": "1914",
+      "later": "1765",
+      "bound": "2212",
+      "operator": "<=",
+      "pages": "p.110, p.113",
+      "note": "",
+      "reason": null,
+      "kind": "rule",
+      "focus": "both_ample",
+      "letters": {
+        "A": "increase_reason"
+      }
+    },
+    {
+      "case_id": "facility-lower_one",
+      "metric": "시설비",
+      "earlier": "1914",
+      "later": "1765",
+      "bound": "1840",
+      "operator": ">=",
+      "pages": "p.110, p.113",
+      "note": "",
+      "reason": null,
+      "kind": "rule",
+      "focus": "freeze",
+      "letters": {
+        "A": "increase_reason"
+      }
+    },
+    {
+      "case_id": "facility-lower_raise",
+      "metric": "시설비",
+      "earlier": "1914",
+      "later": "1765",
+      "bound": "2063",
+      "operator": ">=",
+      "pages": "p.110, p.113",
+      "note": "",
+      "reason": null,
+      "kind": "rule",
+      "focus": "raise",
+      "letters": {
+        "A": "increase_basis"
+      }
+    },
+    {
+      "case_id": "facility-lower_tight",
+      "metric": "시설비",
+      "earlier": "1914",
+      "later": "1765",
+      "bound": "1691",
+      "operator": ">=",
+      "pages": "p.110, p.113",
+      "note": "",
+      "reason": null,
+      "kind": "rule",
+      "focus": "both_tight",
+      "letters": {
+        "A": "increase_reason"
+      }
+    },
+    {
+      "case_id": "facility-lower_ample",
+      "metric": "시설비",
+      "earlier": "1914",
+      "later": "1765",
+      "bound": "1467",
+      "operator": ">=",
+      "pages": "p.110, p.113",
+      "note": "",
+      "reason": null,
+      "kind": "rule",
+      "focus": "both_ample",
+      "letters": {
+        "A": "increase_reason"
+      }
+    }
+  ]
+}
