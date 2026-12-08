@@ -39,18 +39,17 @@ MISSING_TEXT = {
 SCALARS = {"원": 0, "천원": 3, "백만원": 6, "억원": 8, "조원": 12}
 OPERATORS = {"이하": "<=", "미만": "<", "이상": ">=", "초과": ">"}
 MAX_CANDIDATES = 3  # PRD 파일럿 범위: 검토 후보는 최대 3개
-ACTIONS = {
-    "maintain": "최근 예산 수준 유지안을 우선 검토하고 실행 가능성을 확인",
-    "freeze": "기준 연도 예산 수준 동결안을 우선 검토하고 실행 가능성을 확인",
-    "request_details": "필수 운영비와 조정 가능한 비용의 세부 내역을 요청",
+# 다음에 확인할 정보(Zoro-1의 선택지). 어느 예산 수준 가정을 볼지(초점)는 코드가 조건 검사로 정한다.
+INFO = {
+    "increase_reason": "두 연도 사이 예산 변동이 어떤 항목에서 왜 생겼는지 확인. 꼭 필요한 비용 때문인지에 따라 "
+                       "유지안과 동결안의 타당성이 달라짐",
+    "essential_floor": "줄일 수 없는 고정 운영비(인건비·임차료·유지보수 계약 등) 내역 확인. 검토 중인 예산 수준에서 "
+                       "필수 운영이 가능한지 판단",
+    "reducible_items": "줄이거나 미룰 수 있는 비용 항목과 금액 확인. 기준값 초과분을 메울 수 있는지 판단",
+    "increase_basis": "하한을 맞추는 데 필요한 추가 소요의 근거와 재원 확인. 증액이 가능한지 판단",
 }
-NEXT_STEP = {
-    "maintain": "최근 예산 수준 유지안을 먼저 검토해 보세요. 필수 운영비와 배정 가능 재원을 확인해 주세요.",
-    "freeze": "기준 연도 예산 수준 동결안을 먼저 검토해 보세요. 동결이 필수 운영에 미치는 영향을 확인해 주세요.",
-    "request_details": "필수 운영비와 조정 가능한 비용의 세부 내역을 먼저 요청해 보세요.",
-}
-LABELS = {"maintain": "최근 예산 수준 유지안", "freeze": "기준 연도 예산 수준 동결안",
-          "request_details": "세부 내역 요청"}
+INFO_LABELS = {"increase_reason": "증감 사유", "essential_floor": "필수 고정 운영비 내역",
+               "reducible_items": "조정 가능 비용 항목", "increase_basis": "증액 근거와 재원"}
 # 보류는 모델이 고르는 행동이 아니다. 근거·질문·상태·모델 문제를 코드가 아래 사유로 기록하고 안내한다.
 HOLD_REASONS = ("evidence_unconfirmed", "request_incomplete", "state_changed", "model_unavailable")
 # 모델 판단이 약한 기준(초안). 라벨 세트로 다시 맞춘다. 해당하면 제안을 보이되 근거가 약하다고 알린다.
@@ -200,32 +199,84 @@ def _eligible(delta: Decimal, operator: str) -> bool:
     return {"<=": delta <= 0, "<": delta < 0, ">=": delta >= 0, ">": delta > 0}[operator]
 
 
-DECISION_QUESTION = "확인된 예산 조건으로 먼저 검토할 행동을 하나 고르세요. 운영 효과는 확인되지 않았습니다."
+DECISION_QUESTION = ("확인된 예산 조건과 검토 초점에서 다음 결정을 위해 가장 먼저 확인할 정보를 하나 고르세요. "
+                     "운영 효과와 예산 변동 사유는 문서에서 아직 확인되지 않았습니다.")
 SCENARIOS = (("maintain", 1, "최근 예산 수준 유지안"), ("freeze", 0, "기준 연도 예산 수준 동결안"))
+SCENARIO_LABELS = {action: label for action, _, label in SCENARIOS}
 
 
-def candidates(amounts: dict[int, Decimal], request: BudgetRequest) -> tuple[dict[str, str], list[dict[str, Any]]]:
-    """Code-checked options for the model and the scenario facts it sees. Shared with the offline baseline."""
-    allowed: dict[str, str] = {}
+@dataclass(frozen=True)
+class Options:
+    """Code-checked facts for one request: which assumption to focus on and which information to offer."""
+    allowed: dict[str, str]
+    scenarios: list[dict[str, Any]]
+    focus: str  # maintain · freeze (그 가정 하나만 충족) · both(둘 다 충족) · cut(상한 초과) · raise(하한 미달)
+    change: Decimal  # 비교 연도 사이 변동(나중 연도 - 기준 연도)
+    gap: Decimal | None  # 충족하지 못한 가정 중 기준값에 가장 가까운 차이
+
+
+def candidates(amounts: dict[int, Decimal], request: BudgetRequest) -> Options:
+    """Shared with the offline baseline so both measure the same options."""
     scenarios = []
     for action, index, _ in SCENARIOS:
         year = request.years[index]
         delta = amounts[year] - request.limit
-        eligible = _eligible(delta, request.operator)
-        if eligible:
-            allowed[action] = ACTIONS[action]
         scenarios.append({"id": action, "year": year, "budget_assumption": str(amounts[year]),
-                          "difference_from_bound": str(delta), "eligible": eligible})
-    # 운영 효과가 확인되지 않았으므로 세부 내역 요청은 항상 후보로 둔다(가정 2개 + 요청 1개 = 최대 3개).
-    allowed["request_details"] = ACTIONS["request_details"]
-    assert len(allowed) <= MAX_CANDIDATES
-    return allowed, scenarios
+                          "difference_from_bound": str(delta), "eligible": _eligible(delta, request.operator)})
+    eligible = [scenario["id"] for scenario in scenarios if scenario["eligible"]]
+    upper = request.operator in ("<=", "<")
+    if len(eligible) == 2:
+        # 임시 규칙(Q3 미정): 두 가정이 모두 충족하면 둘을 가르는 정보인 변동 사유만 안내한다.
+        focus, offered = "both", ["increase_reason"]
+    elif eligible:
+        focus = eligible[0]
+        offered = ["increase_reason", "essential_floor", "reducible_items"] if upper else ["increase_reason"]
+    else:
+        focus, offered = ("cut", ["essential_floor", "reducible_items"]) if upper else ("raise", ["increase_basis"])
+    change = amounts[request.years[1]] - amounts[request.years[0]]
+    if change == 0:
+        offered = [info for info in offered if info != "increase_reason"]
+    assert len(offered) <= MAX_CANDIDATES
+    gaps = [abs(Decimal(scenario["difference_from_bound"])) for scenario in scenarios if not scenario["eligible"]]
+    return Options({info: INFO[info] for info in offered}, scenarios, focus, change, min(gaps) if gaps else None)
+
+
+def next_step(info: str | None, options: Options, request: BudgetRequest) -> str:
+    unit = request.unit
+    if options.focus in SCENARIO_LABELS:
+        lead = f"{SCENARIO_LABELS[options.focus]}이 조건을 충족해요. 이 안을 검토하려면"
+    elif options.focus == "both":
+        if info is None:
+            return "두 연도 예산이 같고 조건을 충족해요. 현행 수준을 그대로 검토할 수 있어요."
+        lead = "두 예산 수준 가정이 모두 조건을 충족해요. 어느 안을 택할지 정하려면"
+    elif options.focus == "cut":
+        lead = "두 예산 수준 가정 모두 기준값을 넘어 추가 절감이 필요해요. 절감 가능성을 보려면"
+    else:
+        lead = "두 예산 수준 가정 모두 하한에 못 미쳐 증액이 필요해요. 증액 가능성을 보려면"
+    word = "증가분" if options.change > 0 else "감소분"
+    if options.gap:
+        gap = f"{_display(options.gap)}{unit}"
+        trim, add = f"기준값을 넘는 {gap}을 줄일 수 있는지", f"하한까지 부족한 {gap}을 늘릴 수 있는지"
+    else:  # '미만'·'초과'에서 기준값과 같은 금액
+        trim = add = "기준값과 같은 금액을 조건 안으로 조정할 수 있는지"
+    ask, why = {
+        "increase_reason": (f"{request.years[1]}년 {word} {_display(abs(options.change))}{unit}이 어떤 항목에서 왜 생겼는지",
+                            "변동이 꼭 필요한 비용 때문인지에 따라 유지안과 동결안 중 어느 쪽이 타당한지 달라져요."
+                            if options.focus == "both" else
+                            "변동이 꼭 필요한 비용 때문인지 확인하면 이 안이 타당한지 판단할 수 있어요."),
+        "essential_floor": ("줄일 수 없는 고정 운영비(인건비·임차료·유지보수 계약 등) 내역",
+                            "기준값까지 줄여도 필수 운영이 가능한지 판단하는 근거가 돼요." if options.focus == "cut"
+                            else "이 예산 수준에서도 필수 운영이 가능한지 판단하는 근거가 돼요."),
+        "reducible_items": ("줄이거나 미룰 수 있는 비용 항목과 금액", f"{trim} 판단하는 근거가 돼요."),
+        "increase_basis": ("하한을 맞추는 데 필요한 추가 소요의 근거와 재원", f"{add} 판단하는 근거가 돼요."),
+    }[info]
+    return f"{lead} 먼저 이 정보를 요청해 보세요 — {ask}. {why}"
 
 
 @dataclass(frozen=True)
 class Decision:
-    action: str
-    decided_by: str  # "rule": 후보가 하나뿐이라 모델을 부르지 않음 · "model": Zoro-1이 고름
+    action: str | None  # 확인할 정보. 후보가 없으면(두 연도 금액이 같고 모두 충족) None
+    decided_by: str  # "rule": 후보가 하나 이하라 모델을 부르지 않음 · "model": Zoro-1이 고름
     probabilities: dict[str, float] | None = None
     input_tokens: int | None = None
 
@@ -238,18 +289,22 @@ class Decision:
 
 
 def decide(client: ZoroClient | None, state: dict[str, Any], allowed: dict[str, str]) -> Decision:
-    """Pick the next action. One candidate needs no model; otherwise Zoro-1 chooses (raises ZoroError)."""
-    if len(allowed) == 1:
-        return Decision(next(iter(allowed)), "rule")
+    """Pick what to confirm next. One candidate or none needs no model; otherwise Zoro-1 chooses."""
+    if len(allowed) <= 1:
+        return Decision(next(iter(allowed), None), "rule")
     if client is None:
         raise ZoroError("not_configured")
     choice = client.choose(state, DECISION_QUESTION, allowed)
     return Decision(choice.action, "model", choice.probabilities, choice.input_tokens)
 
 
-def model_state(request: BudgetRequest, scenarios: list[dict[str, Any]]) -> dict[str, Any]:
+def model_state(request: BudgetRequest, options: Options) -> dict[str, Any]:
     return {"metric": request.metric, "unit": request.unit, "operator": request.operator,
-            "user_bound": str(request.limit), "scenarios": scenarios, "operational_impact": "unknown"}
+            "user_bound": str(request.limit), "scenarios": options.scenarios, "focus": options.focus,
+            "change_between_years": str(options.change),
+            # 문서 문맥(Q5)을 채우기 전까지는 미확인으로 둔다.
+            "document_context": {"change_reason": "unknown", "essential_costs": "unknown"},
+            "operational_impact": "unknown"}
 
 
 def augment(result: dict[str, Any], view: dict[str, Any], request: BudgetRequest, version: str,
@@ -298,8 +353,9 @@ def augment(result: dict[str, Any], view: dict[str, Any], request: BudgetRequest
         view["notice"] = answer.notices[-1].text
 
     items = []
-    allowed, candidate_state = candidates({year: by_year[year][0] for year in request.years}, request)
-    for (action, index, label), scenario in zip(SCENARIOS, candidate_state):
+    options = candidates({year: by_year[year][0] for year in request.years}, request)
+    allowed = options.allowed
+    for (action, index, label), scenario in zip(SCENARIOS, options.scenarios):
         amount, refs = by_year[request.years[index]]
         delta, eligible, year = Decimal(scenario["difference_from_bound"]), scenario["eligible"], scenario["year"]
         status = "충족" if eligible else "미충족"
@@ -316,21 +372,21 @@ def augment(result: dict[str, Any], view: dict[str, Any], request: BudgetRequest
 
     trace: dict[str, Any] = {"status": "scored", "model": client.model if client else None,
                             "revision": client.revision if client else None,
-                            "offered_actions": list(allowed)}
+                            "focus": options.focus, "offered_actions": list(allowed)}
     extra = []
     try:
-        decision = decide(client, model_state(request, candidate_state), allowed)
-        message = NEXT_STEP[decision.action]
+        decision = decide(client, model_state(request, options), allowed)
+        message = next_step(decision.action, options, request)
         trace.update(action=decision.action, decided_by=decision.decided_by, probabilities=decision.probabilities,
                      input_tokens=decision.input_tokens, low_confidence=decision.low_confidence)
         if decision.decided_by == "rule":
             trace.update(status="rule", model=None, revision=None)
             extra.append(AnswerNotice(code="decision_rule",
-                text="조건을 충족하는 예산 수준 가정이 없어 세부 내역 요청을 먼저 안내해요."))
+                text="이 조건에서는 확인할 정보가 정해져 있어 코드 규칙으로 안내해요."))
         elif decision.low_confidence:
-            options = ", ".join(LABELS[action] for action in allowed)
+            offered = ", ".join(INFO_LABELS[info] for info in allowed)
             extra.append(AnswerNotice(code="decision_low_confidence",
-                text=f"추천 근거가 약해요. 검토 후보({options})를 위 조건 검토 결과와 함께 비교해 주세요."))
+                text=f"추천 근거가 약해요. 확인할 정보 후보({offered})를 함께 비교해 주세요."))
     except ZoroError as exc:
         message = "다음 검토 제안을 불러오지 못했어요. 위의 조건 검토 결과는 확인할 수 있어요."
         trace.update(status="withheld", reason="model_unavailable", detail=str(exc))
