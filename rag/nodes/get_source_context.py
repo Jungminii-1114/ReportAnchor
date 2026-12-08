@@ -427,9 +427,6 @@ def get_source_context(
                 table_context = {k: v for k, v in table_context.items() if k != "exact_cell_positions"}
                 if cell_ranges is not None:
                     table_context["exact_cell_positions"] = cell_ranges
-                elif review_required:
-                    # Unreviewed table windows stay closed to free-text row matching.
-                    table_context["exact_cell_positions"] = []
             items.append(EvidenceItem(candidate.chunk_id, candidate.document_id,
                 candidate.document_version, candidate.rank, context_text,
                 [_source_ref(span) for span in spans], truncated, context_spans,

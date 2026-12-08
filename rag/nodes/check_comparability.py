@@ -428,6 +428,9 @@ def _candidate_windows(item, target, spec):
     periods = tuple(t.period.value for t in spec.targets)
     explicit = {int(m["year"]) for line in lines for m in _years(line.text)
                 if m["year"].isdigit() and len(m["year"]) == 4 and not m["fiscal"]}
+    if item.review_required and isinstance((item.table_context or {}).get("cells"), list):
+        # NW cell tables still under review stay closed to free-text row matching.
+        return
     if "exact_cell_positions" in (item.table_context or {}):
         if item.human_review and not item.review_required:
             yield from _anchored_table_rows(item, lines, target, spec, periods, explicit)
