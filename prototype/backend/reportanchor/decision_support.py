@@ -55,6 +55,7 @@ HOLD_REASONS = ("evidence_unconfirmed", "request_incomplete", "state_changed", "
 # 모델 판단이 약한 기준(초안). 라벨 세트로 다시 맞춘다. 해당하면 제안을 보이되 근거가 약하다고 알린다.
 LOW_CONFIDENCE_TOP = 0.5
 LOW_CONFIDENCE_MARGIN = 0.1
+NEUTRAL_IDS = "abc"  # 모델에 보내는 후보 이름. 최대 후보 수만큼 있다.
 
 
 @dataclass(frozen=True)
@@ -318,8 +319,12 @@ def decide(client: ZoroClient | None, state: dict[str, Any], allowed: dict[str, 
         return Decision(next(iter(allowed), None), "rule")
     if client is None:
         raise ZoroError("not_configured")
-    choice = client.choose(state, DECISION_QUESTION, allowed)
-    return Decision(choice.action, "model", choice.probabilities, choice.input_tokens)
+    # 후보 ID는 중립 이름(a·b·c)으로 보낸다. 설명적 ID('essential_floor' 등)가 설명문과 별개로 선택을 끌어당기는
+    # 것을 확인했다(docs/zoro-order-check-20261209.md). 응답은 원래 ID로 되돌린다.
+    names = dict(zip(NEUTRAL_IDS, allowed))
+    choice = client.choose(state, DECISION_QUESTION, {name: allowed[info] for name, info in names.items()})
+    return Decision(names[choice.action], "model", {names[name]: p for name, p in choice.probabilities.items()},
+                    choice.input_tokens)
 
 
 def model_state(request: BudgetRequest, options: Options) -> dict[str, Any]:

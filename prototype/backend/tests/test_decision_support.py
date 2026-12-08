@@ -8,8 +8,8 @@ from fastapi.testclient import TestClient
 from ollama_fake import API_KEY, BASE, FakeOllama, make_pdf, run_query, wait_job
 from reportanchor.app import create_app
 from reportanchor.config import Settings
-from reportanchor.decision_support import (BudgetRequest, Decision, analyze, augment, candidates, decide,
-                                           next_step, parse, route_hint)
+from reportanchor.decision_support import (INFO, NEUTRAL_IDS, BudgetRequest, Decision, analyze, augment, candidates,
+                                           decide, next_step, parse, route_hint)
 from reportanchor.public_view import compose_text
 from rag.llm.zoro import Choice, ZoroClient, ZoroError
 
@@ -118,9 +118,14 @@ def test_budget_pilot_routes_with_real_workspace_and_checks_source_and_boundary(
     revoke_during_choice = False
 
     def choose(state, question, actions):
-        requests.append((state, actions))
+        # 모델에는 중립 ID만 간다. 기록은 설명문으로 원래 정보 ID를 되찾아 남긴다.
+        assert set(actions) <= set(NEUTRAL_IDS)
+        by_text = {text: info for info, text in INFO.items()}
+        requests.append((state, {by_text[text]: name for name, text in actions.items()}))
         if weak:
-            return Choice("essential_floor", {"essential_floor": 0.4, "reducible_items": 0.35, "increase_reason": 0.25})
+            name = {by_text[text]: name for name, text in actions.items()}
+            return Choice(name["essential_floor"], {name["essential_floor"]: 0.4, name["reducible_items"]: 0.35,
+                                                    name["increase_reason"]: 0.25})
         if revoke_during_choice:
             workspace = app.state.ra.rag.workspace
             with workspace.lock:
@@ -324,3 +329,18 @@ def test_both_eligible_uses_the_current_plan_and_flags_a_tight_bound_by_the_chan
     assert options.focus == "both_tight" and options.closest == "freeze"
     assert list(options.allowed) == ["increase_reason"]
     assert "감소분 34백만원" in next_step("increase_reason", options, budget("4580"))
+
+
+def test_model_sees_neutral_ids_and_the_decision_maps_back():
+    options = candidates(AMOUNTS, budget("4550"))
+    seen = {}
+
+    class Client:
+        def choose(self, state, question, actions):
+            seen.update(actions)
+            return Choice("b", {"a": 0.2, "b": 0.7, "c": 0.1}, 143)
+
+    decision = decide(Client(), {}, options.allowed)
+    assert list(seen) == ["a", "b", "c"] and list(seen.values()) == list(options.allowed.values())
+    assert decision == Decision("essential_floor", "model",
+                                {"increase_reason": 0.2, "essential_floor": 0.7, "reducible_items": 0.1}, 143)
