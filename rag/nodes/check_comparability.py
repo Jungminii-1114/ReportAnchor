@@ -26,6 +26,7 @@ _UNITS = {
 }
 _UNIT_PATTERN = "|".join(re.escape(u) for u in sorted(_UNITS, key=len, reverse=True))
 _UNIT_LABEL = re.compile(r"단위\s*[:：]\s*(" + _UNIT_PATTERN + r")(?![\w%])")
+_TABLE_HEADER_UNIT = re.compile(r"[（(]\s*(" + _UNIT_PATTERN + r")\s*[）)]")
 # 값·단위 뒤에 붙을 수 있는 조사. 그 밖의 글자가 붙으면 다른 단위나 단어로 본다.
 _PARTICLE = (r"(?:이었으며|이었다|이므로|입니다|이었고|이며|이고|이다|으로|에서|에|로|은|는|이|가|을|를|과|와|의)"
              r"(?:$|[^가-힣A-Za-z0-9])")
@@ -248,13 +249,13 @@ def _attributes(fields):
 
 def _record(target, token, value_line, period_line, year_match, metric_line, unit, unit_line,
             qualifier_lines, fields, notes, uncertainty=(), period_context="", numbered_notes=None,
-            reviewed_scope=None):
+            reviewed_scope=None, *, exact_cell=False):
     start, end = token.span()
     while start < end and value_line.text[start].isspace():
         start += 1
     while end > start and value_line.text[end - 1].isspace():
         end -= 1
-    if not value_line.has_complete_slice(start, end):
+    if not exact_cell and not value_line.has_complete_slice(start, end):
         return None
     raw = value_line.text[start:end]
     symbol = token["sign"]
@@ -427,6 +428,10 @@ def _candidate_windows(item, target, spec):
     periods = tuple(t.period.value for t in spec.targets)
     explicit = {int(m["year"]) for line in lines for m in _years(line.text)
                 if m["year"].isdigit() and len(m["year"]) == 4 and not m["fiscal"]}
+    if "exact_cell_positions" in (item.table_context or {}):
+        if item.human_review and not item.review_required:
+            yield from _anchored_table_rows(item, lines, target, spec, periods, explicit)
+        return
     for index, line in enumerate(lines):
         if line.text.lstrip().startswith("|"):
             continue
@@ -508,6 +513,28 @@ def _candidate_windows(item, target, spec):
     if (not scopes and (not nature or _nature(nature) == "예산")) or _expenditure_requested(spec):
         yield from _expenditure_rows(item, lines, target, spec, periods, explicit,
                                      require_total=not scopes)
+
+
+def _anchored_table_rows(item, lines, target, spec, periods, explicit):
+    by_start = {line.start: line for line in lines}
+    for fact in item.table_context["exact_cell_positions"]:
+        value = by_start[fact["value"]]
+        rows = [by_start[start] for start in fact["row_headers"]]
+        columns = [by_start[start] for start in fact["column_headers"]]
+        metric = [line for line in rows if _compact(_ROW_NUMBERING.sub("", line.text)) == _compact(spec.metric)]
+        years = [(line, match) for line in columns for match in _years(line.text)]
+        units = [(line, match[1]) for line in columns if (match := _TABLE_HEADER_UNIT.search(line.text))]
+        fields = " ".join(line.text for line in [*rows, *columns])
+        token = _NUMBER.fullmatch(value.text)
+        if (len(metric) != 1 or len(years) != 1 or len({unit for _, unit in units}) != 1 or not token
+                or not _is_whole_value(value, token) or _CHANGE_LABEL.search(fields.replace(spec.metric, ""))):
+            continue
+        period, match = years[0]
+        unit_line, unit = units[0]
+        if _year(match, periods, explicit) != target.period.value or token["unit"] and token["unit"].strip() != unit:
+            continue
+        yield _record(target, token, value, period, match, metric[0], unit, unit_line, [*rows, *columns], fields, [],
+                      reviewed_scope=item.human_review.get("table_scope"), exact_cell=True)
 
 
 def _expenditure_requested(spec):

@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from rag.contracts import ContextExpansionConfig, DocumentRef, RetrievalRequest
 from rag.ingest.vlm_dataset import DATASET_REPORT, VLMDatasetError, build_vlm_dataset
-from rag.nodes.get_source_context import build_chunk_lookup, get_source_context, load_block_lookup
+from rag.nodes.get_source_context import build_chunk_lookup, get_source_context, load_block_lookup, reconstruct_chunk_text
 from rag.nodes.retrieve_evidence import retrieve_evidence
 from rag.retrieval.bm25 import BM25Retriever, load_chunks
 
@@ -66,10 +66,10 @@ class VLMDatasetTests(unittest.TestCase):
         self.assertEqual(json.loads((dataset / DATASET_REPORT).read_text(encoding="utf-8")), summary)
         chunks = load_chunks(dataset / summary["chunks"])
         blocks = load_block_lookup(dataset / summary["blocks"])
-        texts = [chunk["text"] for chunk in chunks]
-        # VLM JSON은 검색 가능한 문장으로 펼쳐지고 원래 JSON 문자열은 남지 않는다.
-        self.assertTrue(any("’25년 경상운영비(A+B): 4,566" in text for text in texts))
-        self.assertFalse(any('"items"' in text for text in texts))
+        # Search can use a projection, while source spans must restore the exact retained extraction.
+        self.assertTrue(any("’25년 경상운영비(A+B): 4,566" in chunk["search_text"] for chunk in chunks))
+        for chunk in chunks:
+            self.assertEqual(chunk["text"], reconstruct_chunk_text(chunk, blocks))
 
         scope = [DocumentRef(DOC, SHA)]
         request = RetrievalRequest("r", "2025년 경상운영비 A+B 금액", scope, "bm25-baseline-v1")
@@ -246,8 +246,9 @@ class VLMDatasetTests(unittest.TestCase):
         queue = workspace.review_queue(key)["entries"]
         self.assertTrue(queue)
         for item in queue:
-            line = next(line["id"] for line in item["focus_lines"] if "경상운영비:" in line["text"])
-            x = 190 if "4,532" in item["text"] else 310
+            value = next(line for line in item["focus_lines"] if line["text"] in {"4,532", "4,566"})
+            line = value["id"]
+            x = 190 if value["text"] == "4,532" else 310
             bounds = [(x-3)/595, 253/842, (x+42)/595, 272/842]
             with self.assertRaisesRegex(ValueError, "추출 영역"):
                 workspace.decide_review(key, item["chunk_id"], item["fingerprint"], True,

@@ -133,7 +133,7 @@ class ComparativeAnalysisWorkflow:
         result = _checked(get_source_context(state["n01"].data, self.chunk_lookup, self.block_lookup,
             document_scope=[DocumentRef(target.document_id, target.document_version)],
             config=self.context_config, context_profile_ref=task.context_profile,
-            human_approvals=self.human_approvals),
+            human_approvals=self.human_approvals, include_reviewed_table_cells=True),
             EvidenceBundle, task.request_ref)
         return {"n02": result}
 

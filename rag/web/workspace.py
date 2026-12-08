@@ -20,7 +20,7 @@ from uuid import uuid4
 
 from rag.contracts import ComparisonTask, ContextExpansionConfig, CriteriaReviewTask, DocumentRef, RetrievalRequest, RoutedTask
 from rag.nodes.draft_answer import DraftAnswerNode
-from rag.nodes.get_source_context import build_chunk_lookup, get_source_context, load_block_lookup
+from rag.nodes.get_source_context import anchored_table_cells, build_chunk_lookup, get_source_context, load_block_lookup
 from rag.nodes.retrieve_evidence import retrieve_evidence
 from rag.nodes.verify_grounding import _validate_client_config
 from rag.retrieval.bm25 import BM25Retriever
@@ -400,6 +400,12 @@ class Workspace:
 
     @staticmethod
     def _review_lines(demo, chunk):
+        if facts := anchored_table_cells(chunk, demo.blocks):
+            cells = {(span.start_char, span.end_char): span for fact in facts
+                     for span in [fact["value"], *fact["row_headers"], *fact["column_headers"]]}
+            return [dict(id=index, text=span.text, block_id=span.block_id, start_char=span.start_char,
+                         end_char=span.end_char, source_locator=span.source_locator)
+                    for index, span in enumerate(cells.values())]
         lines = []
         if len(chunk["source_spans"]) != 1:
             return lines
