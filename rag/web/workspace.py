@@ -32,7 +32,7 @@ from rag.workflows.claim_verification import ClaimReviewTask, ClaimVerificationW
 from rag.workflows.document_summary import SummaryDocument, split_summary_and_amounts, summarize_document
 from rag.nodes._claim_guards import asks_for_whole_document
 from rag.web.conversation import (audit_evidence, comparison_followup, evidence_question, is_followup,
-                                  resolve_followup, summarize_evidence)
+                                  resolve_followup, summarize_evidence, summarize_searches)
 from rag.web.comparison_context import (comparison_memory, describe_spec, followup_request, load_history,
                                         prepare_spec, rank_candidates)
 from rag.web.chat import confirms_reference, conversational_reply, is_document_request, is_social, load_turns, lookup_history
@@ -610,6 +610,8 @@ class Workspace:
                     self.sessions.popitem(last=False)
         return dict(kind="search", query=query, request_ref=request.request_ref, document_ids=ids,
             query_tokens=tokens, retrieval=asdict(result), source_context=asdict(context) if context else None,
+            evidence_report=summarize_searches([(None, result)], chunks,
+                {(demo.doc_id, demo.version): (key, self.records[key]["title"]) for key, demo in demos}),
             sources=self._sources(demos, result, context, tokens), draft=None,
             elapsed_ms=round((time.monotonic() - started) * 1000), generation=self.generation_info())
 
@@ -814,6 +816,8 @@ class Workspace:
             job = self._submit_review("qa", query, top_k, ids, request_ref, split_summary=False)
         elif tool == "T-02":
             job = self.review_criteria(query, top_k, ids, request_ref)
+        elif tool == "T-04":
+            job = self.verify(query, top_k, ids, request_ref)
         elif tool == "T-03":
             self._validate_query(query, top_k)
             if isinstance(ids, list) and not ids:
@@ -996,7 +1000,11 @@ class Workspace:
                             source_spans=refs, text="\\n".join(ref["text"] for ref in refs),
                             human_review=approvals.get(source.chunk_id)))
                 response = dict(kind="claim_verification", query=query, request_ref=request_ref, document_ids=ids,
-                    claim_result=asdict(result), sources=sources, elapsed_ms=round((time.monotonic() - started) * 1000))
+                    claim_result=dict(request_ref=result.request_ref, status=result.status,
+                                      findings=[asdict(item) for item in result.findings]),
+                    sources=sources, evidence_report=summarize_searches(result.searches, chunks,
+                        {identity: (doc_key, self.records[doc_key]["title"]) for identity, doc_key in by_identity.items()}),
+                    elapsed_ms=round((time.monotonic() - started) * 1000))
                 self._update_job(key, status="completed", stage="주장 검증 완료", result=response)
         except Exception:
             self._update_job(key, status="error", stage="실행 실패", error="주장 검증을 완료하지 못했습니다.")
@@ -1051,6 +1059,9 @@ class Workspace:
                         if context and context.data else 0))
                 response = dict(kind="criteria_review", query=query, request_ref=request_ref, document_ids=ids,
                     criteria_result=result, sources=sources, trace=trace, criteria_trace=criteria_trace,
+                    evidence_report=summarize_searches(
+                        [(f"기준 {number}", record.get("n01")) for number, record in enumerate(state["records"], 1)],
+                        chunks, {identity: (doc_key, self.records[doc_key]["title"]) for identity, doc_key in documents.items()}),
                     elapsed_ms=round((time.monotonic() - started) * 1000))
                 self._update_job(key, status="completed", stage="기준 검토 완료", result=response)
         except Exception:
@@ -1177,6 +1188,10 @@ class Workspace:
                 original = (conversation or {}).get("original_query", query)
                 response = dict(kind="comparison", query=original, request_ref=request_ref, document_ids=ids,
                     comparison_result=asdict(result), sources=sources,
+                    evidence_report=summarize_searches(
+                        [(f"비교 대상 {number}", hit) for number, hit in enumerate(state.get("searches", []), 1)],
+                        chunks, {identity: (doc_key, self.records[doc_key]["title"])
+                                 for identity, (doc_key, _) in selected_docs.items()}),
                     elapsed_ms=round((time.monotonic() - started) * 1000),
                     trace={name: dict(status=state[name].status, outcome=state[name].outcome)
                            for name in ("n07", "n08", "n09", "n03") if name in state})

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { FileText, FolderOpen, MessageSquare, X } from 'lucide-react';
 import { api, apiErrorText, isAbort, pollJob } from './api';
 import type { UploadResult } from './api';
@@ -16,32 +16,68 @@ type Pane = 'explorer' | 'reader' | 'review';
 type WorkspaceDialog = { kind: 'settings' | 'restore' } | { kind: 'rename'; item: DocumentItem };
 
 const pdfWideStorageKey = 'reportanchor.pdfWide';
+const evidenceAuditStorageKey = 'reportanchor.showEvidenceAudit';
 const stoppedNotice = '답변 대기를 중단했습니다. 질문을 다시 보내 이어갈 수 있습니다.';
 const scopeChangedNotice = '문서 선택이 바뀌어 이전 질문의 답변을 표시하지 않았습니다. 다시 질문해 주세요.';
+
+function reviewText(review: FinalReview) {
+  return review.answer?.blocks.map((block) => {
+    if (block.type === 'checklist') return [block.summary, ...block.items.map((item) => item.label)].join('\n');
+    if (block.type === 'claim_verdicts') return block.items.map((item) => `${item.statement} (${item.verdict})`).join('\n');
+    const segments = block.type === 'paragraph' ? block.segments : block.sentence;
+    return segments.map((segment) => segment.text.trim()).filter(Boolean).join(' ');
+  }).filter((text) => text.trim()).join('\n\n') || review.summary_text || '';
+}
 
 function conversationHistory(turns: Turn[], scopeKey: string): NonNullable<QueryRequest['conversation_history']> {
   // 현재 문서 범위와 같은 범위에서 완료된 턴만 문맥으로 보낸다(다른 문서의 답변이 섞이지 않게).
   const completed = turns.flatMap(({ question, review, notice, error, scopeKey: turnScope }) =>
     review && review.thread_status !== 'error' && !notice && !error && turnScope === scopeKey ? [{ question, review }] : []);
 
-  return completed.slice(-8).map(({ question, review }) => {
-    const answer = review.answer?.blocks.map((block) => {
-      if (block.type === 'checklist') return block.summary;
-      const segments = block.type === 'paragraph' ? block.segments : block.sentence;
-      return segments.map((segment) => segment.text.trim()).filter(Boolean).join(' ');
-    }).filter((text) => text.trim()).join('\n\n') || review.summary_text || '';
-    return {
+  return completed.slice(-8).map(({ question, review }) => ({
       question: Array.from(question).slice(0, 2000).join(''),
-      answer: Array.from(answer).slice(0, 4000).join(''),
+      answer: Array.from(reviewText(review)).slice(0, 4000).join(''),
       route: review.mode === 'search' ? 'search' : review.route ?? undefined,
-    };
-  });
+  }));
 }
 
-function comparisonRecords(turns: Turn[], scopeKey: string) {
-  // 같은 문서 범위에서 서버가 돌려준 T-03 비교 이력만 최근 24건까지 되돌려 보낸다.
-  return turns.flatMap(({ review, scopeKey: turnScope }) =>
-    review?.comparison_memory && turnScope === scopeKey ? [review.comparison_memory] : []).slice(-24);
+function comparisonRecords(turns: Turn[]) {
+  // The engine checks the document ID and version of each record against the active scope.
+  return turns.flatMap(({ review }) => review?.comparison_memory ? [review.comparison_memory] : []).slice(-24);
+}
+
+function exportConversation(turns: Turn[]) {
+  const exportedAt = new Date().toISOString();
+  const data = {
+    schema_version: 'reportanchor.conversation.v1',
+    exported_at: exportedAt,
+    turns: turns.map((turn) => {
+      const { question, ...request } = turn.request;
+      return {
+        submitted_at: turn.submittedAt,
+        finished_at: turn.finishedAt ?? null,
+        request: { ...request, query: question },
+        documents: turn.documentScope.map((doc) => ({ id: doc.document_id, title: doc.title, version: doc.document_version ?? null })),
+        model: turn.review?.model ?? null,
+        route: turn.review?.route ?? (turn.review?.mode === 'search' ? 'search' : null),
+        job_id: turn.jobId ?? null,
+        last_stage: turn.stage ?? null,
+        status: turn.error || turn.review?.thread_status === 'error' ? 'error' : turn.notice ? 'interrupted' : 'received',
+        answer_text: turn.review ? reviewText(turn.review) : null,
+        result: turn.review ?? null,
+        error: turn.error ?? turn.review?.error_message ?? null,
+        notice: turn.notice ?? null,
+      };
+    }),
+  };
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+  const anchor = window.document.createElement('a');
+  anchor.href = url;
+  anchor.download = `reportanchor-conversation-${exportedAt.replace(/[:.]/g, '-')}.json`;
+  window.document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function reviewMatches(review: FinalReview | null | undefined, requestRef: string, mode: QueryMode): review is FinalReview {
@@ -61,6 +97,9 @@ export default function App() {
   const [pdfWide, setPdfWide] = useState(() => {
     try { return localStorage.getItem(pdfWideStorageKey) === 'true'; } catch { return false; }
   });
+  const [showEvidenceAudit, setShowEvidenceAudit] = useState(() => {
+    try { return localStorage.getItem(evidenceAuditStorageKey) === 'true'; } catch { return false; }
+  });
   const [pane, setPane] = useState<Pane>('reader');
   const [highlight, setHighlight] = useState(true);
   const [mode, setMode] = useState<QueryMode>('qa');
@@ -74,6 +113,7 @@ export default function App() {
   const uploadRequest = useRef<AbortController | null>(null);
   const queryRequest = useRef<AbortController | null>(null);
   const lastPages = useRef(new Map<string, number>());
+  const rememberPage = useCallback((id: string, page: number) => { lastPages.current.set(id, page); }, []);
   const document = documents.find((item) => item.document_id === location?.documentId);
   const scope = documents.filter((item) => item.active && selected.has(item.document_id));
   const scopeKey = JSON.stringify(scope.map((item) =>
@@ -85,6 +125,9 @@ export default function App() {
   useEffect(() => {
     try { localStorage.setItem(pdfWideStorageKey, String(pdfWide)); } catch { /* 저장소를 사용할 수 없는 경우 */ }
   }, [pdfWide]);
+  useEffect(() => {
+    try { localStorage.setItem(evidenceAuditStorageKey, String(showEvidenceAudit)); } catch { /* 저장소를 사용할 수 없는 경우 */ }
+  }, [showEvidenceAudit]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -228,24 +271,37 @@ export default function App() {
     queryRequest.current = controller;
     const id = crypto.randomUUID();
     const requestScopeKey = scopeKey;
-    setTurns((current) => [...current, { id, question, mode: queryMode, scopeKey: requestScopeKey, choiceLabel: choice?.label }]);
+    const previous = [...turns].reverse().find((turn) => turn.scopeKey === requestScopeKey
+      && turn.review?.evidence_audit && !turn.review.audit_of);
+    const requestSnapshot = {
+      question, document_ids: scope.map((item) => item.document_id), mode: queryMode, top_k: limit,
+      request_ref: id, previous_job_id: previous?.jobId,
+    };
+    setTurns((current) => [...current, {
+      id, question, mode: queryMode, scopeKey: requestScopeKey, choiceLabel: choice?.label,
+      submittedAt: new Date().toISOString(), request: requestSnapshot,
+      documentScope: scope.map(({ document_id, document_version, title }) => ({ document_id, document_version, title })),
+    }]);
     setPendingId(id);
     const request: QueryRequest = {
-      question, document_ids: scope.map((item) => item.document_id), mode: queryMode, top_k: limit, request_ref: id,
+      ...requestSnapshot,
       conversation_history: conversationHistory(turns, requestScopeKey),
       comparison_context: queryMode === 'qa' ? {
-        turn: turns.length + 1, records: comparisonRecords(turns, requestScopeKey),
+        turn: turns.length + 1, records: comparisonRecords(turns),
         ...(choice ? { choice: choice.choice, baseline_year: choice.baseline_year } : {}),
       } : undefined,
     };
 
     let stage: string | undefined;
-    api.query(request, signal).then(({ job_id }) => pollJob<FinalReview>(job_id, signal, (job) => {
-      if (!signal.aborted && job.stage && job.stage !== stage) {
-        stage = job.stage;
-        updateTurn(id, { stage });
-      }
-    })).then((review) => {
+    api.query(request, signal).then(({ job_id }) => {
+      if (!signal.aborted) updateTurn(id, { jobId: job_id });
+      return pollJob<FinalReview>(job_id, signal, (job) => {
+        if (!signal.aborted && job.stage && job.stage !== stage) {
+          stage = job.stage;
+          updateTurn(id, { stage });
+        }
+      });
+    }).then((review) => {
       if (signal.aborted) return;
       if (currentScopeKey.current !== requestScopeKey) {
         updateTurn(id, { notice: scopeChangedNotice });
@@ -260,6 +316,7 @@ export default function App() {
       else updateTurn(id, { error: apiErrorText(error, '질문을 처리하지 못했습니다. 다시 시도하세요.') });
     }).finally(() => {
       if (queryRequest.current === controller) {
+        updateTurn(id, { finishedAt: new Date().toISOString() });
         queryRequest.current = null;
         setPendingId(null);
       }
@@ -294,14 +351,17 @@ export default function App() {
       onRestore={() => setDialog({ kind: 'restore' })} onSettings={() => setDialog({ kind: 'settings' })} />
     <Reader document={document} location={location} highlight={highlight} uploading={upload !== null} onPick={chooseFiles}
       pdfWide={pdfWide} onTogglePdfWide={() => setPdfWide((wide) => !wide)}
-      onHighlight={() => setHighlight(!highlight)} onPage={(page) => {
+      onHighlight={() => setHighlight(!highlight)} onVisiblePage={rememberPage} onPage={(page) => {
         if (location) navigate({ documentId: location.documentId, page });
       }} />
     <ReviewPanel documents={documents} turns={turns} mode={mode} limit={limit} upload={upload}
       pending={pendingId !== null} connectionReady={connection === 'ready'} selectedCount={scope.length} onMode={setMode} onLimit={setLimit}
-      onCancel={stopQuery} onNew={newQuestion} onSubmit={(question) => submit(question)} onJump={jump}
+      showEvidenceAudit={showEvidenceAudit} onShowEvidenceAudit={setShowEvidenceAudit}
+      onExport={() => exportConversation(turns)} onCancel={stopQuery} onNew={newQuestion}
+      onSubmit={(question) => submit(question)} onJump={jump}
       onChoose={(turn, choice) => {
-        if (turn.scopeKey !== scopeKey) {  // 범위가 바뀌면 이전 후보는 현재 이력과 맞지 않는다
+        const candidate = comparisonRecords(turns).find((record) => record.request_ref === choice.choice);
+        if (!candidate || !scope.some((doc) => doc.document_id === candidate.document_key && doc.document_version === candidate.version)) {
           setNotice('문서 선택이 바뀌어 이 선택지를 쓸 수 없습니다. 질문을 다시 보내 주세요.');
           return false;
         }

@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { ArchiveRestore, FileText, FolderOpen, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Search, Settings, X } from 'lucide-react';
-import { AnchorTile, IconButton, Popup } from './Controls';
+import { BrandMark, IconButton, Popup } from './Controls';
 import type { DocumentItem } from './contracts';
 
 interface ExplorerProps {
@@ -56,9 +56,9 @@ export function Explorer(props: ExplorerProps) {
       if (!uploading) props.onUpload(Array.from(event.dataTransfer.files));
     }}>
     <header className="pane-header explorer-header">
-      <div className="brand" title="ReportAnchor">{collapsed ? <span className="brand-dot" aria-label="ReportAnchor" /> : <>
-        <AnchorTile /><span>ReportAnchor</span>
-      </>}</div>
+      <div className="brand" title="ReportAnchor">
+        <BrandMark alt={collapsed ? 'ReportAnchor' : ''} /><span hidden={collapsed}>ReportAnchor</span>
+      </div>
       <IconButton label={collapsed ? '탐색기 펼치기' : '탐색기 접기'} aria-expanded={!collapsed}
         onClick={() => onCollapse(!collapsed)}>
         {collapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={17} />}

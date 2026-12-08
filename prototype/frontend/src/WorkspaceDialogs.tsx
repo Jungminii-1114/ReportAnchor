@@ -1,7 +1,7 @@
-import { useState } from 'react';
-import { apiErrorText } from './api';
+import { useEffect, useState } from 'react';
+import { api, apiErrorText } from './api';
 import { Dialog } from './Controls';
-import type { DocumentItem, ModelConfig, ModelRequest, Provider } from './contracts';
+import type { DocumentItem, ModelChoices, ModelConfig, ModelRequest, Provider } from './contracts';
 
 export function ModelDialog({ config, onClose, onSave }: {
   config: ModelConfig;
@@ -9,17 +9,52 @@ export function ModelDialog({ config, onClose, onSave }: {
   onSave: (config: ModelRequest) => Promise<void>;
 }) {
   const [provider, setProvider] = useState<Provider>(config.provider);
-  const [model, setModel] = useState(config.model ?? '');
+  const [model, setModel] = useState<string | null>(config.model || null);
+  const [manual, setManual] = useState(false);
+  const [customModel, setCustomModel] = useState('');
   const [addresses, setAddresses] = useState({ local: '', cloud: '', [config.provider]: config.base_url ?? '' });
+  const [catalog, setCatalog] = useState<{ key: string; choices?: ModelChoices; error?: string }>();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const address = addresses[provider].trim();
+  const catalogKey = JSON.stringify([provider, address]);
+  const currentCatalog = catalog?.key === catalogKey ? catalog : undefined;
+  const selected = model ?? currentCatalog?.choices?.recommended ?? '';
+  const options = [...new Set([...(currentCatalog?.choices?.models ?? []), ...(selected ? [selected] : [])])];
+  const name = (manual ? customModel : selected).trim();
+  const canApply = Boolean(name) && (provider === 'local' || Boolean(currentCatalog?.choices));
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const choices = await api.models(provider, address, controller.signal);
+        if (!controller.signal.aborted) setCatalog({ key: catalogKey, choices });
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setCatalog({ key: catalogKey, error: apiErrorText(error, 'Ollama 모델 목록을 불러오지 못했습니다.') });
+        }
+      }
+    }, 250);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [provider, address, catalogKey]);
+
+  function changeProvider(next: Provider) {
+    setProvider(next);
+    setModel(next === config.provider ? config.model || null : null);
+    setManual(false);
+    setCustomModel('');
+    setCatalog(undefined);
+    setError('');
+  }
 
   return <Dialog title="설정" onClose={onClose}>
     <form className="dialog-body form-stack" onSubmit={async (event) => {
       event.preventDefault();
-      const name = model.trim();
-      if (saving || !name) return;
-      const address = addresses[provider].trim();
+      if (saving || !canApply) return;
       if (address && !/^https?:\/\//i.test(address)) {
         setError('서버 주소를 http:// 또는 https://로 입력하세요.');
         return;
@@ -34,17 +69,39 @@ export function ModelDialog({ config, onClose, onSave }: {
         setSaving(false);
       }
     }}>
-      <fieldset className="mode-field"><legend>Ollama 실행 모드</legend>
-        <label><input type="radio" name="provider" checked={provider === 'local'} onChange={() => setProvider('local')} />로컬</label>
-        <label><input type="radio" name="provider" checked={provider === 'cloud'} onChange={() => setProvider('cloud')} />클라우드</label>
+      <fieldset className="mode-field" disabled={saving}><legend>Ollama 실행 모드</legend>
+        <label><input type="radio" name="provider" checked={provider === 'local'} onChange={() => changeProvider('local')} />로컬</label>
+        <label><input type="radio" name="provider" checked={provider === 'cloud'} onChange={() => changeProvider('cloud')} />클라우드</label>
       </fieldset>
       {provider === 'cloud' && <p className="field">공개 자료 실험용입니다. 질문과 선택한 원문이 외부로 전송될 수 있습니다.</p>}
-      <label className="field">모델명<input type="text" required maxLength={200} value={model} onChange={(event) => setModel(event.target.value)} /></label>
       <label className="field">서버 주소<input type="url" maxLength={300} value={addresses[provider]}
+        disabled={saving}
         placeholder={provider === 'local' ? 'http://127.0.0.1:11434' : 'https://ollama.com'}
-        onChange={(event) => setAddresses({ ...addresses, [provider]: event.target.value })} /></label>
+        onChange={(event) => {
+          if (event.target.value.trim() !== address) setCatalog(undefined);
+          setAddresses({ ...addresses, [provider]: event.target.value });
+        }} /></label>
+      <label className="field">모델
+        <select value={manual ? 'manual' : selected ? `model:${selected}` : ''} disabled={saving}
+          onChange={(event) => {
+            const value = event.target.value;
+            setManual(value === 'manual');
+            if (value !== 'manual') setModel(value.slice('model:'.length));
+          }}>
+          <option value="" disabled>모델을 선택하세요</option>
+          {options.map((option) => <option key={option} value={`model:${option}`}>
+            {option}{option === currentCatalog?.choices?.recommended ? ' (개발·검증 기준)' : ''}
+          </option>)}
+          <option value="manual">직접 입력</option>
+        </select>
+      </label>
+      {manual && <label className="field">모델 이름 직접 입력<input type="text" required maxLength={200}
+        disabled={saving} value={customModel} onChange={(event) => setCustomModel(event.target.value)} /></label>}
+      {!currentCatalog && <p className="field" role="status">모델 목록을 불러오는 중…</p>}
+      {currentCatalog?.error && <p role="alert">{currentCatalog.error}</p>}
+      {currentCatalog?.choices?.models.length === 0 && <p className="field" role="status">서버에 설치된 로컬 모델이 없습니다.</p>}
       {error && <p role="alert">{error}</p>}
-      <div className="dialog-actions"><button className="primary-button" disabled={saving || !model.trim()}>
+      <div className="dialog-actions"><button className="primary-button" disabled={saving || !canApply}>
         {saving ? '적용 중…' : '적용'}</button></div>
     </form>
   </Dialog>;

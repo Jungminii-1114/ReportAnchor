@@ -1,9 +1,9 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ButtonHTMLAttributes, ReactNode } from 'react';
-import { Anchor, Ellipsis, X } from 'lucide-react';
+import { Ellipsis, X } from 'lucide-react';
 
-export function AnchorTile() {
-  return <span className="anchor-tile" aria-hidden="true"><Anchor size={17} /></span>;
+export function BrandMark({ alt = '' }: { alt?: string }) {
+  return <img className="brand-mark" src="/reportanchor-mark.svg" alt={alt} />;
 }
 
 export function IconButton({ label, className, children, ...props }:
@@ -13,9 +13,10 @@ export function IconButton({ label, className, children, ...props }:
   </button>;
 }
 
-export function Popup({ label, compact, children }: {
+export function Popup({ label, compact, icon, children }: {
   label: string;
   compact?: boolean;
+  icon?: ReactNode;
   children: (close: () => void) => ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -72,7 +73,7 @@ export function Popup({ label, compact, children }: {
   }}>
     <button type="button" className="icon-button" ref={trigger} aria-label={label} title={label}
       aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen(!open)}>
-      <Ellipsis size={18} />
+      {icon ?? <Ellipsis size={18} />}
     </button>
     {open && <div className="popup-content" id={id} ref={content} popover="manual">{children(() => {
       trigger.current?.focus();

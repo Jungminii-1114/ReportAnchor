@@ -21,6 +21,9 @@ from .config import CLOUD_BASE_URL, DEFAULT_ALLOWED_OLLAMA_HOSTS, LOCAL_BASE_URL
 from .store import Store
 
 
+CLOUD_DEVELOPMENT_MODEL = "deepseek-v4.1-flash"
+
+
 class ModelError(Exception):
     """`code`는 내부 분류, `message`는 사용자에게 보여도 안전한 문장."""
 
@@ -135,19 +138,44 @@ class ModelManager:
             self._cfg = cfg
 
     def _probe_local(self) -> str | None:
-        try:
-            with httpx.Client(transport=self.transport, timeout=1.5, trust_env=False) as c:
-                r = c.get(LOCAL_BASE_URL + "/api/tags")
-            if r.status_code != 200:
-                return None
-            names = [item["name"] for item in r.json().get("models", [])
-                     if isinstance(item, dict) and isinstance(item.get("name"), str)
-                     and not (item.get("remote_model") or item.get("remote_host") or is_cloud_model(item["name"]))]
-        except (httpx.HTTPError, ValueError):
-            return None
+        names = self._local_models(LOCAL_BASE_URL) or []
         if self.settings.local_model in names:
             return self.settings.local_model
         return names[0] if names else None
+
+    def model_choices(self, provider: str, base_url: str | None) -> dict[str, Any]:
+        origin = normalize_origin(base_url or (LOCAL_BASE_URL if provider == "local" else CLOUD_BASE_URL))
+        if origin not in self.allowed:
+            raise PermissionError("허용 주소 목록에 없는 Ollama 서버입니다.")
+        if provider == "cloud":
+            if origin != CLOUD_BASE_URL or not self.settings.allow_cloud:
+                raise PermissionError("공개 자료용 Ollama Cloud 설정을 먼저 켜 주세요.")
+            if not self.settings.api_key:
+                raise PermissionError("서버에 OLLAMA_API_KEY를 설정해 주세요.")
+            return {"models": [CLOUD_DEVELOPMENT_MODEL], "recommended": CLOUD_DEVELOPMENT_MODEL}
+        if not self._provider_allowed(provider, origin, ""):
+            raise PermissionError("로컬 Ollama 서버 주소를 선택하세요.")
+        names = self._local_models(origin)
+        if names is None:
+            raise ModelError("unreachable", "Ollama의 설치 모델 목록을 불러오지 못했습니다.", 503)
+        return {"models": sorted(names, key=str.casefold), "recommended": None}
+
+    def _local_models(self, origin: str) -> list[str] | None:
+        try:
+            with httpx.Client(transport=self.transport, timeout=1.5, trust_env=False) as c:
+                r = c.get(origin + "/api/tags")
+            r.raise_for_status()
+            body = r.json()
+        except (httpx.HTTPError, ValueError):
+            return None
+        models = body.get("models") if isinstance(body, dict) else None
+        if not isinstance(models, list):
+            return None
+        return list(dict.fromkeys(
+            item["name"] for item in models
+            if isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"].strip()
+            and not (item.get("remote_model") or item.get("remote_host") or is_cloud_model(item["name"]))
+        ))
 
     # ---- 호출 ----
     def chat(self, messages: list[dict[str, str]], *, json_mode: bool = True,

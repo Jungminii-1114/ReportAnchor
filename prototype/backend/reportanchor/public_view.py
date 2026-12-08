@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import unicodedata
 from decimal import Decimal, InvalidOperation
@@ -65,7 +66,19 @@ class ComparisonBlock(BaseModel):
     formula: ComparisonFormula | None
 
 
-AnswerBlock = Annotated[ParagraphBlock | ChecklistBlock | ComparisonBlock, Field(discriminator="type")]
+class ClaimVerdictItem(BaseModel):
+    statement: str
+    verdict: Literal["supported", "contradicted", "insufficient", "error"]
+    detail: str
+    cite: list[int]
+
+
+class ClaimVerdictBlock(BaseModel):
+    type: Literal["claim_verdicts"] = "claim_verdicts"
+    items: list[ClaimVerdictItem]
+
+
+AnswerBlock = Annotated[ParagraphBlock | ChecklistBlock | ComparisonBlock | ClaimVerdictBlock, Field(discriminator="type")]
 
 
 class Citation(BaseModel):
@@ -77,6 +90,28 @@ class Citation(BaseModel):
     page: int = Field(ge=1)
     quote: str = Field(max_length=EXCERPT_CHARS)
     highlight_block_ids: list[str]
+
+
+class EvidenceCandidate(BaseModel):
+    document_id: str
+    document_version: str
+    title: str
+    chunk_id: str
+    pages: list[int]
+    rank: int = Field(ge=1)
+    score: float | None
+    group: str | None = None
+
+
+class EvidenceAudit(BaseModel):
+    search_status: Literal["success", "partial", "error"] | None
+    candidates: list[EvidenceCandidate]
+    citations: list[Citation]
+
+
+class ReviewModel(BaseModel):
+    provider: Literal["local", "cloud"]
+    model: str
 
 
 class AnswerNotice(BaseModel):
@@ -162,6 +197,9 @@ class PublicAnswer(BaseModel):
     route: str | None
     answer: AnswerView | None = None
     comparison_memory: ComparisonMemory | None = None
+    evidence_audit: EvidenceAudit | None = None
+    audit_of: str | None = None
+    model: ReviewModel | None = None
 
 
 def unconfirmed_item(claim_id: str, refs: list[str], reason_code: str) -> dict:
@@ -411,6 +449,57 @@ def review_sources(evidence: list[dict], docs: dict) -> list[dict]:
              "document_title": docs[ev["document_id"]]["title"], "document_version": ev["document_version"],
              "pages": ev["pages"], "excerpt": ev["chunk_text"][:EXCERPT_CHARS], "expanded_pages": []}
             for ev in evidence]
+
+
+def project_evidence_audit(report: dict | None, answer: AnswerView, docs: dict) -> EvidenceAudit | None:
+    if report is None:
+        return None
+    candidates = []
+    for row in report.get("candidates") or []:
+        doc = docs.get(row.get("document_key"))
+        rank, chunk, score = row.get("rank"), row.get("chunk_id"), row.get("score")
+        if doc is None or type(rank) is not int or rank < 1 or not isinstance(chunk, str):
+            continue
+        pages = [p for p in row.get("pages") or [] if type(p) is int and 1 <= p <= doc["page_count"]]
+        if pages:
+            candidates.append(EvidenceCandidate(document_id=doc["document_id"], document_version=doc["document_version"],
+                title=doc["title"], chunk_id=chunk, pages=pages, rank=rank, group=row.get("group"),
+                score=score if type(score) in (int, float) and math.isfinite(score) else None))
+    # Keep final references identical to the public inline citations, including their focused blocks.
+    return EvidenceAudit(search_status=report.get("search_status"), candidates=candidates, citations=answer.citations)
+
+
+def project_t04(result: dict, docs: dict) -> dict:
+    evidence = evidence_index(result.get("sources") or [], docs)
+    registry = CitationRegistry(evidence, docs)
+    items = []
+    for finding in result["claim_result"]["findings"]:
+        statement = finding["statement"]
+        verdict = finding.get("verdict")
+        refs = located_refs(finding.get("sources"), [], evidence, statement)
+        if finding.get("error_stage") or verdict is None:
+            verdict, detail, refs = "error", "이 주장에 대한 검증을 완료하지 못했습니다.", []
+        elif verdict == "supported" and refs:
+            detail = "선택한 원문이 이 주장을 지지합니다."
+        elif verdict == "contradicted" and refs:
+            detail = UNCONFIRMED_REASONS["contradicted"]
+        else:
+            verdict, detail, refs = "insufficient", UNCONFIRMED_REASONS["insufficient"], []
+        items.append(ClaimVerdictItem(statement=statement, verdict=verdict, detail=detail, cite=registry.numbers(refs)))
+    verdicts = {item.verdict for item in items}
+    if verdicts == {"error"}:
+        status = "error"
+    elif verdicts == {"insufficient"}:
+        status = "insufficient"
+    elif verdicts <= {"supported", "contradicted"}:
+        status = "complete"
+    else:
+        status = "partial"
+    citations = registry.citations()
+    sources = cited_evidence(evidence, {citation.chunk_id for citation in citations})
+    return {"status": status, "summary": f"주장 {len(items)}건을 원문과 대조했습니다.", "notice": None,
+            "sources": review_sources(sources, docs), "error_message": "주장 검증을 완료하지 못했습니다." if status == "error" else None,
+            "answer": AnswerView(blocks=[ClaimVerdictBlock(items=items)], citations=citations, notices=[])}
 
 
 def project_search(result: dict, docs: dict) -> dict:

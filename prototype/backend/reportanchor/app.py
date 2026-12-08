@@ -21,7 +21,7 @@ from starlette.datastructures import UploadFile
 
 from . import VERSION
 from .config import DEV_UI_ORIGINS, MAX_UPLOAD_BYTES, Settings
-from .llm import ModelManager
+from .llm import ModelError, ModelManager
 from .public_view import MAX_CITATION_BLOCKS
 from .rag_adapter import MAX_ENGINE_TOP_K, RagAdapter, chunk_bboxes, chunk_detail, page_text, render_page_png
 from .store import Store
@@ -73,6 +73,7 @@ class QueryRequest(BaseModel):
     request_ref: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
     conversation_history: list[HistoryTurn] = Field(default_factory=list, max_length=50)
     comparison_context: ComparisonContext | None = None
+    previous_job_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
 
 
 # ---------------------------------------------------------------- 앱 상태
@@ -127,6 +128,7 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
         allow_origins=sorted(DEV_UI_ORIGINS),
         allow_methods=["GET", "POST", "PATCH"],
         allow_headers=["Content-Type"],
+        expose_headers=["X-ReportAnchor-Page-Focus"],
     )
 
     @app.middleware("http")
@@ -146,6 +148,16 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
         d = state.models.describe()
         return {"ok": True, "version": VERSION, "ollama_mode": d["provider"], "model": d["model"],
                 "model_configured": d["enabled"]}
+
+    @app.get("/api/models")
+    def model_choices(provider: Literal["local", "cloud"] = "local",
+                      base_url: str | None = Query(default=None, max_length=300)) -> dict[str, Any]:
+        try:
+            return state.models.model_choices(provider, base_url)
+        except (PermissionError, ValueError) as exc:
+            raise HTTPException(400, str(exc)) from None
+        except ModelError as exc:
+            raise HTTPException(exc.status_code or 503, exc.message) from None
 
     @app.post("/api/model")
     def set_model(body: ModelRequest) -> dict[str, Any]:
@@ -234,6 +246,11 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
         demo = rag.demo(document_id)
         return {**row, "pdf_available": bool(demo is not None and demo.pdf and demo.pdf.is_file())}
 
+    @app.get("/api/documents/{document_id}/page-layouts")
+    def get_page_layouts(document_id: str) -> list[dict[str, float]]:
+        demo = _demo_or_404(document_id)
+        return [{"width": layout["width"], "height": layout["height"]} for layout in demo.page_layouts]
+
     @app.get("/api/documents/{document_id}/pages/{page}")
     def get_page(
         document_id: str,
@@ -258,7 +275,16 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
                 block_ids = (highlight_block_id or []) if citation_focus else highlight_block_id
                 bboxes = chunk_bboxes(demo, chunk, page, block_ids)
         png = render_page_png(demo.pdf, page, scale, bboxes)
-        return Response(png, media_type="image/png", headers={"Cache-Control": "private, max-age=300"})
+        headers = {"Cache-Control": "private, max-age=300"}
+        if bboxes and citation_focus:
+            import pymupdf
+
+            layout = demo.page_layouts[page - 1]
+            rotation = pymupdf.Matrix(*layout["transform"])
+            first_y = min((pymupdf.Rect(bbox) * rotation).y0 for bbox in bboxes)
+            focus = min(1.0, max(0.0, first_y / layout["height"]))
+            headers["X-ReportAnchor-Page-Focus"] = f"{focus:.6f}"
+        return Response(png, media_type="image/png", headers=headers)
 
     @app.get("/api/documents/{document_id}/pages/{page}/text")
     def get_page_text(document_id: str, page: int) -> dict[str, Any]:
@@ -299,6 +325,7 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
             raise HTTPException(400, "비활성 문서가 포함되어 있습니다.")
         payload = {"question": question, "document_ids": doc_ids, "mode": body.mode, "top_k": body.top_k,
                    "request_ref": body.request_ref or f"req_{uuid.uuid4().hex[:16]}",
+                   "previous_job_id": body.previous_job_id,
                    "conversation_history": [turn.model_dump(exclude_none=True) for turn in body.conversation_history],
                    "comparison_context": body.comparison_context.model_dump() if body.comparison_context else None}
         with rag.submission_lock:

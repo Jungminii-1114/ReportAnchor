@@ -66,6 +66,53 @@ def h02(env, request_ref):
     raise AssertionError(request_ref)
 
 
+def test_layout_endpoint_reserves_the_real_pdf_page_dimensions(env):
+    client, document = env["client"], env["doc"]
+    response = client.get(f"/api/documents/{document['document_id']}/page-layouts")
+    assert response.status_code == 200
+    assert response.json() == [{"width": 595.0, "height": 842.0}] * 4
+
+
+def test_previous_evidence_is_read_without_researching_or_revealing_model_output(env):
+    client, document, model = env["client"], env["doc"], env["fake"]
+    ids = [document["document_id"]]
+    model.claims = [(SUPPORTED_CLAIM, True), ("숨길 모델 초안", True)]
+    model.verdicts["숨길 모델 초안"] = ("contradicted", "숨길 모의 근거 사유")
+    accepted = client.post("/api/queries", json={"question": "2024년 경상운영비는 얼마야?", "document_ids": ids})
+    first_id = accepted.json()["job_id"]
+    review = wait_job(client, first_id)["result"]
+    audit = review["evidence_audit"]
+    assert audit["candidates"][0]["rank"] == 1
+    assert audit["citations"] == review["answer"]["citations"]
+    assert "숨길" not in json.dumps(audit, ensure_ascii=False)
+    before = len(model.calls)
+    looked_up = run_query(client, question="2쪽은 왜 근거에 없었어?", document_ids=ids, previous_job_id=first_id)
+    assert looked_up["route"] == "evidence_audit" and looked_up["audit_of"] == review["request_ref"]
+    assert looked_up["evidence_audit"] == audit
+    assert "최종 인용에는 포함되지 않았어요" in looked_up["summary_text"]
+    assert len(model.calls) == before
+    outside = run_query(client, question="직전 검색 후보를 보여줘", document_ids=[], previous_job_id=first_id)
+    assert outside["thread_status"] == "clarification" and outside["evidence_audit"] is None
+    assert len(model.calls) == before
+
+
+def test_t04_reuses_independent_claim_verification_and_returns_three_verdicts(env):
+    model = env["fake"]
+    statements = [SUPPORTED_CLAIM, "2025년 경상운영비는 5,000백만원이다.", "2025년 경상운영비는 위원회가 승인했다."]
+    model.verdicts.update({statements[1]: ("contradicted", "모의 모델 내부 사유"),
+                           statements[2]: ("insufficient", "모의 모델 내부 사유")})
+    review, calls = ask(env, "검증: " + "\n".join(statements))
+    assert review["route"] == "T-04" and review["thread_status"] == "partial"
+    block, = review["answer"]["blocks"]
+    assert block["type"] == "claim_verdicts"
+    assert [item["statement"] for item in block["items"]] == statements
+    assert [item["verdict"] for item in block["items"]] == ["supported", "contradicted", "insufficient"]
+    assert block["items"][0]["cite"] and block["items"][1]["cite"] and not block["items"][2]["cite"]
+    assert "모의 모델 내부 사유" not in json.dumps(review, ensure_ascii=False)
+    assert calls and set(calls) == {"N-03"}
+    assert {row["group"] for row in review["evidence_audit"]["candidates"]} == {"주장 1", "주장 2", "주장 3"}
+
+
 # ① 업로드 → 목록 / 페이지 렌더 / 하이라이트
 def test_upload_lists_workspace_document_and_renders_highlighted_page(env):
     client, doc = env["client"], env["doc"]
@@ -172,7 +219,7 @@ def test_t03_ambiguous_followup_offers_choice_chips_and_choice_skips_router(env)
 
     records = [record("cmp-a", 1, "경상운영비"), record("cmp-b", 2, "인건비")]
     review, kinds = ask(env, "몇 퍼센트 차이야?", route="T-03", comparison_context={"turn": 3, "records": records})
-    assert review["thread_status"] == "clarification" and kinds == ["N-10"]
+    assert review["thread_status"] == "clarification" and kinds == []
     choices = review["answer"]["choices"]
     assert {c["choice"] for c in choices} == {"cmp-a", "cmp-b"} and all(c["baseline_year"] is None for c in choices)
 
@@ -182,6 +229,30 @@ def test_t03_ambiguous_followup_offers_choice_chips_and_choice_skips_router(env)
     assert "0.75%" in review["answer"]["blocks"][0]["sentence"][-1]["text"]
     assert review["answer"]["blocks"][0]["formula"]["detail"] == "증감률 = (4,566 − 4,532) ÷ 4,532 × 100 ≈ 0.75%"
 
+
+def test_t03_reuses_original_document_after_another_document_is_selected(env):
+    client, primary = env["client"], env["doc"]
+    first, _ = ask(env, "2024년 대비 2025년 경상운영비 증감률을 계산해줘", route="T-03",
+                   comparison_context={"turn": 1, "records": []})
+    memory = first["comparison_memory"]
+    assert memory["document_key"] == primary["document_id"] and memory["baseline_source"] == "explicit"
+    second = client.post("/api/documents/upload", files={
+        "file": ("other.pdf", make_pdf(("2025년 경상운영비 999백만원. 이 문서는 다른 기관의 자료이다.",)), "application/pdf")})
+    other = wait_job(client, second.json()["job_id"])["result"]
+    try:
+        env["fake"].n10 = {"route": "general_chat", "chat_reply": "관련 없는 경로입니다."}
+        question = "아까 비교한 건 몇 퍼센트였어?"
+        ids = [primary["document_id"], other["document_id"]]
+        response = run_query(client, question=question, document_ids=ids, comparison_context={"turn": 2, "records": [memory]})
+        assert response["route"] == "T-03" and response["thread_status"] == "complete"
+        assert "0.75%" in response["answer"]["blocks"][0]["sentence"][-1]["text"]
+        assert {cite["document_id"] for cite in response["answer"]["citations"]} == {primary["document_id"]}
+        assert {item["group"] for item in response["evidence_audit"]["candidates"]} == {"비교 대상 1", "비교 대상 2"}
+        stale = run_query(client, question=question, document_ids=ids, comparison_context={
+            "turn": 3, "records": [{**memory, "version": "old-version"}]})
+        assert stale["thread_status"] == "clarification" and not stale["answer"]["citations"]
+    finally:
+        client.patch(f"/api/documents/{other['document_id']}", json={"active": False})
 
 # ⑥ general_chat — 모델 1회 호출, 엔진 미실행
 def test_general_chat_uses_one_model_call(env):
@@ -474,7 +545,10 @@ def test_citation_focus_renders_only_selected_pdf_block(env):
     focused = client.get(path, params={**params, "citation_focus": 1, "highlight_block_id": [first, other, first]})
     expected = render_page_png(demo.pdf, 1, 1, [demo.blocks[first]["source_locator"]["bbox"]])
     assert focused.content == expected and focused.content not in (plain, whole)
-    assert client.get(path, params={**params, "citation_focus": 1, "highlight_block_id": other}).content == plain
+    assert float(focused.headers["X-ReportAnchor-Page-Focus"]) == pytest.approx(
+        demo.blocks[first]["source_locator"]["bbox"][1] / demo.page_layouts[0]["height"], abs=1e-6)
+    unfocused = client.get(path, params={**params, "citation_focus": 1, "highlight_block_id": other})
+    assert unfocused.content == plain and "X-ReportAnchor-Page-Focus" not in unfocused.headers
     assert client.get(path, params={**params, "citation_focus": 1}).content == plain
 
     env["fake"].claims = [("Verified research funding", True)]

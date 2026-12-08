@@ -75,21 +75,10 @@ def route_question(query: str) -> tuple[str, str]:
     if split_summary_and_amounts(text):
         return "qa", text
 
-    claim_prefix = _CLAIM_PREFIX.search(text)
-    claim_suffix = _CLAIM_SUFFIX.search(text)
-    if claim_prefix or claim_suffix:
-        statement = _CLAIM_SUFFIX.sub("", _CLAIM_PREFIX.sub("", text)).strip(" ,，:：")
+    if (statement := claim_request(text)) is not None:
         return "claim_verification", statement
     if _CRITERIA_REQUEST.search(text) or _THRESHOLD_REQUEST.search(text):
         return "criteria_review", text
-    confirmation = _CONFIRMATION.search(text)
-    if confirmation:
-        statement = _QUOTATIVE.sub("", text[:confirmation.start()].strip(" ,，\"“”")).strip()
-        if _FACT.search(statement) and not is_request_not_statement(statement):
-            statement = _QUANTITY_PARTICLE.sub(r"\1", statement)
-            if _QUANTITY_END.search(statement):
-                statement += "이다."
-            return "claim_verification", statement
 
     summary = asks_for_whole_document(text) or _DOCUMENT_SUMMARY.search(text)
     comparison = _COMPARISON.search(text) or (len(set(_YEAR.findall(text))) >= 2 and _CHANGE.search(text))
@@ -100,3 +89,20 @@ def route_question(query: str) -> tuple[str, str]:
     if comparison:
         return "comparison", text
     return "qa", text
+
+
+def claim_request(text: str) -> str | None:
+    """Extract the user's statement while keeping criteria questions on T-02."""
+    text = text.strip()
+    if _CLAIM_PREFIX.search(text) or _CLAIM_SUFFIX.search(text):
+        return _CLAIM_SUFFIX.sub("", _CLAIM_PREFIX.sub("", text)).strip(" ,，:：")
+    if _CRITERIA_REQUEST.search(text) or _THRESHOLD_REQUEST.search(text):
+        return None
+    confirmation = _CONFIRMATION.search(text)
+    if not confirmation:
+        return None
+    statement = _QUOTATIVE.sub("", text[:confirmation.start()].strip(" ,，\"“”")).strip()
+    if not _FACT.search(statement) or is_request_not_statement(statement):
+        return None
+    statement = _QUANTITY_PARTICLE.sub(r"\1", statement)
+    return statement + "이다." if _QUANTITY_END.search(statement) else statement

@@ -33,6 +33,7 @@ class ComparisonState(TypedDict, total=False):
     n07: NodeResult[ComparisonDefinition]
     index: int
     n01: NodeResult[RetrievalCandidates]
+    searches: list[NodeResult[RetrievalCandidates]]
     n02: NodeResult[EvidenceBundle] | None
     target_bundles: list[TargetBundle]
     n08: NodeResult[ComparabilityReport]
@@ -125,7 +126,7 @@ class ComparativeAnalysisWorkflow:
         top_k = max(self.top_k, 3) if re.search(r"원문에.*(?:표시|기재|적혀)", task.question) else self.top_k
         result = _checked(retrieve_evidence(RetrievalRequest(task.request_ref, query, scope,
             task.retrieval_profile), self.retriever, top_k=top_k), RetrievalCandidates, task.request_ref)
-        return {"n01": result, "n02": None}
+        return {"n01": result, "n02": None, "searches": [*state.get("searches", []), result]}
 
     def _context(self, state):
         task, target = state["task"], self._target(state)

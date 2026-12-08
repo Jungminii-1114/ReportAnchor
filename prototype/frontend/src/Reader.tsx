@@ -1,7 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight, FileText, Focus, Info, Maximize2, Plus } from 'lucide-react';
 import { api, isAbort } from './api';
 import { Dialog, IconButton, Popup } from './Controls';
+import { ContinuousPdf } from './ContinuousPdf';
 import type { DocumentItem } from './contracts';
 import { PdfViewer } from './PdfViewer';
 import type { PdfViewerProps } from './PdfViewer';
@@ -24,6 +25,7 @@ interface ReaderProps {
   onHighlight: () => void;
   onPick: () => void;
   onPage: (page: number) => void;
+  onVisiblePage: (documentId: string, page: number) => void;
 }
 
 type ReaderDialog = 'text' | 'info' | 'zoom';
@@ -99,14 +101,22 @@ function DocumentDialog({ kind, item, viewer, onClose }: {
   </Dialog>;
 }
 
-export function Reader({ document: item, location, highlight, uploading, pdfWide, onTogglePdfWide, onHighlight, onPick, onPage }: ReaderProps) {
+export function Reader({ document: item, location, highlight, uploading, pdfWide, onTogglePdfWide, onHighlight, onPick, onPage,
+  onVisiblePage }: ReaderProps) {
   const [dialog, setDialog] = useState<ReaderDialog | null>(null);
-  const desk = useRef<HTMLDivElement>(null);
-  const viewer = item && location ? { ...location, highlight: highlight && location.highlightAvailable !== false } : null;
-
-  useLayoutEffect(() => {
-    desk.current?.scrollTo({ top: 0, left: 0 });
-  }, [location?.documentId, location?.page]);
+  const [visible, setVisible] = useState<{ id: string; page: number }>();
+  const documentId = location?.documentId;
+  const reportPage = useCallback((page: number) => {
+    if (!documentId) return;
+    setVisible((current) => current?.id === documentId && current.page === page ? current : { id: documentId, page });
+    onVisiblePage(documentId, page);
+  }, [documentId, onVisiblePage]);
+  const page = visible && visible.id === documentId ? visible.page : location?.page;
+  const viewer = item && location && page ? {
+    ...location, page,
+    chunkId: page === location.page ? location.chunkId : undefined,
+    highlight: highlight && page === location.page && location.highlightAvailable !== false,
+  } : null;
 
   return <main className="reader" aria-label="문서 지면">
     <header className="pane-header reader-header">
@@ -122,12 +132,12 @@ export function Reader({ document: item, location, highlight, uploading, pdfWide
         </>}</Popup>}
       </div>
     </header>
-    <div className={`desk ${viewer ? '' : 'desk-empty'}`} ref={desk}>
-      {viewer ? <div className="paper"><PdfViewer {...viewer} /></div> : <div className="reader-empty">
+    {item && location ? <ContinuousPdf key={`${item.document_id}:${item.document_version}`} location={location}
+      count={item.page_count} highlight={highlight} onVisiblePage={reportPage} /> :
+      <div className="desk desk-empty"><div className="reader-empty">
         <button className="primary-button" disabled={uploading} onClick={onPick}><Plus size={18} />자료 추가</button>
         <p>PDF를 추가하거나 탐색기에서 자료를 여세요.</p>
-      </div>}
-    </div>
+      </div></div>}
     {item && viewer && <div className="reader-bar" role="group" aria-label="페이지 이동">
       <IconButton label="이전 페이지" disabled={viewer.page <= 1} onClick={() => onPage(viewer.page - 1)}>
         <ChevronLeft size={18} />

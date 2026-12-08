@@ -22,7 +22,8 @@ uv sync                                  # .venv 생성·의존성 설치
 | `REPORTANCHOR_ALLOWED_OLLAMA_HOSTS` | 추가 허용 AI 서버 주소(쉼표 구분, 예: 사내 Ollama 서버) |
 | `REPORTANCHOR_OLLAMA_MODEL` | 로컬 Ollama 기본 모델 이름 |
 | `OLLAMA_API_KEY` | 개발용 Ollama Cloud 키 (공개 자료에만 사용) |
+| `REPORTANCHOR_ALLOW_CLOUD` | `1`이면 공개 자료 실험용 Ollama Cloud 선택 허용 |
 
-- 시작 시 로컬 Ollama(`127.0.0.1:11434`)가 응답하면 `local`, 아니면 키가 있을 때 `cloud`(`deepseek-v4.1-flash`)로 준비한다. 둘 다 없으면 검색 전용으로 동작한다. `POST /api/model`로 바꾼 설정은 DB에 저장되어 다음 실행에도 유지된다.
+- 새 설정으로 시작하면 로컬 Ollama(`127.0.0.1:11434`)에서 설치 모델을 찾는다. 모델 설정 화면에서는 서버에서 조회한 로컬 모델을 선택할 수 있다. 공개 자료로 개발·검증할 때는 Cloud를 허용하고 키를 설정한 뒤, 화면에서 **클라우드 → deepseek-v4.1-flash → 적용**을 선택한다. 적용한 설정은 다음 실행에도 유지된다.
 - `../frontend/dist`(= `prototype/frontend/dist`)가 있으면 `/`에서 정적 UI(SPA)를 함께 제공한다.
 - 페이지 번호는 1부터 시작한다(`/api/documents/{id}/pages/1`).

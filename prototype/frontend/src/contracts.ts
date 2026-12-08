@@ -12,6 +12,7 @@ export interface ModelConfig {
 }
 
 export interface ModelRequest { provider: Provider; model: string; base_url?: string }
+export interface ModelChoices { models: string[]; recommended: string | null }
 
 export interface DocumentItem {
   document_id: string;
@@ -34,6 +35,8 @@ export interface DocumentDetail extends DocumentItem {
   text?: string;
   pages?: Array<{ page: number; text: string }>;
 }
+
+export interface PageLayout { width: number; height: number }
 
 export interface DocumentsResponse {
   documents: DocumentItem[];
@@ -113,7 +116,12 @@ export interface ChecklistItem { label: string; verdict: ChecklistVerdict; detai
 export interface ChecklistBlock { type: 'checklist'; summary: string; items: ChecklistItem[] }
 export interface ComparisonFormula { display: string; detail: string | null; baseline_note: string | null }
 export interface ComparisonBlock { type: 'comparison'; sentence: AnswerSegment[]; formula: ComparisonFormula | null }
-export type AnswerBlock = ParagraphBlock | ChecklistBlock | ComparisonBlock;
+export type ClaimVerdict = 'supported' | 'contradicted' | 'insufficient' | 'error';
+export interface ClaimVerdictBlock {
+  type: 'claim_verdicts';
+  items: Array<{ statement: string; verdict: ClaimVerdict; detail: string; cite: number[] }>;
+}
+export type AnswerBlock = ParagraphBlock | ChecklistBlock | ComparisonBlock | ClaimVerdictBlock;
 
 export interface Citation {
   n: number;
@@ -126,12 +134,31 @@ export interface Citation {
   highlight_block_ids: string[];
 }
 
+export interface EvidenceCandidate {
+  document_id: string;
+  document_version: string;
+  title: string;
+  chunk_id: string;
+  pages: number[];
+  rank: number;
+  score: number | null;
+  group?: string | null;
+}
+
+export interface EvidenceAudit {
+  search_status: 'success' | 'partial' | 'error' | null;
+  candidates: EvidenceCandidate[];
+  citations: Citation[];
+}
+
 export interface AnswerNotice { code: string; text: string }
 export interface AnswerChoice { label: string; choice: string; baseline_year: number | null }
 export interface AnswerView { blocks: AnswerBlock[]; citations: Citation[]; notices: AnswerNotice[]; choices?: AnswerChoice[] }
 
 /** T-03 비교 이력 레코드. 서버가 만든 값을 그대로 보관했다가 다음 질문의 `comparison_context`로 돌려보낸다. */
-export type ComparisonMemory = Record<string, unknown> & { turn: number; request_ref: string };
+export type ComparisonMemory = Record<string, unknown> & {
+  turn: number; request_ref: string; document_key: string; version: string;
+};
 
 export const threadLabels = {
   complete: '답변 완료',
@@ -148,7 +175,7 @@ export interface FinalReview {
   schema_version: string;
   request_ref: string;
   mode: QueryMode;
-  route?: 'T-01' | 'T-02' | 'T-03' | 'general_chat' | 'needs_clarification' | 'unsupported_request' | null;
+  route?: 'T-01' | 'T-02' | 'T-03' | 'T-04' | 'evidence_audit' | 'general_chat' | 'needs_clarification' | 'unsupported_request' | null;
   thread_status: ThreadStatus;
   status_label: string;
   summary_text: string | null;
@@ -161,6 +188,9 @@ export interface FinalReview {
   error_message?: string | null;
   answer?: AnswerView | null;
   comparison_memory?: ComparisonMemory | null;
+  evidence_audit?: EvidenceAudit | null;
+  audit_of?: string | null;
+  model?: { provider: Provider; model: string } | null;
 }
 
 export interface QueryRequest {
@@ -169,6 +199,7 @@ export interface QueryRequest {
   mode: QueryMode;
   top_k: EvidenceLimit;
   request_ref: string;
+  previous_job_id?: string;
   conversation_history?: Array<{ question: string; answer: string; route?: string }>;
   comparison_context?: { turn: number; records: ComparisonMemory[]; choice?: string; baseline_year?: number | null };
 }

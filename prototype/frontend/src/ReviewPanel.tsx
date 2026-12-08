@@ -1,9 +1,9 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { ArrowUp, Plus } from 'lucide-react';
+import { ArrowUp, Download, Plus, Settings } from 'lucide-react';
 import { AnswerBubble } from './AnswerBubble';
-import { AnchorTile, IconButton, Popup } from './Controls';
+import { BrandMark, IconButton, Popup } from './Controls';
 import { maxDocumentScope } from './contracts';
-import type { AnswerChoice, DocumentItem, EvidenceLimit, FinalReview, QueryMode, SourceReference } from './contracts';
+import type { AnswerChoice, DocumentItem, EvidenceLimit, FinalReview, QueryMode, QueryRequest, SourceReference } from './contracts';
 
 export interface Turn {
   id: string;
@@ -15,6 +15,11 @@ export interface Turn {
   notice?: string;
   scopeKey?: string;
   choiceLabel?: string;
+  jobId?: string;
+  submittedAt: string;
+  finishedAt?: string;
+  request: Pick<QueryRequest, 'question' | 'document_ids' | 'mode' | 'top_k' | 'request_ref' | 'previous_job_id'>;
+  documentScope: Array<Pick<DocumentItem, 'document_id' | 'document_version' | 'title'>>;
 }
 
 export interface UploadProgress { current: number; total: number; progress?: number }
@@ -54,6 +59,9 @@ interface ReviewPanelProps {
   selectedCount: number;
   pending: boolean;
   upload: UploadProgress | null;
+  showEvidenceAudit: boolean;
+  onShowEvidenceAudit: (on: boolean) => void;
+  onExport: () => void;
   onCancel: () => void;
   onNew: () => void;
   onMode: (mode: QueryMode) => void;
@@ -92,10 +100,23 @@ export function ReviewPanel(props: ReviewPanelProps) {
   return <aside className="review-panel" id="review-panel" aria-label="검토 대화">
     <header className="pane-header review-header">
       <h1>대화</h1>
+      <div className="review-actions">
+      <Popup label="대화 표시 설정" icon={<Settings size={17} aria-hidden="true" />}>{() =>
+        <fieldset>
+          <legend>답변 표시</legend>
+          <label className="evidence-switch">검색 후보 · 최종 인용
+            <input type="checkbox" role="switch" checked={props.showEvidenceAudit}
+              onChange={(event) => props.onShowEvidenceAudit(event.target.checked)} />
+          </label>
+        </fieldset>
+      }</Popup>
       <Popup label="대화 메뉴">{(close) => <>
         <button disabled={props.turns.length === 0 && !question} onClick={() => {
           close(); props.onNew(); setQuestion(''); input.current?.focus();
         }}><Plus size={17} />새 질문</button>
+        <button disabled={!props.turns.length || props.pending} onClick={() => { close(); props.onExport(); }}>
+          <Download size={17} />대화 JSON 내보내기
+        </button>
         <fieldset><legend>대화 모드</legend>
           <label><input type="radio" name="query-mode" checked={props.mode === 'qa'} onChange={() => props.onMode('qa')} />질의·검증</label>
           <label><input type="radio" name="query-mode" checked={props.mode === 'search'} onChange={() => props.onMode('search')} />검색만</label>
@@ -106,6 +127,7 @@ export function ReviewPanel(props: ReviewPanelProps) {
           </label>)}
         </fieldset>
       </>}</Popup>
+      </div>
     </header>
     <div className="thread" ref={thread} onScroll={() => {
       const node = thread.current;
@@ -122,12 +144,13 @@ export function ReviewPanel(props: ReviewPanelProps) {
         <p className="question-bubble">{turn.choiceLabel ? `${turn.question} → ${turn.choiceLabel}` : turn.question}</p>
         {turn.notice ? <p className="thread-notice" role="status">{turn.notice}</p> :
           turn.review ? <AnswerBubble review={turn.review} documents={props.documents} onJump={props.onJump}
+            showEvidenceAudit={props.showEvidenceAudit}
             onChoose={props.pending || !props.connectionReady ? undefined : (choice) => {
               shouldFollow.current = true;
               props.onChoose(turn, choice);
             }} /> :
           <div className="answer">
-            <div className="answer-header"><AnchorTile /><span className="speaker">앵커</span>
+            <div className="answer-header"><BrandMark /><span className="speaker">앵커</span>
               {turn.error && <span className="thread-status status-error">오류</span>}
             </div>
             <div className="answer-bubble">

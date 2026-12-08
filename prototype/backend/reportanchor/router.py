@@ -15,8 +15,8 @@ from typing import Any
 
 from .llm import ModelError
 
-ROUTES = ("T-01", "T-02", "T-03", "general_chat", "needs_clarification", "unsupported_request")
-TOOLS = ("T-01", "T-02", "T-03")  # 각 도구는 rag 엔진(Workspace.submit_task)이 그대로 실행한다
+TOOLS = ("T-01", "T-02", "T-03", "T-04")  # 각 도구는 rag 엔진(Workspace.submit_task)이 그대로 실행한다
+ROUTES = (*TOOLS, "general_chat", "needs_clarification", "unsupported_request")
 MAX_TITLES = 20
 MAX_TITLE_CHARS = 120
 MAX_CHAT_REPLY_CHARS = 600
@@ -68,6 +68,7 @@ N10_SYSTEM = (
     "- T-01: 선택 문서의 내용·사실·수치를 묻거나 특정 장·절·페이지·표·항목 등 일부의 요약·정리를 요청\n"
     "- T-02: 문서가 어떤 기준·조건·요건을 충족하는지 검토 요청\n"
     "- T-03: 문서 안 또는 문서 사이의 수치·항목 비교, 증감·차이 계산 요청\n"
+    "- T-04: 사용자가 쓴 특정 평서문이나 주장을 원문과 대조하기를 요청. 기준 충족 검토는 T-02다.\n"
     "- general_chat: 문서 내용과 무관한 인사·감사·잡담, 이 앱의 사용법 질문\n"
     "- needs_clarification: 무엇을 묻는지 알 수 없을 만큼 모호함\n"
     "- unsupported_request: 문서 전체를 처음부터 끝까지 요약(문서 전체 요약은 아직 지원하지 않음), "

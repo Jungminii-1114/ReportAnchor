@@ -1,9 +1,9 @@
 import { Fragment, useEffect, useId, useState } from 'react';
 import { ChevronDown, ChevronUp, FileText } from 'lucide-react';
 import { api, isAbort } from './api';
-import { AnchorTile } from './Controls';
+import { BrandMark } from './Controls';
 import { threadLabels } from './contracts';
-import type { AnswerChoice, AnswerSegment, ChecklistVerdict, ChunkDetail, Citation, DocumentItem, FinalReview, SourceReference } from './contracts';
+import type { AnswerChoice, AnswerSegment, ChecklistVerdict, ChunkDetail, Citation, ClaimVerdict, DocumentItem, EvidenceAudit, FinalReview, SourceReference } from './contracts';
 
 type JumpToSource = (source: SourceReference, page: number, hasHighlight?: boolean) => void;
 
@@ -11,6 +11,9 @@ const checklistLabels: Record<ChecklistVerdict, string> = {
   met: '✓ 충족',
   not_met: '✗ 미충족',
   undetermined: '? 미확정',
+};
+const claimLabels: Record<ClaimVerdict, string> = {
+  supported: '지지', contradicted: '반박', insufficient: '근거 부족', error: '검증 오류',
 };
 
 const fallbackAnswers = {
@@ -43,6 +46,40 @@ function sourcePages(source: SourceReference, includeExpanded = false) {
 
 function sourceKey(source: SourceReference) {
   return `${source.document_id}:${source.document_version ?? ''}:${source.chunk_id}`;
+}
+
+function EvidenceDetails({ audit, onJump, expanded }: { audit: EvidenceAudit; onJump: JumpToSource; expanded: boolean }) {
+  return <details className="answer-disclosure evidence-audit" open={expanded || undefined}>
+    <summary>검색 후보 / 최종 인용 보기</summary>
+    <div className="evidence-audit-lists">
+      <section>
+        <h2>검색 후보 {audit.candidates.length}건</h2>
+        {audit.search_status === null && <p>이 답변에서 검색을 실행하지 않았어요.</p>}
+        {audit.search_status === 'error' && <p>검색을 완료하지 못했어요.</p>}
+        {audit.search_status === 'partial' && <p>일부 검색만 완료했어요.</p>}
+        {audit.search_status === 'success' && !audit.candidates.length && <p>검색된 후보가 없어요.</p>}
+        <ul>
+          {audit.candidates.map((candidate) => <li key={`${candidate.group ?? ''}:${candidate.rank}:${candidate.chunk_id}`}>
+            <span>{candidate.group && `${candidate.group} · `}{candidate.rank}위 · {candidate.title}</span>
+            <div className="evidence-pages">{candidate.pages.map((page) => <button key={page} type="button"
+              className="page-link meta" aria-label={`검색 후보 ${candidate.title} p.${page} 이동`}
+              onClick={() => onJump({ ...candidate, document_title: candidate.title }, page)}>p.{page}</button>)}</div>
+          </li>)}
+        </ul>
+      </section>
+      <section>
+        <h2>최종 인용 {audit.citations.length}건</h2>
+        {!audit.citations.length && <p>답변에 사용된 인용이 없어요.</p>}
+        <ul>
+          {audit.citations.map((citation) => <li key={citation.n}>
+            <span>[{citation.n}] {citation.title}</span>
+            <button type="button" className="page-link meta" aria-label={`최종 인용 ${citation.title} p.${citation.page} 이동`}
+              onClick={() => onJump(citationSource(citation), citation.page)}>p.{citation.page}</button>
+          </li>)}
+        </ul>
+      </section>
+    </div>
+  </details>;
 }
 
 function SourceText({ source }: { source: SourceReference }) {
@@ -136,11 +173,12 @@ function LegacyAnswer({ review, documents, onJump }: {
   </>;
 }
 
-export function AnswerBubble({ review, documents, onJump, onChoose }: {
+export function AnswerBubble({ review, documents, onJump, onChoose, showEvidenceAudit }: {
   review: FinalReview;
   documents: DocumentItem[];
   onJump: JumpToSource;
   onChoose?: (choice: AnswerChoice) => void;
+  showEvidenceAudit: boolean;
 }) {
   const generalChat = review.route === 'general_chat';
   const answer = review.answer;
@@ -167,7 +205,7 @@ export function AnswerBubble({ review, documents, onJump, onChoose }: {
 
   return <div className="answer">
     {!generalChat && <div className="answer-header">
-      <AnchorTile /><span className="speaker">앵커</span>
+      <BrandMark /><span className="speaker">앵커</span>
       {review.thread_status !== 'complete' && <span className={`thread-status status-${review.thread_status}`} role="status">
         {threadLabels[review.thread_status]}
       </span>}
@@ -203,6 +241,14 @@ export function AnswerBubble({ review, documents, onJump, onChoose }: {
                   </div>
                 </details>}
               </div>;
+            case 'claim_verdicts':
+              return <ul className="answer-checklist" key={index}>
+                {block.items.map((item, itemIndex) => <li key={itemIndex}>
+                  <p className="answer-text"><span className="checklist-verdict">{claimLabels[item.verdict]}</span>
+                    {' '}{item.statement}{renderCitations(item.cite)}</p>
+                  <p className="checklist-detail">{item.detail}</p>
+                </li>)}
+              </ul>;
           }
         })}
       </div>
@@ -225,5 +271,7 @@ export function AnswerBubble({ review, documents, onJump, onChoose }: {
         </ul>
       </details>}
     </> : <LegacyAnswer review={review} documents={documents} onJump={onJump} />}
+    {(showEvidenceAudit || review.route === 'evidence_audit') && review.evidence_audit &&
+      <EvidenceDetails audit={review.evidence_audit} onJump={onJump} expanded={review.route === 'evidence_audit'} />}
   </div>;
 }

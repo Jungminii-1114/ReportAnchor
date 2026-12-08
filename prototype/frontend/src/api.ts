@@ -1,6 +1,6 @@
 import type {
   ChunkDetail, DocumentDetail, DocumentItem, DocumentsResponse,
-  Job, JobAccepted, ModelConfig, ModelRequest, QueryRequest,
+  Job, JobAccepted, ModelChoices, ModelConfig, ModelRequest, PageLayout, Provider, QueryRequest,
 } from './contracts';
 
 class ApiError extends Error {
@@ -81,12 +81,20 @@ export const api = {
     const response = await checkedFetch(`${documentPath(id)}/pages/${page}?${params}`, { signal });
     const image = await response.blob();
     if (image.type !== 'image/png' || image.size === 0) throw new Error('Invalid page image');
-    return image;
+    const fraction = response.headers.get('X-ReportAnchor-Page-Focus');
+    const focus = fraction === null ? null : Number(fraction);
+    return { image, focus };
   },
   pageText: (id: string, page: number, signal?: AbortSignal) =>
     json<{ document_id: string; page: number; text: string }>(`${documentPath(id)}/pages/${page}/text`, { signal }),
+  pageLayouts: (id: string, signal: AbortSignal) => json<PageLayout[]>(`${documentPath(id)}/page-layouts`, { signal }),
   chunk: (id: string, chunkId: string, signal?: AbortSignal) =>
     json<ChunkDetail>(`${documentPath(id)}/chunks/${encodeURIComponent(chunkId)}`, { signal }),
+  models(provider: Provider, baseUrl: string, signal: AbortSignal) {
+    const params = new URLSearchParams({ provider });
+    if (baseUrl) params.set('base_url', baseUrl);
+    return json<ModelChoices>(`/models?${params}`, { signal });
+  },
   model: (settings: ModelRequest) => json<ModelConfig>('/model', jsonBody('POST', settings)),
   query: (request: QueryRequest, signal?: AbortSignal) =>
     json<JobAccepted>('/queries', jsonBody('POST', request, signal)),

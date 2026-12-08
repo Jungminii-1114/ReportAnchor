@@ -126,12 +126,7 @@ def resolve_followup(query, previous, client):
 
 def summarize_evidence(retrieval, chunks, verified_claims, documents):
     """Capture original N-01 ranks and the pages of final verified source spans."""
-    candidates = []
-    for candidate in retrieval.data.candidates if retrieval and retrieval.data else []:
-        document_key, title = documents[(candidate.document_id, candidate.document_version)]
-        candidates.append(dict(chunk_id=candidate.chunk_id, document_key=document_key, title=title,
-            pages=chunks[candidate.chunk_id]["pdf_pages"], rank=candidate.rank,
-            score=candidate.score_metadata.get("bm25_score")))
+    report = summarize_searches([(None, retrieval)], chunks, documents)
     citations = []
     for index, claim in enumerate(verified_claims):
         for source in claim["sources"]:
@@ -140,7 +135,27 @@ def summarize_evidence(retrieval, chunks, verified_claims, documents):
                             if ref.get("source_locator", {}).get("type") == "pdf_page_bbox"})
             citations.append(dict(chunk_id=source["chunk_id"], document_key=document_key,
                                   title=title, pages=pages, claim_index=index))
-    return dict(search_status=retrieval.status if retrieval else None, candidates=candidates, citations=citations)
+    return {**report, "citations": citations}
+
+
+def summarize_searches(searches, chunks, documents):
+    """Summarize actual N-01 results without carrying queries, model output, or raw trace."""
+    candidates = []
+    statuses = []
+    for group, retrieval in searches:
+        if retrieval is None:
+            continue
+        statuses.append(retrieval.status)
+        for candidate in retrieval.data.candidates if retrieval.data else []:
+            document = documents.get((candidate.document_id, candidate.document_version))
+            chunk = chunks.get(candidate.chunk_id)
+            if document and chunk:
+                document_key, title = document
+                candidates.append(dict(chunk_id=candidate.chunk_id, document_key=document_key, title=title,
+                    pages=chunk["pdf_pages"], rank=candidate.rank, score=candidate.score_metadata.get("bm25_score"),
+                    **({"group": group} if group else {})))
+    status = None if not statuses else statuses[0] if len(set(statuses)) == 1 else "partial"
+    return dict(search_status=status, candidates=candidates)
 
 
 def audit_evidence(previous, pages):

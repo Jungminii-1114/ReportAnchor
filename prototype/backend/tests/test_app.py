@@ -78,6 +78,50 @@ def test_health_and_documents(env):
     assert str(env["settings"].data_dir) not in json.dumps(listing)  # 경로 비노출
 
 
+def test_model_choices_list_local_models_and_offer_explicit_cloud_selection(tmp_path):
+    calls = []
+
+    def tags(request):
+        calls.append(request)
+        return httpx.Response(200, json={"models": [
+            {"name": "qwen2.5:3b"}, {"name": "gemma3:4b"}, {"name": "qwen2.5:3b"},
+            {"name": "deepseek:cloud"}, {"name": "remote:latest", "remote_host": "ollama.com"},
+        ]})
+
+    server = "http://ollama.internal:11434"
+    settings = Settings(data_dir=tmp_path, autodetect_model=False, allow_cloud=True, api_key=API_KEY,
+                        extra_allowed_ollama_hosts=(server,))
+    app = create_app(settings, ollama_transport=httpx.MockTransport(tags))
+    with TestClient(app, base_url=BASE) as client:
+        local = client.get("/api/models", params={"base_url": server})
+        assert local.json() == {"models": ["gemma3:4b", "qwen2.5:3b"], "recommended": None}
+        cloud = client.get("/api/models", params={"provider": "cloud"})
+        model = "deepseek-v4.1-flash"
+        assert cloud.json() == {"models": [model], "recommended": model}
+        assert client.get("/api/health").json()["ollama_mode"] == "local"
+        assert client.post("/api/model", json={"provider": "cloud", "model": model}).status_code == 200
+        assert client.get("/api/health").json()["model"] == model
+        assert client.get("/api/models", params={"base_url": "https://example.com"}).status_code == 400
+        assert [str(request.url) for request in calls] == [server + "/api/tags"]
+        assert "authorization" not in calls[0].headers
+        assert API_KEY not in cloud.text
+
+
+def test_model_choices_report_offline_local_and_unconfigured_cloud(tmp_path):
+    def offline(request):
+        raise httpx.ConnectError("offline", request=request)
+
+    settings = Settings(data_dir=tmp_path, autodetect_model=False)
+    app = create_app(settings, ollama_transport=httpx.MockTransport(offline))
+    with TestClient(app, base_url=BASE) as client:
+        assert client.get("/api/models").status_code == 503
+        assert client.get("/api/models", params={"provider": "cloud"}).status_code == 400
+        settings.allow_cloud = True
+        missing_key = client.get("/api/models", params={"provider": "cloud"})
+        assert missing_key.status_code == 400
+        assert "OLLAMA_API_KEY" in missing_key.json()["detail"]
+
+
 def test_duplicate_upload_raw_body(env):
     c = env["client"]
     r = c.post("/api/documents/upload?filename=again.pdf", content=env["pdf"],

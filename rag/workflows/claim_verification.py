@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from rag.contracts import (
     ContextExpansionConfig, DocumentRef, DraftClaim, EvidenceSource,
-    RetrievalRequest, ReviewDraft, Verdict,
+    NodeResult, RetrievalCandidates, RetrievalRequest, ReviewDraft, Verdict,
 )
 from rag.llm.ollama_client import OllamaClient
 from rag.nodes._claim_guards import is_request_not_statement
@@ -41,6 +41,7 @@ class ClaimReviewResult:
     request_ref: str
     status: str
     findings: list[ClaimReviewFinding]
+    searches: list[tuple[str, NodeResult[RetrievalCandidates]]] = field(default_factory=list)
 
 
 class ClaimVerificationWorkflow:
@@ -65,13 +66,14 @@ class ClaimVerificationWorkflow:
                 or any(not isinstance(s, str) or not 0 < len(s.strip()) <= 1000 or "\n" in s.strip()
                        for s in task.statements)):
             raise ValueError("문서를 선택하고 검증할 문장을 줄마다 하나씩, 최대 8개 입력하세요.")
-        findings = [self._review(task, index, statement.strip())
+        searches: list[tuple[str, NodeResult[RetrievalCandidates]]] = []
+        findings = [self._review(task, index, statement.strip(), searches)
                     for index, statement in enumerate(task.statements, 1)]
         errors = sum(finding.error_stage is not None for finding in findings)
         status = "error" if errors == len(findings) else "partial" if errors else "success"
-        return ClaimReviewResult(task.request_ref, status, findings)
+        return ClaimReviewResult(task.request_ref, status, findings, searches)
 
-    def _review(self, task, index, statement):
+    def _review(self, task, index, statement, searches):
         claim_id = f"claim_{index:04d}"
         if is_request_not_statement(statement):
             return ClaimReviewFinding(claim_id, statement, Verdict.INSUFFICIENT,
@@ -79,6 +81,7 @@ class ClaimVerificationWorkflow:
         request_ref = f"{task.request_ref}:{claim_id}"
         hits = retrieve_evidence(RetrievalRequest(request_ref, statement, task.document_scope,
                                  "bm25-baseline-v1"), self.retriever, top_k=self.top_k)
+        searches.append((f"주장 {index}", hits))
         if hits.status == "error":
             return ClaimReviewFinding(claim_id, statement, None, "원문 근거 검색을 완료하지 못했습니다.",
                                       error_stage="N-01")
@@ -124,7 +127,8 @@ def main(argv=None):
     workflow = ClaimVerificationWorkflow(BM25Retriever(answer_chunks(chunks)), build_chunk_lookup(chunks),
                                          load_block_lookup(args.blocks), OllamaClient(args.model, args.base_url))
     result = workflow.run(ClaimReviewTask(uuid4().hex, args.claim, scope))
-    print(json.dumps(asdict(result), ensure_ascii=False, indent=2))
+    public = dict(request_ref=result.request_ref, status=result.status, findings=[asdict(item) for item in result.findings])
+    print(json.dumps(public, ensure_ascii=False, indent=2))
     return int(result.status == "error")
 
 

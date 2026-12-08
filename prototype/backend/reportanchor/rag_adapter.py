@@ -1,7 +1,7 @@
 """FastAPI 앱 ↔ 루트 `rag` 엔진(`rag.web.workspace.Workspace`) 어댑터.
 
 - 문서·검색·PDF·질의 실행의 정본은 Workspace다. 앱 SQLite는 모델 설정 영속화에만 쓴다.
-- 질의 입구는 N-10(`router.py`)이 먼저 판단하고, T-01/T-02/T-03만 `Workspace.submit_task()`로 넘긴다.
+- 질의 입구는 N-10(`router.py`)이 먼저 판단하고, 선택한 도구를 `Workspace.submit_task()`로 넘긴다.
 - 엔진의 검증 직전 원본 상태는 `private_sink`로 받아 H-02(`<data_dir>/artifacts/h02/<job_id>.json`)에만 저장한다.
   공개 결과는 `public_view.project_*`가 화이트리스트 필드만 골라 만든다.
 """
@@ -28,8 +28,8 @@ from .config import Settings, is_cloud_model
 from .llm import ModelError, ModelManager
 from .model_bridge import ManagedChatClient
 from .public_view import (
-    CHAT_STATUS_LABEL, PublicAnswer, build_review, comparison_choices, compose_text, project_search, project_t01,
-    project_t02, project_t03,
+    CHAT_STATUS_LABEL, PublicAnswer, build_review, comparison_choices, compose_text, project_evidence_audit,
+    project_search, project_t01, project_t02, project_t03, project_t04,
 )
 from .store import now_iso
 
@@ -37,8 +37,9 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:  # 루트 `rag`·`scripts` 패키지를 한 번만 import 경로에 둔다.
     sys.path.insert(0, str(REPO_ROOT))
 
-from rag.web.comparison_context import load_history  # noqa: E402
-from rag.web.conversation import is_followup, replace_question_year, year_followup  # noqa: E402
+from rag.web.comparison_context import followup_request, load_history  # noqa: E402
+from rag.web.conversation import audit_evidence, evidence_question, is_followup, replace_question_year, year_followup  # noqa: E402
+from rag.web.query_router import claim_request  # noqa: E402
 from rag.web.workspace import Workspace  # noqa: E402
 from scripts.run_rag_demo import Demo  # noqa: E402
 
@@ -113,7 +114,7 @@ def t01_question(question: str, history: list[dict[str, str]], lookup: str | Non
     prior = []
     for turn in reversed(history):
         route = turn.get("route")
-        if route in ("T-02", "T-03", "search"):
+        if route in ("T-02", "T-03", "T-04", "search"):
             break
         if route == "T-01" or (route is None and router.has_document_signal(turn["question"])):
             prior.append(turn["question"])
@@ -279,7 +280,7 @@ class RagAdapter:
     def query_job(self, job_id: str) -> dict[str, Any] | None:
         with self.lock:
             job = self.jobs.get(job_id)
-            return dict(job) if job else None
+            return {key: value for key, value in job.items() if key != "scope"} if job else None
 
     def _update(self, job_id: str, **fields: Any) -> None:
         with self.lock:
@@ -309,6 +310,7 @@ class RagAdapter:
         try:
             review = self._execute(job_id, payload, cfg, nodes, art)
             review["elapsed_ms"] = int((time.monotonic() - started) * 1000)
+            review["model"] = {"provider": cfg.provider, "model": cfg.model} if self.models.enabled(cfg) else None
             review = redact(PublicAnswer.model_validate(review).model_dump(), self.settings.api_key)
         except Exception:  # noqa: BLE001 - 내부 예외 문장은 공개하지 않는다
             nodes.append({"node_id": "adapter", "status": "error", "error_code": "unexpected"})
@@ -333,21 +335,34 @@ class RagAdapter:
         if any(key not in docs or not docs[key]["active"] for key in ids):  # 접수 후 제외·삭제된 문서
             return build_review(ref, mode, "error", summary="답변을 생성하지 못했습니다.",
                                 answer=compose_text(UNAVAILABLE_DOCUMENT), error_message=UNAVAILABLE_DOCUMENT)
+        scope = tuple(sorted((key, docs[key]["document_version"]) for key in ids))
+        self._update(job_id, scope=scope)
         if mode == "search":
             return self._search_review(ref, mode, question, top_k, ids, docs, nodes)
 
+        if (pages := evidence_question(question)) is not None and claim_request(question) is None:
+            return self._evidence_review(ref, mode, payload.get("previous_job_id"), scope, pages[:20], nodes)
+
         context = payload.get("comparison_context")
-        if context and context.get("choice") and not any(
-                isinstance(record, dict) and record.get("request_ref") == context["choice"]
-                for record in context.get("records") or []):
-            # 이력에 없는 후보 선택은 무시하고 일반 분류(N-10)를 거친다.
-            context = {**context, "choice": None, "baseline_year": None}
+        comparison_reference = False
+        if context:
+            if context.get("choice") and not any(
+                    isinstance(record, dict) and record.get("request_ref") == context["choice"]
+                    for record in context.get("records") or []):
+                context = {**context, "choice": None, "baseline_year": None}
+            try:
+                turn, records, choice, _ = load_history(context)
+            except ValueError as exc:
+                message = str(exc)
+                return build_review(ref, mode, "clarification", summary=message, answer=compose_text(message),
+                                    route="needs_clarification")
+            comparison_reference = bool(choice or (records and followup_request(question, records, turn=turn)))
         history = router.trim_history(payload.get("conversation_history", []), self.settings.context_turns,
                                       self.settings.context_chars)
         art["history_trimmed_turns"] = len(payload.get("conversation_history", [])) - len(history)
         routed_question = t01_question(question, history, None) if year_followup(question) else None
         decision = self._route(job_id, routed_question or question, [docs[key]["title"] for key in ids], cfg, nodes, history,
-                               choice=bool(context and context.get("choice")))
+                               comparison_reference=comparison_reference)
         art["n10"] = decision.to_artifact() if isinstance(decision, router.RouteDecision) else None
         if isinstance(decision, ModelError):
             return build_review(ref, mode, "error", summary="답변을 생성하지 못했습니다.",
@@ -377,7 +392,31 @@ class RagAdapter:
             if effective_question != question:
                 art["effective_question"] = effective_question
             question = effective_question
+        elif decision.executed_tool == "T-04":
+            statement = claim_request(question)
+            if not statement:
+                message = "검증할 문장을 알려 주세요. 예를 들어 ‘검증: 2025년 경상운영비는 5,000백만원이다.’처럼 입력하세요."
+                return build_review(ref, mode, "clarification", summary=message, answer=compose_text(message), route=route)
+            question = statement
         return self._run_tool(job_id, ref, mode, question, top_k, ids, docs, decision, context, nodes)
+
+    def _evidence_review(self, ref, mode, previous_job_id, scope, pages, nodes):
+        with self.lock:
+            job = self.jobs.get(previous_job_id)
+            prior = (job.get("result") if job and job["status"] == "completed" and job.get("scope") == scope else None)
+        audit = prior.get("evidence_audit") if prior and not prior.get("audit_of") else None
+        if not audit:
+            message = "같은 자료 범위에서 조회할 직전 답변이 없어요. 먼저 문서에 질문해 주세요."
+            return build_review(ref, mode, "clarification", summary=message, answer=compose_text(message),
+                                route="evidence_audit")
+        report = {**audit, "citations": [{"pages": [citation["page"]]} for citation in audit["citations"]]}
+        checks = audit_evidence({"request_ref": prior["request_ref"], "query": "", "evidence_report": report}, pages)
+        summary = ("\n".join(row["message"] for row in checks["checks"])
+                   or f'직전 답변의 검색 후보 {len(audit["candidates"])}건, 최종 인용 {len(audit["citations"])}건이에요.')
+        nodes.append({"node_id": "evidence_audit", "status": "success", "llm_called": False,
+                      "previous_request_ref": prior["request_ref"]})
+        review = build_review(ref, mode, "complete", summary=summary, answer=compose_text(summary), route="evidence_audit")
+        return {**review, "evidence_audit": audit, "audit_of": prior["request_ref"]}
 
     def _search_review(self, ref: str, mode: str, question: str, top_k: int, ids: list[str], docs: dict,
                        nodes: list[dict[str, Any]]) -> dict[str, Any]:
@@ -386,19 +425,21 @@ class RagAdapter:
         nodes.append({"node_id": "N-01", "status": "success", "elapsed_ms": int((time.monotonic() - t) * 1000),
                       "output": {"candidates": [s.get("chunk_id") for s in result.get("sources") or []]}})
         view = project_search(result, docs)
-        return build_review(ref, mode, view["status"], summary=view["summary"], notice=view["notice"],
-                            sources=view["sources"], answer=view["answer"])
+        review = build_review(ref, mode, view["status"], summary=view["summary"], notice=view["notice"],
+                              sources=view["sources"], answer=view["answer"])
+        return {**review, "evidence_audit": project_evidence_audit(result.get("evidence_report"), compose_text(""), docs)}
 
     def _route(self, job_id: str, question: str, titles: list[str], cfg: Any, nodes: list[dict[str, Any]],
-               history: list[dict[str, str]], *, choice: bool) -> router.RouteDecision | ModelError:
+               history: list[dict[str, str]], *, comparison_reference: bool) -> router.RouteDecision | ModelError:
         """N-10. 사전 검증 → (모델 설정 시) AI 1회 분류 → Fail-closed 후처리. 결과는 H-02 노드로만 남긴다."""
         t = time.monotonic()
         decision = router.precheck(question)
-        if decision is None and choice:
-            # 사용자가 T-03 후보 칩을 눌렀다: 같은 질문의 비교 이어가기이므로 다시 분류하지 않는다.
-            decision = (router.RouteDecision("T-03", None, "T-03", "T-03", guard="comparison_choice") if titles
-                        else router.RouteDecision("needs_clarification", None, None, None,
-                                                  message=router.CLARIFY_NO_DOCUMENT, guard="tool_without_document"))
+        if decision is None:
+            direct_tool = "T-04" if claim_request(question) is not None else "T-03" if comparison_reference else None
+            if direct_tool:
+                decision = (router.RouteDecision(direct_tool, None, direct_tool, direct_tool, guard="tool_reference")
+                            if titles else router.RouteDecision("needs_clarification", None, None, None,
+                                message=router.CLARIFY_NO_DOCUMENT, guard="tool_without_document"))
         if decision is None and not self.models.enabled(cfg):
             decision = router.RouteDecision("T-01", None, "T-01", "T-01", guard="model_disabled")
         if decision is not None:
@@ -466,12 +507,15 @@ class RagAdapter:
         elif kind == "comparison":
             view = project_t03(result, docs)
             view["comparison_memory"] = self._reusable_memory(view.get("comparison_memory"))
+        elif kind == "claim_verification":
+            view = project_t04(result, docs)
         else:
             raise ValueError(f"unexpected engine result: {kind}")
-        return build_review(ref, mode, view["status"], summary=view["summary"], notice=view["notice"],
-                            verified=view.get("verified"), unconfirmed=view.get("unconfirmed"),
-                            sources=view["sources"], answer=view["answer"], error_message=view["error_message"],
-                            route=decision.route, comparison_memory=view.get("comparison_memory"))
+        review = build_review(ref, mode, view["status"], summary=view["summary"], notice=view["notice"],
+                              verified=view.get("verified"), unconfirmed=view.get("unconfirmed"),
+                              sources=view["sources"], answer=view["answer"], error_message=view["error_message"],
+                              route=decision.route, comparison_memory=view.get("comparison_memory"))
+        return {**review, "evidence_audit": project_evidence_audit(result.get("evidence_report"), view["answer"], docs)}
 
     def _wait_engine(self, job_id: str, engine_id: str) -> dict[str, Any] | None:
         stage = None
