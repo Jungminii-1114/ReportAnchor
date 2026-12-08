@@ -54,6 +54,7 @@ INFO_STATED = {**INFO, "increase_reason": "문서에 적힌 변동 사유의 항
                                           "줄이기 어려운 비용이 얼마인지 판단"}
 INFO_LABELS = {"increase_reason": "증감 사유", "essential_floor": "필수 고정 운영비 내역",
                "reducible_items": "조정 가능 비용 항목", "increase_basis": "증액 근거와 재원"}
+INFO_LABELS_STATED = {**INFO_LABELS, "increase_reason": "문서에 적힌 사유의 항목별 금액"}
 # 보류는 모델이 고르는 행동이 아니다. 근거·질문·상태·모델 문제를 코드가 아래 사유로 기록하고 안내한다.
 HOLD_REASONS = ("evidence_unconfirmed", "request_incomplete", "state_changed", "model_unavailable")
 # 모델 판단이 약한 기준(초안). 라벨 세트로 다시 맞춘다. 해당하면 제안을 보이되 근거가 약하다고 알린다.
@@ -537,7 +538,8 @@ def augment(result: dict[str, Any], view: dict[str, Any], request: BudgetRequest
             extra.append(AnswerNotice(code="decision_rule",
                 text="이 조건에서는 확인할 정보가 정해져 있어 코드 규칙으로 안내해요."))
         elif decision.low_confidence:
-            offered = ", ".join(INFO_LABELS[info] for info in allowed)
+            labels = INFO_LABELS_STATED if reason else INFO_LABELS
+            offered = ", ".join(labels[info] for info in allowed)
             extra.append(AnswerNotice(code="decision_low_confidence",
                 text=f"추천 근거가 약해요. 확인할 정보 후보({offered})를 함께 비교해 주세요."))
     except ZoroError as exc:

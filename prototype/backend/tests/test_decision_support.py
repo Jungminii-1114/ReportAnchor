@@ -420,7 +420,8 @@ def test_document_reason_is_cited_and_sent_to_the_model(tmp_path, monkeypatch):
 
     def choose(state, question, actions):
         states.append((state, actions))
-        return Choice(next(iter(actions)), {next(iter(actions)): 1})
+        first, *rest = actions  # 약한 선택: 1순위 확률이 0.5 미만
+        return Choice(first, {first: 0.45, **{name: 0.55 / len(rest) for name in rest}})
 
     monkeypatch.setattr(zoro, "choose", choose)
     monkeypatch.setattr(ZoroClient, "from_env", lambda: zoro)
@@ -441,3 +442,6 @@ def test_document_reason_is_cited_and_sent_to_the_model(tmp_path, monkeypatch):
     assert state["document_context"]["change_reason"]["status"] == "stated"
     assert INFO_STATED["increase_reason"] in actions.values()
     assert "문서에 적힌 증가 사유" in review["summary_text"]
+    # 사유가 이미 적혀 있으면 약한 선택 안내도 사유를 다시 묻지 않고 항목별 금액을 후보로 적는다.
+    low = [n["text"] for n in review["answer"]["notices"] if n["code"] == "decision_low_confidence"]
+    assert len(low) == 1 and "문서에 적힌 사유의 항목별 금액" in low[0] and "증감 사유" not in low[0]
