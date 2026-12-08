@@ -202,12 +202,20 @@ class ModelManager:
                 raise ModelError("auth", "Ollama Cloud에서 API 키를 거부했어요.", 400)
             if response.status_code == 429:
                 raise ModelError("rate_limited", "Ollama Cloud 요청 한도에 도달했어요. 잠시 후 다시 시도해 주세요.", 429)
+            if response.status_code == 404:
+                # 키 확인은 이 모델로 짧은 응답을 받아야 끝난다. 모델이 없으면 키가 맞아도 저장하지 않는다.
+                raise ModelError("model_unavailable", f"확인용 모델({CLOUD_DEVELOPMENT_MODEL})을 찾지 못해 API 키를 "
+                                 "확인하지 못했어요. 모델 이름이 바뀌었거나 이 계정에서 쓸 수 없는 모델일 수 있어요.", 409)
+            if response.status_code >= 500:
+                raise ModelError("unreachable", f"Ollama Cloud 서버가 응답하지 못했어요(HTTP {response.status_code}). "
+                                 "잠시 후 다시 시도해 주세요.", 503)
             try:
                 valid = response.is_success and isinstance(response.json()["message"], dict)
             except (KeyError, TypeError, ValueError):
                 valid = False
             if not valid:
-                raise ModelError("unreachable", "Ollama Cloud 연결을 확인하지 못했어요.", 503)
+                raise ModelError("unreachable", "Ollama Cloud 응답을 해석하지 못해 API 키를 확인하지 못했어요"
+                                 f"(HTTP {response.status_code}).", 503)
         self.vault.update(candidate)
         with self._lock:
             self._saved_key = candidate

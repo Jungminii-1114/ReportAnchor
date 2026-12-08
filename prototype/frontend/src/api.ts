@@ -29,6 +29,7 @@ export function isAbort(error: unknown) {
 export function apiErrorText(error: unknown, fallback: string) {
   if (error instanceof JobError && error.message) return error.message;
   if (!(error instanceof ApiError)) return fallback;
+  if (error.userMessage) return error.userMessage;
   if (error.status === 413) return '파일이 업로드 허용 크기를 초과했습니다.';
   if (error.status === 429) return '작업이 많습니다. 잠시 후 다시 시도하세요.';
   if (error.status === 400 && error.detail) return error.detail;
@@ -39,8 +40,12 @@ async function checkedFetch(path: string, options?: RequestInit) {
   const response = await fetch(`/api${path}`, options);
   if (!response.ok) {
     const modelConflict = path === '/model' && options?.method === 'POST' && response.status === 409;
+    // 키 확인은 서버가 이유(모델 없음·요청 한도·서버 오류 등)를 고정 문장으로 돌려주므로 상태 코드와 관계없이 보여 준다.
+    const keyCheck = path === '/model/cloud-key' && options?.method === 'POST';
     const detail = await errorDetail(response, modelConflict ? Infinity : undefined);
-    const userMessage = modelConflict ? detail ?? '실행 중인 질문이 끝난 뒤 모델 설정을 변경해 주세요.' : undefined;
+    const userMessage = modelConflict
+      ? detail ?? '실행 중인 질문이 끝난 뒤 모델 설정을 변경해 주세요.'
+      : keyCheck ? detail : undefined;
     throw new ApiError(response.status, detail, userMessage);
   }
   return response;
