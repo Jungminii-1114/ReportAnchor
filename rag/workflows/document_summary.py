@@ -198,6 +198,9 @@ def summarize_document(document: SummaryDocument, blocks, chunks=(), approvals=N
             continue
         if not chunk.get("review_required") or chunk["chunk_id"] not in (approvals or {}):
             continue
+        if chunk.get("source_span_layout") == "contiguous_original_window" and chunk.get("table_context"):
+            # An approved NW table window may still be serialized cells, not a readable source excerpt.
+            continue
         for span in chunk["source_spans"]:
             key = span["block_id"], span["start_char"], span["end_char"]
             block = blocks[key[0]]

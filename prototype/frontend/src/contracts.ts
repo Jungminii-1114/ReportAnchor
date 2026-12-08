@@ -64,6 +64,7 @@ export interface SourceReference {
   document_id: string;
   document_version?: string;
   chunk_id: string;
+  block_only?: boolean;
   document_title?: string;
   highlight_block_ids?: string[];
   pages?: number[];
@@ -121,7 +122,16 @@ export interface ClaimVerdictBlock {
   type: 'claim_verdicts';
   items: Array<{ statement: string; verdict: ClaimVerdict; detail: string; cite: number[] }>;
 }
-export type AnswerBlock = ParagraphBlock | ChecklistBlock | ComparisonBlock | ClaimVerdictBlock;
+export interface DocumentSummaryBlock {
+  type: 'document_summary';
+  title: string;
+  page_count: number | null;
+  examined_count: number;
+  unavailable_pages: number[];
+  pending_pages: number[];
+  sections: Array<{ heading: string; passages: AnswerSegment[] }>;
+}
+export type AnswerBlock = ParagraphBlock | ChecklistBlock | ComparisonBlock | ClaimVerdictBlock | DocumentSummaryBlock;
 
 export interface Citation {
   n: number;
@@ -129,6 +139,7 @@ export interface Citation {
   document_version: string;
   title: string;
   chunk_id: string;
+  block_only?: boolean;
   page: number;
   quote: string;
   highlight_block_ids: string[];
@@ -175,7 +186,7 @@ export interface FinalReview {
   schema_version: string;
   request_ref: string;
   mode: QueryMode;
-  route?: 'T-01' | 'T-02' | 'T-03' | 'T-04' | 'evidence_audit' | 'general_chat' | 'needs_clarification' | 'unsupported_request' | null;
+  route?: 'T-01' | 'T-02' | 'T-03' | 'T-04' | 'T-05' | 'evidence_audit' | 'general_chat' | 'needs_clarification' | 'unsupported_request' | null;
   thread_status: ThreadStatus;
   status_label: string;
   summary_text: string | null;

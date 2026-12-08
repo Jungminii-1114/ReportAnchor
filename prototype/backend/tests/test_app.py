@@ -634,27 +634,62 @@ def test_engine_unconfirmed_codes_map_to_fixed_public_codes():
 @pytest.mark.parametrize(("question", "scope", "route"), [
     ("3장 전체 요약해줘", "whole", "T-01"),
     ("2페이지 표 요약", "whole", "T-01"),
-    ("문서 전체를 처음부터 끝까지 요약해줘", "none", "unsupported_request"),
-    ("전체 내용 정리해줘", "partial", "unsupported_request"),
-    ("모든 페이지를 요약해줘", "none", "unsupported_request"),
-    ("이 문서 요약해줘", "whole", "unsupported_request"),
-    ("문서 전체를 요약하고 표를 만들어줘", "whole", "unsupported_request"),  # 금붕어 P1-01: 출력 형식 '표'는 범위 아님
+    ("문서 전체를 처음부터 끝까지 요약해줘", "whole", "T-05"),
+    ("전체 내용 정리해줘", "whole", "T-05"),
+    ("모든 페이지를 요약해줘", "whole", "T-05"),
+    ("이 문서 요약해줘", "whole", "T-05"),
+    ("이 보고서가 어떤 문서인지 흐름을 한눈에 알려줘", "whole", "T-05"),
+    ("문서 전체를 요약하고 표를 만들어줘", "whole", "T-05"),
 ])
 def test_n10_summary_scope(env, question, scope, route):
     from reportanchor.router import interpret
 
-    reply = {**N10_T01, "summary_scope": scope}
+    reply = {**N10_T01, "summary_scope": scope, "route": "T-05", "requested_tools": ["T-05"]}
     assert interpret(reply, question, 1).route == route
     review, calls, art = n10_case(env, reply, question, [env["doc_id"]], f"req_scope_{question.encode().hex()[:32]}")
     assert review["route"] == route
-    if route == "unsupported_request":
-        message = "문서 전체 요약은 아직 지원하지 않습니다. 궁금한 장·절이나 항목을 지정해 질문해 주세요."
-        assert art["n10"]["guard"] == "whole_document_summary"
-        assert node_ids(art) == ["N-10", "N-11"]
-        assert review["summary_text"] == message
-        assert review["answer"]["blocks"][0]["segments"] == [{"text": message, "cite": []}]
+    if route == "T-05":
+        assert node_ids(art) == ["N-10", "T-05", "N-11"]
+        assert [call["kind"] for call in calls] == ["N-10"]
+        assert calls[0]["body"]["model"] == "deepseek-v4.1-flash"
+        block, = review["answer"]["blocks"]
+        assert block["type"] == "document_summary" and block["examined_count"] == block["page_count"] == 4
+        cite = next(item for item in review["answer"]["citations"] if item["page"] > 2)
+        assert cite["block_only"] is True and cite["quote"]
+        path = f"/api/documents/{env['doc_id']}/pages/{cite['page']}"
+        response = env["client"].get(path, params={"citation_focus": True, "highlight_block_id": cite["highlight_block_ids"]})
+        assert response.status_code == 200 and "x-reportanchor-page-focus" in response.headers
+        assert review["evidence_audit"]["candidates"] == []
+        assert review["evidence_audit"]["citations"] == review["answer"]["citations"]
     else:
         assert node_ids(art) == ["N-10", "T-01", "N-11"]
+
+
+def test_n10_identifies_multiple_document_tasks_without_running_them(env):
+    reply = {**N10_T01, "route": "needs_clarification", "summary_scope": "whole",
+             "requested_tools": ["T-05", "T-03"]}
+    question = "자료 전반의 목적과 구성도 알려주고 2024년과 2025년 경상운영비 차이도 계산해줘."
+    review, calls, art = n10_case(env, reply, question, [env["doc_id"]], "req_summary_and_comparison")
+    assert review["thread_status"] == "clarification"
+    assert "문서 전체 요약" in review["summary_text"] and "정량 비교" in review["summary_text"]
+    assert node_ids(art) == ["N-10", "N-11"] and art["n10"]["guard"] == "multiple_tools"
+    assert len(calls) == 1
+
+
+def test_t05_keeps_document_coverage_and_late_page_citations_separate(env):
+    client = env["client"]
+    pdf = make_pdf(("I. 현황\n현황을 조사합니다.", "", "II. 추진 전략\n지역 거점을 설치합니다."))
+    upload = client.post("/api/documents/upload", files={"file": ("strategy.pdf", pdf, "application/pdf")})
+    late_document = wait_job(client, upload.json()["job_id"])["result"]["document_id"]
+    reply = {**N10_T01, "route": "T-05", "summary_scope": "whole", "requested_tools": ["T-05"]}
+    review, _, _ = n10_case(env, reply, "두 문서가 무엇을 다루는지 각각 설명해줘.",
+                           [env["doc_id"], late_document], "req_t05_two_documents")
+    assert review["thread_status"] == "partial"
+    main, strategy = review["answer"]["blocks"]
+    assert main["examined_count"] == 4 and main["unavailable_pages"] == []
+    assert strategy["examined_count"] == 2 and strategy["unavailable_pages"] == [2]
+    assert any(cite["document_id"] == late_document and cite["page"] == 3
+               and "지역 거점" in cite["quote"] for cite in review["answer"]["citations"])
 
 
 def test_query_history_reaches_only_n10(env, monkeypatch):

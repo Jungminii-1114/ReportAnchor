@@ -267,6 +267,9 @@ svg { flex: none; stroke-width: 1.75; }
 .answer-claims li + li { margin-top: 4px; }
 .answer-checklist { display: grid; gap: 8px; }
 .answer-text + .answer-checklist { margin-top: 8px; }
+.answer-document-summary { display: grid; gap: 12px; }
+.answer-document-summary + .answer-document-summary { margin-top: 20px; }
+.answer-document-summary h3, .answer-document-summary h4 { margin: 0 0 4px; }
 .checklist-verdict { color: var(--primary); font-weight: 650; }
 .answer-choices { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 0 8px; }
 .checklist-detail, .answer-formula { color: var(--on-surface-variant); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }

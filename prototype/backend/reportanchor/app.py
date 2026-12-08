@@ -274,6 +274,8 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
             if highlight:
                 block_ids = (highlight_block_id or []) if citation_focus else highlight_block_id
                 bboxes = chunk_bboxes(demo, chunk, page, block_ids)
+        elif highlight and citation_focus and highlight_block_id:
+            bboxes = chunk_bboxes(demo, {}, page, highlight_block_id)
         png = render_page_png(demo.pdf, page, scale, bboxes)
         headers = {"Cache-Control": "private, max-age=300"}
         if bboxes and citation_focus:

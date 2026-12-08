@@ -98,7 +98,8 @@ export function ContinuousPdf({ location, count, highlight, onVisiblePage }: Con
       return <div key={page} className="paper continuous-paper" data-pdf-page={page} style={style}
         ref={(sheet) => { if (sheet) sheets.current.set(page, sheet); else sheets.current.delete(page); }}>
         {(nearby.has(page) || page === location.page) && <PdfViewer documentId={location.documentId} page={page}
-          chunkId={focused && highlight ? location.chunkId : undefined} highlight={focused && highlight && Boolean(location.chunkId)}
+          chunkId={focused && highlight ? location.chunkId : undefined}
+          highlight={focused && highlight && Boolean(location.chunkId || location.highlightBlockIds?.length)}
           highlightBlockIds={focused && highlight ? location.highlightBlockIds : undefined}
           onFocusRegion={focused && highlight && location.highlightBlockIds?.length ? revealRegion : undefined} />}
       </div>;

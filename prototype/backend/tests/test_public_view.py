@@ -33,7 +33,7 @@ def test_t01_cites_only_referenced_evidence_in_segment_order():
     assert [(c["n"], c["chunk_id"], c["page"]) for c in view["citations"]] == [(1, "second", 3), (2, "first", 1)]
     assert view["citations"][0] == {
         "n": 1, "chunk_id": "second", "document_id": "doc", "document_version": "v1", "title": "문서 제목",
-        "page": 3, "quote": second["chunk_text"][:300], "highlight_block_ids": ["b2", "b1"],
+        "page": 3, "quote": second["chunk_text"][:300], "highlight_block_ids": ["b2", "b1"], "block_only": False,
     }
     assert view["notices"] == [
         {"code": "claims_excluded", "text": "일부 항목은 문서에서 충분한 근거를 확인하지 못해 제외했습니다."}

@@ -824,6 +824,8 @@ class Workspace:
             job = self.review_criteria(query, top_k, ids, request_ref)
         elif tool == "T-04":
             job = self.verify(query, top_k, ids, request_ref)
+        elif tool == "T-05":
+            job = self.summary(query, top_k, ids, request_ref)
         elif tool == "T-03":
             self._validate_query(query, top_k)
             if isinstance(ids, list) and not ids:

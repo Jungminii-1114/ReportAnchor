@@ -15,7 +15,8 @@ from typing import Any
 
 from .llm import ModelError
 
-TOOLS = ("T-01", "T-02", "T-03", "T-04")  # 각 도구는 rag 엔진(Workspace.submit_task)이 그대로 실행한다
+TOOL_LABELS = {"T-01": "문서 질의", "T-02": "기준 검토", "T-03": "정량 비교", "T-04": "주장 검증", "T-05": "문서 전체 요약"}
+TOOLS = tuple(TOOL_LABELS)
 ROUTES = (*TOOLS, "general_chat", "needs_clarification", "unsupported_request")
 MAX_TITLES = 20
 MAX_TITLE_CHARS = 120
@@ -25,9 +26,6 @@ CLARIFY_NO_DOCUMENT = "질문할 문서를 먼저 추가하거나 선택해 주�
 CLARIFY_EMPTY = "질문을 입력해 주세요."
 CLARIFY_VAGUE = "무엇을 확인할지 조금 더 구체적으로 질문해 주세요."
 UNSUPPORTED = ("이 요청은 지원하지 않습니다. 선택한 문서의 내용을 원문 근거와 함께 확인하는 질문을 입력해 주세요.")
-UNSUPPORTED_WHOLE_SUMMARY = (
-    "문서 전체 요약은 아직 지원하지 않습니다. 궁금한 장·절이나 항목을 지정해 질문해 주세요."
-)
 
 _WHOLE_SCOPE_RE = re.compile(
     r"전체|전부|통째로|처음부터\s*끝까지|모든\s*(?:페이지|쪽|내용)"
@@ -69,16 +67,18 @@ N10_SYSTEM = (
     "- T-02: 문서가 어떤 기준·조건·요건을 충족하는지 검토 요청\n"
     "- T-03: 문서 안 또는 문서 사이의 수치·항목 비교, 증감·차이 계산 요청\n"
     "- T-04: 사용자가 쓴 특정 평서문이나 주장을 원문과 대조하기를 요청. 기준 충족 검토는 T-02다.\n"
+    "- T-05: 문서 전체의 목적, 구성, 핵심 내용을 한눈에 정리하도록 요청. 예: 이 보고서가 무슨 문서인지 전체 흐름을 알려줘.\n"
     "- general_chat: 문서 내용과 무관한 인사·감사·잡담, 이 앱의 사용법 질문\n"
     "- needs_clarification: 무엇을 묻는지 알 수 없을 만큼 모호함\n"
-    "- unsupported_request: 문서 전체를 처음부터 끝까지 요약(문서 전체 요약은 아직 지원하지 않음), "
-    "문서 수정·작성·저장·변환·번역, 외부 정보 검색처럼 지원하지 않는 작업\n"
+    "- unsupported_request: 문서 수정·작성·저장·변환·번역, 외부 정보 검색처럼 지원하지 않는 작업\n"
     "summary_scope는 요약 요청이 아니면 none, 문서 일부면 partial, 문서 전체면 whole이다.\n"
+    "서로 독립적으로 실행해야 하는 문서 작업을 requested_tools에 요청 순서대로 적는다. 한 도구로 해결할 수 있는 요청은 하나만 적는다. "
+    "표로 보여 주기, 인용 달기 등 결과 표현 방식은 별도 도구가 아니다. 복수 도구는 route를 needs_clarification으로 둔다.\n"
     "general_chat일 때만 chat_reply에 2문장 이내의 짧고 자연스러운 한국어 답을 쓴다. "
     "이 앱은 사용자가 올린 PDF 문서에 질문하면 원문 근거를 찾아 검증된 답을 주는 도구다. "
     "chat_reply에 문서 내용·수치·사실을 지어내지 않는다. 다른 route면 chat_reply는 null이다.\n"
     "반드시 JSON 객체 하나만 출력한다. 형식: "
-    '{"route":"T-01","summary_scope":"none|partial|whole","chat_reply":null,"lookup_question":null,"reason":"짧은 한국어 이유"}'
+    '{"route":"T-01","requested_tools":["T-01"],"summary_scope":"none|partial|whole","chat_reply":null,"lookup_question":null,"reason":"짧은 한국어 이유"}'
 )
 
 
@@ -126,20 +126,18 @@ class RouteDecision:
     guard: str | None = None    # Fail-closed 후처리가 AI 판단을 바꾼 사유
     reason: str | None = None   # AI가 준 짧은 이유(아티팩트 기록용)
     lookup_question: str | None = None
+    requested_tools: tuple[str, ...] = ()
 
     def to_artifact(self) -> dict[str, Any]:
         return {"route": self.route, "ai_route": self.ai_route, "target_tool": self.target_tool,
-                "executed_tool": self.executed_tool, "guard": self.guard, "reason": self.reason}
+                "executed_tool": self.executed_tool, "guard": self.guard, "reason": self.reason,
+                "requested_tools": list(self.requested_tools)}
 
 
 def precheck(question: str) -> RouteDecision | None:
-    """LLM 없이 빈 질문과 명시적인 문서 전체 요약 요청을 처리한다."""
+    """빈 질문을 모델에 보내기 전에 처리한다."""
     if not question.strip():
         return RouteDecision("needs_clarification", None, None, None, message=CLARIFY_EMPTY)
-    if (_WHOLE_SCOPE_RE.search(question) and _SUMMARY_RE.search(question)
-            and not _PARTIAL_SCOPE_RE.search(_WHOLE_SCOPE_RE.sub(" ", question))):
-        return RouteDecision("unsupported_request", None, None, None, message=UNSUPPORTED_WHOLE_SUMMARY,
-                             guard="whole_document_summary")
     return None
 
 
@@ -152,25 +150,36 @@ def interpret(resp: dict[str, Any], question: str, doc_count: int) -> RouteDecis
     reason = reason.strip()[:200] if isinstance(reason, str) and reason.strip() else None
     scope = resp.get("summary_scope")
     partial = _PARTIAL_SCOPE_RE.search(_WHOLE_SCOPE_RE.sub(" ", question))
-    if scope == "whole" and not partial:
-        return RouteDecision("unsupported_request", route if route in ROUTES else None, None, None,
-                             message=UNSUPPORTED_WHOLE_SUMMARY, guard="whole_document_summary", reason=reason)
     if route not in ROUTES:
         raise ModelError("bad_route", "질문 분류 결과가 올바르지 않습니다.")
+    requested = resp.get("requested_tools", [])
+    if not isinstance(requested, list) or any(item not in TOOLS for item in requested):
+        raise ModelError("bad_route", "요청한 문서 작업의 분류 형식이 올바르지 않습니다.")
+    requested_tools = tuple(dict.fromkeys(requested))
 
     def tool(target: str, guard: str | None = None) -> RouteDecision:
         lookup = resp.get("lookup_question") if target == "T-01" else None
         lookup = lookup.strip() if isinstance(lookup, str) else ""
         return RouteDecision(target, route, target, target, guard=guard, reason=reason,
-                             lookup_question=lookup if 0 < len(lookup) <= 1000 else None)
+                             lookup_question=lookup if 0 < len(lookup) <= 1000 else None,
+                             requested_tools=requested_tools)
 
     def clarify(guard: str | None = None, message: str = CLARIFY_NO_DOCUMENT) -> RouteDecision:
-        return RouteDecision("needs_clarification", route, None, None, message=message, guard=guard, reason=reason)
+        return RouteDecision("needs_clarification", route, None, None, message=message, guard=guard, reason=reason,
+                             requested_tools=requested_tools)
 
-    if scope == "partial" or (partial and (scope == "whole" or _SUMMARY_RE.search(question))):
+    if len(requested_tools) > 1:
         if not doc_count:
             return clarify(guard="tool_without_document")
-        return tool("T-01")
+        options = ", ".join(TOOL_LABELS[item] for item in requested_tools)
+        return clarify(guard="multiple_tools", message=f"{options} 요청을 확인했어요. 어느 작업부터 진행할까요?")
+    is_summary = route == "T-05" or scope in ("whole", "partial")
+    if is_summary or (partial and _SUMMARY_RE.search(question)):
+        if not doc_count:
+            return clarify(guard="tool_without_document")
+        if scope == "partial" or partial:
+            return tool("T-01", guard="partial_summary")
+        return tool("T-05")
     if route == "general_chat":
         if has_document_signal(question):
             # 문서 사실을 묻는 질문은 대화 답변으로 우회시키지 않는다.

@@ -31,6 +31,7 @@ function citationSource(citation: Citation): SourceReference {
     document_version: citation.document_version,
     document_title: citation.title,
     chunk_id: citation.chunk_id,
+    block_only: citation.block_only,
     page: citation.page,
     quote: citation.quote,
     highlight_block_ids: citation.highlight_block_ids,
@@ -86,6 +87,7 @@ function SourceText({ source }: { source: SourceReference }) {
   const [chunk, setChunk] = useState<ChunkDetail>();
   const [failed, setFailed] = useState(false);
   useEffect(() => {
+    if (source.block_only) return;
     const controller = new AbortController();
     api.chunk(source.document_id, source.chunk_id, controller.signal).then((result) => {
       if (controller.signal.aborted) return;
@@ -93,7 +95,7 @@ function SourceText({ source }: { source: SourceReference }) {
       else setChunk(result);
     }).catch((error: unknown) => { if (!isAbort(error) && !controller.signal.aborted) setFailed(true); });
     return () => controller.abort();
-  }, [source.document_id, source.chunk_id, source.document_version]);
+  }, [source.document_id, source.chunk_id, source.document_version, source.block_only]);
 
   const spans = [
     ...(chunk?.source_refs ?? source.source_refs ?? []), ...(chunk?.expanded_source_refs ?? source.expanded_source_refs ?? []),
@@ -249,6 +251,21 @@ export function AnswerBubble({ review, documents, onJump, onChoose, showEvidence
                   <p className="checklist-detail">{item.detail}</p>
                 </li>)}
               </ul>;
+            case 'document_summary':
+              return <section key={index} className="answer-document-summary">
+                <h3>{block.title}</h3>
+                <p className="evidence-notice">
+                  {block.page_count === null ? `읽을 수 있었던 ${block.examined_count}쪽 확인` : `전체 ${block.page_count}쪽 중 ${block.examined_count}쪽 원문 확인`}
+                </p>
+                {block.unavailable_pages.length > 0 && <p className="evidence-notice">텍스트를 읽지 못한 쪽 {block.unavailable_pages.join(', ')}</p>}
+                {block.pending_pages.length > 0 && <p className="evidence-notice">검토 대기 추출이 있는 쪽 {block.pending_pages.join(', ')}</p>}
+                {block.sections.length === 0 && <p className="answer-text">요약에 인용할 원문을 확인하지 못했어요.</p>}
+                {block.sections.map((section, sectionIndex) => <div key={sectionIndex}>
+                  <h4>{section.heading}</h4>
+                  <ul className="answer-checklist">{section.passages.map((passage, passageIndex) =>
+                    <li className="answer-text" key={passageIndex}>{renderSegments([passage])}</li>)}</ul>
+                </div>)}
+              </section>;
           }
         })}
       </div>

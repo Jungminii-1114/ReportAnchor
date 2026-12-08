@@ -78,7 +78,25 @@ class ClaimVerdictBlock(BaseModel):
     items: list[ClaimVerdictItem]
 
 
-AnswerBlock = Annotated[ParagraphBlock | ChecklistBlock | ComparisonBlock | ClaimVerdictBlock, Field(discriminator="type")]
+class SummarySection(BaseModel):
+    heading: str
+    passages: list[AnswerSegment]
+
+
+class DocumentSummaryBlock(BaseModel):
+    type: Literal["document_summary"] = "document_summary"
+    title: str
+    page_count: int | None
+    examined_count: int
+    unavailable_pages: list[int]
+    pending_pages: list[int]
+    sections: list[SummarySection]
+
+
+AnswerBlock = Annotated[
+    ParagraphBlock | ChecklistBlock | ComparisonBlock | ClaimVerdictBlock | DocumentSummaryBlock,
+    Field(discriminator="type"),
+]
 
 
 class Citation(BaseModel):
@@ -90,6 +108,7 @@ class Citation(BaseModel):
     page: int = Field(ge=1)
     quote: str = Field(max_length=EXCERPT_CHARS)
     highlight_block_ids: list[str]
+    block_only: bool = False
 
 
 class EvidenceCandidate(BaseModel):
@@ -178,6 +197,8 @@ class ReviewSource(BaseModel):
     pages: list[int]
     excerpt: str
     expanded_pages: list[int]
+    block_only: bool = False
+    highlight_block_ids: list[str] = Field(default_factory=list)
 
 
 class PublicAnswer(BaseModel):
@@ -235,6 +256,7 @@ class CitationRegistry:
                     title=self._docs[document_id]["title"], chunk_id=chunk_id, page=page,
                     quote=ev["chunk_text"][:EXCERPT_CHARS],
                     highlight_block_ids=blocks,
+                    block_only=ev.get("block_only", False),
                 )
                 self._by_key[key] = citation
             numbers[citation.n] = None
@@ -331,11 +353,11 @@ def build_review(request_ref: str, mode: str, status: str, *, summary: str, answ
     }
 
 
-def _evidence_entry(source: dict, docs: dict) -> dict | None:
+def _evidence_entry(source: dict, docs: dict, *, summary: bool = False) -> dict | None:
     chunk_id, key = source.get("chunk_id"), source.get("document_key")
     pages = [p for p in source.get("pages") or [] if type(p) is int and p >= 1]
     if (not isinstance(chunk_id, str) or key not in docs or not pages
-            or source.get("summary_passage") or source.get("reported_change") is not None):
+            or bool(source.get("summary_passage")) != summary or source.get("reported_change") is not None):
         return None
     spans = source.get("source_spans") or source.get("context_source_spans") or []
     with_text = [*(source.get("context_source_spans") or []), *spans]
@@ -447,7 +469,9 @@ def cited_evidence(evidence: dict[str, dict], cited_chunks: set[str]) -> list[di
 def review_sources(evidence: list[dict], docs: dict) -> list[dict]:
     return [{"chunk_id": ev["chunk_id"], "document_id": ev["document_id"],
              "document_title": docs[ev["document_id"]]["title"], "document_version": ev["document_version"],
-             "pages": ev["pages"], "excerpt": ev["chunk_text"][:EXCERPT_CHARS], "expanded_pages": []}
+             "pages": ev["pages"], "excerpt": ev["chunk_text"][:EXCERPT_CHARS], "expanded_pages": [],
+             "block_only": ev.get("block_only", False),
+             "highlight_block_ids": [span["block_id"] for span in ev["source_refs"]] if ev.get("block_only") else []}
             for ev in evidence]
 
 
@@ -500,6 +524,37 @@ def project_t04(result: dict, docs: dict) -> dict:
     return {"status": status, "summary": f"주장 {len(items)}건을 원문과 대조했습니다.", "notice": None,
             "sources": review_sources(sources, docs), "error_message": "주장 검증을 완료하지 못했습니다." if status == "error" else None,
             "answer": AnswerView(blocks=[ClaimVerdictBlock(items=items)], citations=citations, notices=[])}
+
+
+def project_t05(result: dict, docs: dict) -> dict:
+    evidence = {}
+    for source in result["sources"]:
+        entry = _evidence_entry(source, docs, summary=True)
+        if entry and entry["source_refs"]:
+            ref = f'{entry["document_id"]}:{entry["chunk_id"]}'
+            evidence[ref] = {**entry, "chunk_id": ref, "block_only": True}
+    registry = CitationRegistry(evidence, docs)
+    blocks = []
+    for document in result["summary_result"]["documents"]:
+        key = document["document_key"]
+        sections = []
+        for section in document["sections"] + document["themes"]:
+            refs = [f"{key}:{ref}" for ref in section["passage_refs"]]
+            passages = [AnswerSegment(text=evidence[ref]["chunk_text"], cite=registry.numbers([ref]))
+                        for ref in refs if ref in evidence]
+            if passages:
+                sections.append(SummarySection(heading=section["title"], passages=passages))
+        blocks.append(DocumentSummaryBlock(title=docs[key]["title"], page_count=document["page_count"],
+            examined_count=len(document["examined_pages"]), unavailable_pages=document["unavailable_pages"],
+            pending_pages=[page["pdf_page"] for page in document["pages"] if page["pending_spans"]], sections=sections))
+    citations = registry.citations()
+    incomplete = any(not block.sections or block.page_count is None or block.unavailable_pages or block.pending_pages
+                     for block in blocks)
+    status = "insufficient" if not citations else "partial" if incomplete else "complete"
+    summary = "문서 전체 범위에서 확인한 주요 원문입니다." if citations else NO_VERIFIED_ANSWER
+    answer = AnswerView(blocks=blocks, citations=citations, notices=[])
+    return {"status": status, "summary": summary, "notice": None, "error_message": None, "answer": answer,
+            "sources": review_sources(cited_evidence(evidence, {citation.chunk_id for citation in citations}), docs)}
 
 
 def project_search(result: dict, docs: dict) -> dict:

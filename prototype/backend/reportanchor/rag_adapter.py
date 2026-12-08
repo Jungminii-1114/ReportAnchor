@@ -29,7 +29,7 @@ from .llm import ModelError, ModelManager
 from .model_bridge import ManagedChatClient
 from .public_view import (
     CHAT_STATUS_LABEL, PublicAnswer, build_review, comparison_choices, compose_text, project_evidence_audit,
-    project_search, project_t01, project_t02, project_t03, project_t04,
+    project_search, project_t01, project_t02, project_t03, project_t04, project_t05,
 )
 from .store import now_iso
 
@@ -509,13 +509,16 @@ class RagAdapter:
             view["comparison_memory"] = self._reusable_memory(view.get("comparison_memory"))
         elif kind == "claim_verification":
             view = project_t04(result, docs)
+        elif kind == "summary":
+            view = project_t05(result, docs)
         else:
             raise ValueError(f"unexpected engine result: {kind}")
         review = build_review(ref, mode, view["status"], summary=view["summary"], notice=view["notice"],
                               verified=view.get("verified"), unconfirmed=view.get("unconfirmed"),
                               sources=view["sources"], answer=view["answer"], error_message=view["error_message"],
                               route=decision.route, comparison_memory=view.get("comparison_memory"))
-        return {**review, "evidence_audit": project_evidence_audit(result.get("evidence_report"), view["answer"], docs)}
+        report = {} if kind == "summary" else result.get("evidence_report")
+        return {**review, "evidence_audit": project_evidence_audit(report, view["answer"], docs)}
 
     def _wait_engine(self, job_id: str, engine_id: str) -> dict[str, Any] | None:
         stage = None

@@ -24,6 +24,8 @@ function reviewText(review: FinalReview) {
   return review.answer?.blocks.map((block) => {
     if (block.type === 'checklist') return [block.summary, ...block.items.map((item) => item.label)].join('\n');
     if (block.type === 'claim_verdicts') return block.items.map((item) => `${item.statement} (${item.verdict})`).join('\n');
+    if (block.type === 'document_summary') return [block.title, ...block.sections.flatMap((section) =>
+      [section.heading, ...section.passages.map((passage) => passage.text)])].join('\n');
     const segments = block.type === 'paragraph' ? block.segments : block.sentence;
     return segments.map((segment) => segment.text.trim()).filter(Boolean).join(' ');
   }).filter((text) => text.trim()).join('\n\n') || review.summary_text || '';
@@ -172,7 +174,7 @@ export default function App() {
       return;
     }
     setHighlight(true);
-    navigate({ documentId: source.document_id, page, chunkId: source.chunk_id,
+    navigate({ documentId: source.document_id, page, chunkId: source.block_only ? undefined : source.chunk_id,
       highlightBlockIds: source.highlight_block_ids, highlightAvailable: hasHighlight });
   }
 
