@@ -192,7 +192,7 @@ export interface FinalReview {
   schema_version: string;
   request_ref: string;
   mode: QueryMode;
-  route?: 'T-01' | 'T-02' | 'T-03' | 'T-04' | 'T-05' | 'evidence_audit' | 'general_chat' | 'needs_clarification' | 'unsupported_request' | null;
+  route?: 'T-01' | 'T-02' | 'T-03' | 'T-04' | 'T-05' | 'decision_support' | 'evidence_audit' | 'general_chat' | 'needs_clarification' | 'unsupported_request' | null;
   thread_status: ThreadStatus;
   status_label: string;
   summary_text: string | null;

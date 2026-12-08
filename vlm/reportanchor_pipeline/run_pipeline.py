@@ -516,6 +516,7 @@ def main():
     ap.add_argument('--num-predict',type=int,default=32768,help='Generation budget; may include model reasoning tokens')
     ap.add_argument('--timeout',type=float,default=300)
     ap.add_argument('--retry-failed',action='store_true',help='Explicitly retry failed supplements; no automatic API retries')
+    ap.add_argument('--zoro-shadow-public-sha256', help='Run internal Zoro-1 evaluation for this public PDF SHA-256')
     args=ap.parse_args()
     if args.vlm_render_scale is not None and not 1 <= args.vlm_render_scale <= 4:
         ap.error('--vlm-render-scale must be between 1 and 4')
@@ -855,6 +856,16 @@ def main():
                     entry['previous_page_result']=previous.get('previous_page_result',previous)
             by_page[pn]=entry;checkpoint()
     checkpoint()
+    if args.zoro_shadow_public_sha256:
+        try:
+            from zoro_shadow import evaluate, ZoroClient
+            client = ZoroClient.from_env()
+            if client is None:
+                raise ValueError("Missing Zoro-1 configuration")
+            evaluate(args.pdf, out, args.zoro_shadow_public_sha256, client)
+        except Exception as exc:  # noqa: BLE001 - internal evaluation must never fail a finished NW run
+            # The original NW outputs stay usable when the pilot is unavailable or meets unexpected data.
+            print(f"Zoro-1 shadow skipped: {type(exc).__name__}: {exc}", file=sys.stderr)
     print(json.dumps({'result':str(out/'document_result.json'),'review':str(out/'review.html'),
                       'rag_candidates':str(out/'rag_candidates.jsonl'),
                       'rag_selected':str(out/'rag_selected.jsonl'),

@@ -17,7 +17,9 @@ from .llm import ModelError
 
 TOOL_LABELS = {"T-01": "문서 질의", "T-02": "기준 검토", "T-03": "정량 비교", "T-04": "주장 검증", "T-05": "문서 전체 요약"}
 TOOLS = tuple(TOOL_LABELS)
-ROUTES = (*TOOLS, "general_chat", "needs_clarification", "unsupported_request")
+DECISION_ROUTE = "decision_support"
+PILOT_TOOLS = {**TOOL_LABELS, DECISION_ROUTE: "사업계획 의사결정 지원"}
+ROUTES = (*PILOT_TOOLS, "general_chat", "needs_clarification", "unsupported_request")
 MAX_TITLES = 20
 MAX_TITLE_CHARS = 120
 MAX_CHAT_REPLY_CHARS = 600
@@ -101,12 +103,18 @@ def trim_history(history: list[dict[str, str]], turns: int, chars: int) -> list[
 
 
 def build_n10_messages(question: str, titles: list[str],
-                       history: list[dict[str, str]] | None = None) -> list[dict[str, str]]:
+                       history: list[dict[str, str]] | None = None, *,
+                       decision_support: bool = False) -> list[dict[str, str]]:
     meta = {
         "selected_document_count": len(titles),
         "selected_document_titles": [t[:MAX_TITLE_CHARS] for t in titles[:MAX_TITLES]],
     }
-    messages = [{"role": "system", "content": N10_SYSTEM}]
+    system = N10_SYSTEM
+    if decision_support:
+        system += ("\n추가 route 및 requested_tools 값 decision_support: 문서 수치와 사용자가 준 미래 제약을 바탕으로 "
+                   "사업계획 대안의 검토 순서나 다음 행동을 요청할 때 선택한다. 순수 증감 계산은 T-03, "
+                   "문서에 적힌 사실의 기준 충족 여부는 T-02이다. 이 단일 지원 요청의 비교는 별도 도구로 적지 않는다.")
+    messages = [{"role": "system", "content": system}]
     for turn in history or []:
         messages.append({"role": "user", "content": turn["question"]})
         messages.append({"role": "assistant", "content": turn["answer"]})
@@ -141,7 +149,8 @@ def precheck(question: str) -> RouteDecision | None:
     return None
 
 
-def interpret(resp: dict[str, Any], question: str, doc_count: int) -> RouteDecision:
+def interpret(resp: dict[str, Any], question: str, doc_count: int, *,
+              decision_support: bool = False) -> RouteDecision:
     """AI 출력 검사 + Fail-closed 가드. 형식 위반은 `ModelError`(→ error)로 올린다."""
     if (decision := precheck(question)) is not None:
         return decision
@@ -150,10 +159,11 @@ def interpret(resp: dict[str, Any], question: str, doc_count: int) -> RouteDecis
     reason = reason.strip()[:200] if isinstance(reason, str) and reason.strip() else None
     scope = resp.get("summary_scope")
     partial = _PARTIAL_SCOPE_RE.search(_WHOLE_SCOPE_RE.sub(" ", question))
-    if route not in ROUTES:
+    available_tools = PILOT_TOOLS if decision_support else TOOL_LABELS
+    if route not in ROUTES or (route == DECISION_ROUTE and not decision_support):
         raise ModelError("bad_route", "질문 분류 결과가 올바르지 않습니다.")
     requested = resp.get("requested_tools", [])
-    if not isinstance(requested, list) or any(item not in TOOLS for item in requested):
+    if not isinstance(requested, list) or any(not isinstance(item, str) or item not in available_tools for item in requested):
         raise ModelError("bad_route", "요청한 문서 작업의 분류 형식이 올바르지 않습니다.")
     requested_tools = tuple(dict.fromkeys(requested))
 
@@ -171,7 +181,7 @@ def interpret(resp: dict[str, Any], question: str, doc_count: int) -> RouteDecis
     if len(requested_tools) > 1:
         if not doc_count:
             return clarify(guard="tool_without_document")
-        options = ", ".join(TOOL_LABELS[item] for item in requested_tools)
+        options = ", ".join(available_tools[item] for item in requested_tools)
         return clarify(guard="multiple_tools", message=f"{options} 요청을 확인했어요. 어느 작업부터 진행할까요?")
     is_summary = route == "T-05" or scope in ("whole", "partial")
     if is_summary or (partial and _SUMMARY_RE.search(question)):
@@ -191,7 +201,7 @@ def interpret(resp: dict[str, Any], question: str, doc_count: int) -> RouteDecis
             raise ModelError("bad_chat_reply", "대화 답변 형식이 올바르지 않습니다.")
         return RouteDecision("general_chat", route, None, None, chat_reply=reply.strip()[:MAX_CHAT_REPLY_CHARS],
                              reason=reason)
-    if route in TOOLS:
+    if route in available_tools:
         if not doc_count:
             return clarify(guard="tool_without_document")
         return tool(route)

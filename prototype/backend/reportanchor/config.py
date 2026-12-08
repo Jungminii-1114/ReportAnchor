@@ -50,6 +50,8 @@ class Settings:
     llm_timeout: float = 120.0
     llm_think: bool = False  # False면 Ollama에 `think: false`를 보내 추론(thinking) 토큰 생성을 끈다
     query_workers: int = 2
+    zoro_budget_pilot: bool = False
+    zoro_public_pdf_shas: frozenset[str] = frozenset()
     context_turns: int = 8
     context_chars: int = 24000
 
@@ -75,6 +77,11 @@ class Settings:
             ingest_timeout=int(os.environ.get("REPORTANCHOR_INGEST_TIMEOUT", str(ingest_timeout))),
             local_model=(os.environ.get("REPORTANCHOR_OLLAMA_MODEL") or "").strip() or None,
             llm_think=os.environ.get("REPORTANCHOR_OLLAMA_THINK", "").strip().lower() in ("1", "true"),
+            zoro_budget_pilot=os.environ.get("REPORTANCHOR_ZORO_BUDGET_PILOT", "").strip().lower() in ("1", "true"),
+            zoro_public_pdf_shas=frozenset(
+                sha.strip().lower() for sha in os.environ.get("REPORTANCHOR_ZORO_PUBLIC_PDF_SHAS", "").split(",")
+                if sha.strip()
+            ),
             context_turns=int(os.environ.get("REPORTANCHOR_CONTEXT_TURNS", "8")),
             context_chars=int(os.environ.get("REPORTANCHOR_CONTEXT_CHARS", "24000")),
         )
