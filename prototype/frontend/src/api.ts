@@ -1,6 +1,6 @@
 import type {
   ChunkDetail, DocumentDetail, DocumentItem, DocumentsResponse,
-  Job, JobAccepted, ModelChoices, ModelConfig, ModelRequest, PageLayout, Provider, QueryRequest,
+  Job, JobAccepted, ModelChoices, ModelConfig, ModelConnections, ModelRequest, PageLayout, Provider, QueryRequest,
 } from './contracts';
 
 class ApiError extends Error {
@@ -95,6 +95,8 @@ export const api = {
     if (baseUrl) params.set('base_url', baseUrl);
     return json<ModelChoices>(`/models?${params}`, { signal });
   },
+  modelConnections: (signal: AbortSignal) => json<ModelConnections>('/model/connections', { signal }),
+  cloudKey: (key: string | null) => json<ModelConnections>('/model/cloud-key', jsonBody('POST', { api_key: key })),
   model: (settings: ModelRequest) => json<ModelConfig>('/model', jsonBody('POST', settings)),
   query: (request: QueryRequest, signal?: AbortSignal) =>
     json<JobAccepted>('/queries', jsonBody('POST', request, signal)),

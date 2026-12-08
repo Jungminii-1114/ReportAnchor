@@ -382,7 +382,9 @@ export default function App() {
           <><p role="status">자료 추가 중{upload?.progress !== undefined ? ` · ${Math.round(upload.progress)}%` : '…'}</p>
             <button className="text-button" onClick={() => setPane('review')}>진행 보기</button></>}
     </div>}
-    {dialog?.kind === 'settings' && <ModelDialog config={model} onClose={() => setDialog(null)} onSave={async (config) => {
+    {dialog?.kind === 'settings' && <ModelDialog config={model} onConnectionChange={() => {
+      void api.documents().then((response) => setModel(response.model)).catch(() => undefined);
+    }} onClose={() => setDialog(null)} onSave={async (config) => {
       setModel(await api.model(config));
     }} />}
     {dialog?.kind === 'rename' && <RenameDialog item={dialog.item} onClose={() => setDialog(null)}

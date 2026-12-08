@@ -1,108 +1,207 @@
 import { useEffect, useState } from 'react';
+import { Check, Cloud, KeyRound, Laptop, RefreshCw, Search } from 'lucide-react';
 import { api, apiErrorText } from './api';
 import { Dialog } from './Controls';
-import type { DocumentItem, ModelChoices, ModelConfig, ModelRequest, Provider } from './contracts';
+import type { DocumentItem, ModelChoices, ModelConfig, ModelConnections, ModelRequest, Provider } from './contracts';
 
-export function ModelDialog({ config, onClose, onSave }: {
+const providers = [
+  { id: 'local', label: '로컬 Ollama', detail: '내 컴퓨터에 설치된 모델', icon: Laptop },
+  { id: 'cloud', label: 'Ollama Cloud', detail: 'DeepSeek 및 클라우드 모델', icon: Cloud },
+] as const;
+const providerNames = { local: '로컬', cloud: '클라우드' };
+
+export function ModelDialog({ config, onClose, onSave, onConnectionChange }: {
   config: ModelConfig;
   onClose: () => void;
   onSave: (config: ModelRequest) => Promise<void>;
+  onConnectionChange: () => void;
 }) {
   const [provider, setProvider] = useState<Provider>(config.provider);
-  const [model, setModel] = useState<string | null>(config.model || null);
-  const [manual, setManual] = useState(false);
-  const [customModel, setCustomModel] = useState('');
-  const [addresses, setAddresses] = useState({ local: '', cloud: '', [config.provider]: config.base_url ?? '' });
+  const [drafts, setDrafts] = useState<Partial<Record<Provider, ModelConfig>>>({ [config.provider]: config });
+  const [connections, setConnections] = useState<ModelConnections>();
   const [catalog, setCatalog] = useState<{ key: string; choices?: ModelChoices; error?: string }>();
-  const [saving, setSaving] = useState(false);
+  const [catalogRefresh, setCatalogRefresh] = useState(0);
+  const [filter, setFilter] = useState('');
+  const [custom, setCustom] = useState('');
+  const [key, setKey] = useState('');
+  const [keyOpen, setKeyOpen] = useState(false);
+  const [pending, setPending] = useState<'model' | 'key'>();
   const [error, setError] = useState('');
-  const address = addresses[provider].trim();
-  const catalogKey = JSON.stringify([provider, address]);
+  const [feedback, setFeedback] = useState('');
+  const address = drafts[provider]?.base_url?.trim() ?? '';
+  const cloudReady = provider !== 'cloud' || Boolean(connections?.cloud_allowed && connections.credential_source);
+  const catalogKey = JSON.stringify([provider, address, catalogRefresh, cloudReady]);
   const currentCatalog = catalog?.key === catalogKey ? catalog : undefined;
-  const selected = model ?? currentCatalog?.choices?.recommended ?? '';
-  const options = [...new Set([...(currentCatalog?.choices?.models ?? []), ...(selected ? [selected] : [])])];
-  const name = (manual ? customModel : selected).trim();
-  const canApply = Boolean(name) && (provider === 'local' || Boolean(currentCatalog?.choices));
+  const selected = drafts[provider]?.model || currentCatalog?.choices?.recommended || '';
+  const query = filter.trim().toLowerCase();
+  const options = [...new Set([...(currentCatalog?.choices?.models ?? []), ...(selected ? [selected] : [])])]
+    .filter((option) => option.toLowerCase().includes(query));
+  const name = (custom.trim() || selected).trim();
+  const canApply = Boolean(name && cloudReady && (provider === 'local' || currentCatalog?.choices));
 
   useEffect(() => {
+    const controller = new AbortController();
+    api.modelConnections(controller.signal).then((result) => {
+      if (controller.signal.aborted) return;
+      setConnections(result);
+      setDrafts((old) => ({ ...result.profiles, ...old }));
+    }).catch((issue) => {
+      if (!controller.signal.aborted) setError(apiErrorText(issue, '연결 설정을 읽지 못했어요.'));
+    });
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    if (!cloudReady) return;
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       try {
         const choices = await api.models(provider, address, controller.signal);
         if (!controller.signal.aborted) setCatalog({ key: catalogKey, choices });
-      } catch (error) {
-        if (!controller.signal.aborted) {
-          setCatalog({ key: catalogKey, error: apiErrorText(error, 'Ollama 모델 목록을 불러오지 못했습니다.') });
-        }
+      } catch (issue) {
+        if (!controller.signal.aborted) setCatalog({
+          key: catalogKey, error: apiErrorText(issue, '모델 목록을 불러오지 못했어요.'),
+        });
       }
-    }, 250);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [provider, address, catalogKey]);
+    }, 200);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [provider, address, catalogKey, cloudReady]);
 
-  function changeProvider(next: Provider) {
-    setProvider(next);
-    setModel(next === config.provider ? config.model || null : null);
-    setManual(false);
-    setCustomModel('');
-    setCatalog(undefined);
-    setError('');
+  function updateDraft(patch: Partial<ModelConfig>) {
+    setDrafts((old) => ({ ...old, [provider]: { provider, model: null, ...old[provider], ...patch } }));
   }
 
-  return <Dialog title="설정" onClose={onClose}>
-    <form className="dialog-body form-stack" onSubmit={async (event) => {
+  async function saveKey(value: string | null) {
+    setPending('key');
+    setError('');
+    setFeedback('');
+    try {
+      const result = await api.cloudKey(value);
+      setConnections(result);
+      setKey('');
+      setKeyOpen(false);
+      setCatalogRefresh((n) => n + 1);
+      setFeedback(value ? '연결을 확인하고 시스템에 키를 저장했어요.' : '시스템에 저장된 키를 삭제했어요.');
+      onConnectionChange();
+    } catch (issue) {
+      setError(apiErrorText(issue, '클라우드 키를 변경하지 못했어요.'));
+    } finally {
+      setPending(undefined);
+    }
+  }
+
+  return <Dialog title="AI 모델과 연결" onClose={onClose}>
+    <form className="dialog-body model-picker" onSubmit={async (event) => {
       event.preventDefault();
-      if (saving || !canApply) return;
-      if (address && !/^https?:\/\//i.test(address)) {
-        setError('서버 주소를 http:// 또는 https://로 입력하세요.');
-        return;
-      }
-      setSaving(true);
+      if (pending || !canApply) return;
+      setPending('model');
       setError('');
       try {
         await onSave({ provider, model: name, ...(address ? { base_url: address } : {}) });
         onClose();
-      } catch (error) {
-        setError(apiErrorText(error, '모델 설정을 적용하지 못했습니다.'));
-        setSaving(false);
+      } catch (issue) {
+        setError(apiErrorText(issue, '모델 설정을 적용하지 못했어요.'));
+        setPending(undefined);
       }
     }}>
-      <fieldset className="mode-field" disabled={saving}><legend>Ollama 실행 모드</legend>
-        <label><input type="radio" name="provider" checked={provider === 'local'} onChange={() => changeProvider('local')} />로컬</label>
-        <label><input type="radio" name="provider" checked={provider === 'cloud'} onChange={() => changeProvider('cloud')} />클라우드</label>
+      <header className="model-active">
+        <span className="model-active-dot" data-active={Boolean(config.enabled)} aria-hidden="true" />
+        <span>{config.model ? '현재 선택' : '모델 미선택'}</span>
+        {config.model && <strong>{config.model}</strong>}
+        {config.model && <span className="model-meta">{providerNames[config.provider]}</span>}
+      </header>
+      <fieldset className="model-providers" disabled={Boolean(pending)}>
+        <legend>실행 환경</legend>
+        {providers.map(({ id, label, detail, icon: Icon }) => <label key={id} className="model-provider">
+          <input type="radio" name="model-provider" checked={provider === id} onChange={() => {
+            setProvider(id); setFilter(''); setCustom(''); setKey(''); setKeyOpen(false); setError(''); setFeedback('');
+          }} />
+          <span className="model-provider-content">
+            <Icon size={19} aria-hidden="true" />
+            <span><strong>{label}</strong><small>{detail}</small></span>
+            {provider === id && <Check size={16} className="model-check" aria-hidden="true" />}
+          </span>
+        </label>)}
       </fieldset>
-      {provider === 'cloud' && <p className="field">공개 자료 실험용입니다. 질문과 선택한 원문이 외부로 전송될 수 있습니다.</p>}
-      <label className="field">서버 주소<input type="url" maxLength={300} value={addresses[provider]}
-        disabled={saving}
-        placeholder={provider === 'local' ? 'http://127.0.0.1:11434' : 'https://ollama.com'}
-        onChange={(event) => {
-          if (event.target.value.trim() !== address) setCatalog(undefined);
-          setAddresses({ ...addresses, [provider]: event.target.value });
-        }} /></label>
-      <label className="field">모델
-        <select value={manual ? 'manual' : selected ? `model:${selected}` : ''} disabled={saving}
-          onChange={(event) => {
-            const value = event.target.value;
-            setManual(value === 'manual');
-            if (value !== 'manual') setModel(value.slice('model:'.length));
-          }}>
-          <option value="" disabled>모델을 선택하세요</option>
-          {options.map((option) => <option key={option} value={`model:${option}`}>
-            {option}{option === currentCatalog?.choices?.recommended ? ' (개발·검증 기준)' : ''}
-          </option>)}
-          <option value="manual">직접 입력</option>
-        </select>
-      </label>
-      {manual && <label className="field">모델 이름 직접 입력<input type="text" required maxLength={200}
-        disabled={saving} value={customModel} onChange={(event) => setCustomModel(event.target.value)} /></label>}
-      {!currentCatalog && <p className="field" role="status">모델 목록을 불러오는 중…</p>}
-      {currentCatalog?.error && <p role="alert">{currentCatalog.error}</p>}
-      {currentCatalog?.choices?.models.length === 0 && <p className="field" role="status">서버에 설치된 로컬 모델이 없습니다.</p>}
+      {provider === 'cloud' && <section className="model-credential" aria-label="클라우드 연결">
+        <div className="model-credential-heading">
+          <KeyRound size={18} aria-hidden="true" />
+          <div>
+            <strong>클라우드 연결</strong>
+            <small>{!connections ? '설정 확인 중' : !connections.cloud_allowed ? '공개 자료용 클라우드 설정 꺼짐' :
+              connections.credential_source === 'system' ? '시스템에 키 저장됨' :
+              connections.credential_source === 'environment' ? '서버 환경 변수의 키 사용 중' : 'API 키 필요'}</small>
+          </div>
+          {connections?.cloud_allowed && <button type="button" className="tonal-button" disabled={Boolean(pending)}
+            onClick={() => { setKeyOpen(!keyOpen); setKey(''); setError(''); }}>
+            {keyOpen ? '닫기' : connections.credential_source ? '키 변경' : '키 등록'}
+          </button>}
+        </div>
+        {connections?.cloud_allowed && <small>공개 자료에 사용하세요. 질문과 선택한 원문이 Ollama Cloud로 전송될 수 있어요.</small>}
+        {keyOpen && <div className="model-key-entry">
+          <label className="field">Ollama Cloud API 키
+            <input type="password" value={key} maxLength={4096} autoComplete="off"
+              onChange={(event) => setKey(event.target.value)} disabled={Boolean(pending)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  if (key.trim() && !pending) void saveKey(key.trim());
+                }
+              }} />
+          </label>
+          <div className="model-key-actions">
+            {connections?.credential_source === 'system' && <button className="text-button" type="button"
+              disabled={Boolean(pending)} onClick={() => void saveKey(null)}>저장된 키 삭제</button>}
+            <button type="button" className="tonal-button" disabled={!key.trim() || Boolean(pending)}
+              onClick={() => void saveKey(key.trim())}>{pending === 'key' ? '연결 확인 중…' : '연결 확인 및 저장'}</button>
+          </div>
+        </div>}
+      </section>}
+      {cloudReady && <fieldset className="model-catalog" disabled={Boolean(pending)}>
+        <legend>모델 선택</legend>
+        <div className="model-catalog-controls">
+          <label className="model-filter">
+            <Search size={17} aria-hidden="true" />
+            <input type="search" value={filter} placeholder="모델 검색" aria-label="모델 검색"
+              onChange={(event) => setFilter(event.target.value)} />
+          </label>
+          <button type="button" className="icon-button" onClick={() => setCatalogRefresh((n) => n + 1)}
+            title="목록 새로고침" aria-label="목록 새로고침"><RefreshCw size={17} /></button>
+        </div>
+        {!currentCatalog && <p className="model-meta" role="status">모델 목록을 불러오는 중…</p>}
+        {currentCatalog?.error && <p role="alert">{currentCatalog.error}</p>}
+        {currentCatalog?.choices && options.length === 0 && <p className="model-meta" role="status">
+          {query ? '검색 결과가 없어요.' : '선택할 모델이 없어요.'}</p>}
+        <div className="model-options">
+          {options.map((option) => <label key={option} className="model-option">
+            <input type="radio" name="server-model" checked={selected === option && !custom}
+              onChange={() => { updateDraft({ model: option }); setCustom(''); }} />
+            <span className="model-option-content">
+              <strong>{option}</strong>
+              {option === config.model && provider === config.provider && <span className="model-meta">현재 선택</span>}
+              {selected === option && !custom && <Check size={16} className="model-check" aria-hidden="true" />}
+            </span>
+          </label>)}
+        </div>
+        <details className="model-advanced">
+          <summary>고급 설정</summary>
+          {provider === 'local' && <label className="field">로컬 Ollama 주소
+            <input type="url" placeholder="http://127.0.0.1:11434" maxLength={300} value={drafts.local?.base_url ?? ''}
+              onChange={(event) => updateDraft({ base_url: event.target.value })} />
+          </label>}
+          <label className="field">모델 이름 직접 입력
+            <input type="text" maxLength={200} value={custom} onChange={(event) => setCustom(event.target.value)} />
+          </label>
+        </details>
+      </fieldset>}
+      {feedback && <p className="model-feedback" role="status">{feedback}</p>}
       {error && <p role="alert">{error}</p>}
-      <div className="dialog-actions"><button className="primary-button" disabled={saving || !canApply}>
-        {saving ? '적용 중…' : '적용'}</button></div>
+      <footer className="model-actions">
+        <button type="button" className="text-button" onClick={onClose}>닫기</button>
+        <button className="primary-button" disabled={Boolean(pending) || !canApply}>
+          {pending === 'model' ? '적용 중…' : '이 모델 사용'}
+        </button>
+      </footer>
     </form>
   </Dialog>;
 }

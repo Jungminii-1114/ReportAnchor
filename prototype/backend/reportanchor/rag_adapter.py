@@ -311,7 +311,7 @@ class RagAdapter:
             review = self._execute(job_id, payload, cfg, nodes, art)
             review["elapsed_ms"] = int((time.monotonic() - started) * 1000)
             review["model"] = {"provider": cfg.provider, "model": cfg.model} if self.models.enabled(cfg) else None
-            review = redact(PublicAnswer.model_validate(review).model_dump(), self.settings.api_key)
+            review = self._redact_credentials(PublicAnswer.model_validate(review).model_dump())
         except Exception:  # noqa: BLE001 - 내부 예외 문장은 공개하지 않는다
             nodes.append({"node_id": "adapter", "status": "error", "error_code": "unexpected"})
             review = PublicAnswer.model_validate(build_review(
@@ -573,10 +573,15 @@ class RagAdapter:
                 for condition in criterion.get("conditions") or []
                 if isinstance(condition, dict) and isinstance(condition.get("source_quote"), str)}
 
+    def _redact_credentials(self, value: Any) -> Any:
+        for secret in {self.settings.api_key, self.models.cloud_key()}:
+            value = redact(value, secret)
+        return value
+
     def _save_artifact(self, job_id: str, art: dict[str, Any]) -> None:
         path = self.settings.artifact_dir / "h02" / f"{job_id}.json"
         tmp = path.with_suffix(".tmp")
-        art = redact(art, self.settings.api_key)
+        art = self._redact_credentials(art)
         with tmp.open("w", encoding="utf-8", errors="backslashreplace") as f:
             json.dump(art, f, ensure_ascii=False, indent=2)
         os.replace(tmp, path)

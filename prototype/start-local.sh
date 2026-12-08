@@ -159,7 +159,7 @@ frontend_needs_build() {
 
 venv_ready() {
   [ -x "$PYTHON" ] || return 1
-  "$PYTHON" -c "import sys, fastapi, uvicorn, pymupdf, kiwipiepy, langgraph; assert sys.version_info >= (3, 13)" >/dev/null 2>&1
+  "$PYTHON" -c "import sys, fastapi, uvicorn, pymupdf, kiwipiepy, langgraph; assert sys.version_info >= (3, 13); sys.platform != 'darwin' or __import__('keyring')" >/dev/null 2>&1
 }
 
 echo ""
