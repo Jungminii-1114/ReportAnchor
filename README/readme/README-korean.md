@@ -8,7 +8,7 @@
 
 > 보고서에서 필요한 근거를 찾고, 검토 기준에 따라 무엇을 판단할 수 있는지 원문과 함께 확인하는 것을 목표로 한다.
 
-**개발 상태:** 이 `integration` 브랜치는 `ReportAnchor-v2` RAG 엔진(`T-01` 문서 질의, `T-02` 기준 검토, `T-03` 정량 비교, BM25 + 원문 문맥 + N-03 검증), `NW` VLM/Docling 표 분할 추출 파이프라인, 그리고 `JS` 로컬 웹앱(`prototype/` — React 19 + FastAPI + N-10 B안 단일 입구)과 설계 문서(`docs/`, `design/`)를 통합한 기준선이다.
+**개발 상태:** 기본 브랜치 `master`는 RAG 엔진(`T-01` 문서 질의, `T-02` 기준 검토, `T-03` 정량 비교, `T-04` 주장 검증, `T-05` 문서 전체 요약, BM25 + 원문 문맥 + N-03 검증), `NW` VLM/Docling 표 분할 추출 파이프라인, 로컬 웹앱(`prototype/` — React 19 + FastAPI + N-10 단일 입구), 기본값에서 꺼져 있는 Zoro-1 의사결정 지원 파일럿, 그리고 설계 문서(`docs/`, `design/`)를 통합한 기준선이다.
 
 자료구조·API 변경 내역은 [현재 JM 계약 및 실행 방법](../../docs/js-contract-migration.md), 표·그림 추출과 검색·검증 연동은 [VLM 통합 가이드](../../docs/vlm-integration.md)를 참고한다.
 
@@ -41,7 +41,11 @@ ReportAnchor는 **반복 탐색, 원문 재확인, 검토 조건의 누락, 내�
   - **T-01 · 문서 질의(Document QA):** 특정 항목이나 설명을 원문 근거 `[1]`, `[2]` 인라인 각주와 함께 확인한다. ([T-01 가이드](../../docs/t01-document-qa.md))
   - **T-02 · 기준 검토(Criteria Review):** 명시한 기준의 충족·미충족·미확정(`met`/`not_met`/`undetermined`) 여부를 근거와 함께 확인한다. ([T-02 가이드](../../docs/t02-criteria-review.md))
   - **T-03 · 정량 비교(Comparative Analysis):** 문서·기간·지표 간 차이를 검증된 수치와 계산식으로 비교한다.
+  - **T-04 · 주장 검증(Claim Verification):** 사용자가 쓴 문장을 원문과 대조해 뒷받침하거나 반박하는 근거를 보여 준다. 문장을 고쳐 쓰지는 않는다.
+  - **T-05 · 문서 전체 요약(Document Summary):** 선택한 PDF마다 목적·구성·핵심 내용을 정리하고, 발췌마다 페이지와 원문 블록을 연결하며, 읽지 못한 쪽과 검토 대기 쪽을 표시한다. ([T-05 설계](../../docs/big-nodes/T-05.md))
 - **로컬 웹앱(`prototype/`) 및 원문 대조 UI:** 단일 로컬 FastAPI 데몬 + React 19 M3 챗봇 화면과 좌측 PDF 원문 리더를 함께 제공한다.
+- **모델 연결 설정:** 설정창에서 로컬 Ollama, 허용된 사내 서버, (공개 자료 한정) Ollama Cloud를 고른다. 설정창에 입력한 Cloud API 키는 서비스에 확인한 뒤 운영체제의 자격 증명 저장소(macOS 키체인, Windows 자격 증명 관리자)에만 저장하며, 파일이나 DB에는 남기지 않는다.
+- **Zoro-1 의사결정 지원 파일럿(선택, 기본값 꺼짐):** 상한·하한이 있는 T-03 예산 비교에서 코드가 허용 시나리오를 계산하고, 근거나 요청이 부족하면 결과를 보류한다. 그다음 로컬 [Zoro-1](https://huggingface.co/trillionlabs/Zoro-1) 서버가 다음에 확인할 정보를 고른다. 후보가 하나뿐인 결정과 문서에 이미 적힌 변동 사유는 규칙으로 처리한다. ([파일럿 PRD](../../docs/zoro-pilot-prd.md) · [구현 노트](../../docs/zoro-pilot-implementation.md))
 
 ![ReportAnchor의 검색 결과와 PDF 원문 대조 화면](../../docs/images/rag-demo-source-context.png)
 
@@ -49,13 +53,15 @@ ReportAnchor는 **반복 탐색, 원문 재확인, 검토 조건의 누락, 내�
 
 ### MVP 구조
 
-에이전트는 **요청 확인·라우팅(N-10) → 업무별 고정 워크플로 하나(T-01 / T-02 / T-03) → 검증된 결과 전달(N-11)** 구조로 동작한다.
+에이전트는 **요청 확인·라우팅(N-10) → 업무별 고정 워크플로 하나(T-01 ~ T-05) → 검증된 결과 전달(N-11)** 구조로 동작한다.
 
 | 업무 | 지원하려는 요청 | 목표 결과 |
 | --- | --- | --- |
 | **T-01 · Document QA** | 특정 항목이나 설명을 문서에서 확인 | 자연스러운 답변 + 클릭 가능한 `[1]`, `[2]` 인라인 각주 + 미확인 안내 |
 | **T-02 · Criteria Review** | 사용자가 명시한 검토 기준의 충족 여부 확인 | 기준별 체크리스트(`충족`/`미충족`/`미확정`) + `[1]`, `[2]` 각주 |
 | **T-03 · Comparative Analysis** | 문서·기간·지표별 차이 비교 | 비교 문장 + 접힌 계산식 + `[1]`, `[2]` 각주 |
+| **T-04 · Claim Verification** | 사용자가 쓴 문장을 원문과 대조 | 문장별 판정 + 뒷받침·반박 근거 `[1]`, `[2]` 각주 |
+| **T-05 · Document Summary** | 문서 전체 내용 한눈에 보기 | 문서별 목적·구성·핵심 내용 + 페이지 연결 발췌 + 확인한 쪽 범위 |
 
 설계 기준은 [Query Agent MVP](../../docs/query-agent-mvp.md)와 [문서 처리 파이프라인](../../docs/document-pipeline.md)이며, 현재 코드 계약은 [RAG 개발 안내](../../rag/retrieval/README.md)에 정리되어 있다.
 
@@ -77,7 +83,7 @@ Python을 따로 설치할 필요는 없다. **`uv`가 Python 3.13 (`>=3.13.9`)�
 ### 2. 저장소 내려받기
 
 ```powershell
-git clone -b integration https://github.com/Jungminii-1114/ReportAnchor.git ReportAnchor
+git clone https://github.com/Jungminii-1114/ReportAnchor.git ReportAnchor
 cd ReportAnchor
 ```
 
@@ -90,7 +96,9 @@ Copy-Item .env.example .env
 # 사내 서버를 사용하려면 .env의 REPORTANCHOR_ALLOWED_OLLAMA_HOSTS에 주소 입력
 ```
 
-공개 자료로 Cloud를 실험할 때는 `REPORTANCHOR_ALLOW_CLOUD=1`과 `OLLAMA_API_KEY`를 설정한 뒤 웹 설정에서 Cloud를 선택한다. 최초 실행과 기본 추론 환경은 로컬이다.
+공개 자료로 Cloud를 실험할 때는 `REPORTANCHOR_ALLOW_CLOUD=1`을 설정한 뒤 웹 설정창에서 Ollama Cloud API 키를 입력하고 Cloud를 선택한다. 키는 저장 전에 확인하며 운영체제의 자격 증명 저장소(macOS·Windows)에 보관한다. 저장소에 키가 없으면 `.env`의 `OLLAMA_API_KEY`를 대신 쓴다. 최초 실행과 기본 추론 환경은 로컬이다.
+
+Zoro-1 의사결정 지원 파일럿은 `.env.example`에 있는 `REPORTANCHOR_ZORO_*` 변수(서버 주소, 모델 ID, 리비전, `REPORTANCHOR_ZORO_BUDGET_PILOT=1`)를 설정해야 켜진다. Apple Silicon용 로컬 서버는 [`scripts/zoro_local_server.py`](../../scripts/zoro_local_server.py)에 있으며, 자세한 내용은 [구현 노트](../../docs/zoro-pilot-implementation.md)를 참고한다.
 
 내 PC의 로컬 Ollama(`http://127.0.0.1:11434`)만 사용하거나 검색 전용 모드로 쓸 경우 이 단계는 건너뛰고 웹 화면 설정창에서 모델을 바로 고르면 된다.
 
@@ -141,6 +149,12 @@ python scripts/run_rag_demo.py
 
 예를 들어 공개 KISTEP 2025 사업계획서(`조달재원 출연금`, PDF 109쪽)에서 **2024년 2,607 / 2025년 2,638 / 증감 31백만원**을 원문 표와 직접 확인할 수 있다.
 
+### 다른 요청 유형
+
+- **주장 검증(T-04):** "2025년 경상운영비는 34백만원 늘었다."처럼 문장을 쓰면 이를 뒷받침하거나 반박하는 원문 근거를 보여 준다.
+- **문서 전체 요약(T-05):** "이 보고서가 무슨 문서인지 알려줘"라고 물으면 선택한 문서마다 목적·구성·핵심 내용을 페이지 링크와 함께 정리한다.
+- **예산 의사결정 지원(파일럿):** Zoro-1 파일럿을 켜면 "2025년 경상운영비를 4,550백만원 이내로 유지할 수 있어?" 같은 비교에서 상한을 만족하는 시나리오, 문서에 적힌 변동 사유(있는 경우), 다음에 확인할 항목을 함께 보여 준다.
+
 ## 문서 안내
 
 | 문서 | 내용 |
@@ -151,3 +165,10 @@ python scripts/run_rag_demo.py
 | [아이디어 백로그](../../docs/idea-backlog.md) | 하네스 결정, 벤치마크 체계, 대화 문맥 관리 및 후속 과제 |
 | [설계 리스크와 대응](../../docs/design-risks-and-mitigations.md) | 알려진 취약점과 대응 방침 |
 | [프로토타입 가이드](../../prototype/README.md) | 로컬 React 19 + FastAPI 웹앱 실행 및 구조 안내 |
+| [웹 작업실 가이드](../../docs/web-workspace.md) | 웹 작업실 화면 구성, 데이터 경로, CLI 옵션 |
+| [T-01 가이드](../../docs/t01-document-qa.md) · [T-02 가이드](../../docs/t02-criteria-review.md) | 문서 질의·기준 검토 워크플로 |
+| [Big Node 목록](../../docs/big-nodes/README.md) | T-01 ~ T-05 워크플로 설계 |
+| [VLM 통합 가이드](../../docs/vlm-integration.md) | Docling/VLM 표·그림이 검색·검증·자료함으로 이어지는 방식 |
+| [JM 계약 및 실행 방법](../../docs/js-contract-migration.md) | 자료구조와 API 계약 |
+| [Zoro-1 파일럿 PRD](../../docs/zoro-pilot-prd.md) · [구현 노트](../../docs/zoro-pilot-implementation.md) | 의사결정 지원 파일럿 범위, 규칙, 측정 결과 |
+| [Zoro-1 라벨링 안내](../../docs/zoro-labels/GUIDE.md) | 두 검토자가 파일럿 사례를 독립적으로 라벨링하는 방법 |

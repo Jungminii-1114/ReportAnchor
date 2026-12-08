@@ -8,7 +8,7 @@
 
 > Find the evidence a review needs, inspect it in the original report, and distinguish supported findings from unresolved conditions.
 
-**Development status:** This `integration` branch combines the `ReportAnchor-v2` RAG engine (`T-01` Document QA, `T-02` Criteria Review, `T-03` Comparative Analysis, BM25 + source context + N-03 verification), the `NW` VLM/Docling table extraction pipeline, and the `JS` local web app (`prototype/` — React 19 + FastAPI + N-10 B안 single-entry router) and architecture docs (`docs/`, `design/`).
+**Development status:** The default `master` branch combines the RAG engine (`T-01` Document QA, `T-02` Criteria Review, `T-03` Comparative Analysis, `T-04` Claim Verification, `T-05` Document Summary; BM25 + source context + N-03 verification), the `NW` VLM/Docling table extraction pipeline, the local web app (`prototype/` — React 19 + FastAPI + N-10 single-entry router), an optional Zoro-1 decision-support pilot (off by default), and architecture docs (`docs/`, `design/`).
 
 See the [current JM contracts and migration notes](docs/js-contract-migration.md) for schema and API details, and the [VLM integration guide](docs/vlm-integration.md) for how extracted tables and figures reach retrieval, verification, and the web library.
 
@@ -41,7 +41,11 @@ ReportAnchor connects **repeated evidence search, source rechecking, explicit re
   - **T-01 · Document QA:** Answer specific document questions with claim-level evidence and inline source jumps. See [T-01 guide](docs/t01-document-qa.md).
   - **T-02 · Criteria Review:** Check explicit user criteria (`met` / `not_met` / `undetermined`) with grounded evidence. See [T-02 guide](docs/t02-criteria-review.md).
   - **T-03 · Comparative Analysis:** Compare documents, periods, or indicators with verified values and formulas.
+  - **T-04 · Claim Verification:** Check a statement the user wrote against the source and report supporting or contradicting evidence, without rewriting the statement.
+  - **T-05 · Document Summary:** Summarize each selected PDF's purpose, structure, and key points, with every excerpt linked to its page and source block, and with unread or review-pending pages listed. See [T-05 design](docs/big-nodes/T-05.md).
 - **Local Web App (`prototype/`) & Source-Inspection UI:** Single local FastAPI daemon + React 19 M3 web workspace alongside the source PDF reader.
+- **Model connection settings:** Choose local Ollama, an allowed intranet server, or (for public documents only) Ollama Cloud in Settings. A Cloud API key entered there is checked against the service, then stored in the operating system's credential vault (macOS Keychain, Windows Credential Manager), never in a file or the database.
+- **Zoro-1 decision-support pilot (optional, off by default):** For T-03 budget comparisons against an upper or lower bound, code computes the allowed scenarios and holds the result when evidence or the request is incomplete. A local [Zoro-1](https://huggingface.co/trillionlabs/Zoro-1) server then picks which piece of information to confirm next. Decisions with a single candidate, and reasons already stated in the document, are handled by rule. See the [pilot PRD](docs/zoro-pilot-prd.md) and [implementation notes](docs/zoro-pilot-implementation.md).
 
 ![ReportAnchor retrieval results beside the source PDF](docs/images/rag-demo-source-context.png)
 
@@ -49,13 +53,15 @@ ReportAnchor connects **repeated evidence search, source rechecking, explicit re
 
 ### MVP Architecture
 
-The agent follows **request intake and routing (N-10) → one task-specific fixed workflow (T-01 / T-02 / T-03) → verified result delivery (N-11)**.
+The agent follows **request intake and routing (N-10) → one task-specific fixed workflow (T-01 – T-05) → verified result delivery (N-11)**.
 
 | Task | Intended request | Target output |
 | --- | --- | --- |
 | **T-01 · Document QA** | Find an answer to a specific document question | Natural answer with clickable `[1]`, `[2]` citations and unresolved notices |
 | **T-02 · Criteria Review** | Check explicit user-provided review criteria | Criterion-level checklist (`met`/`not_met`/`undetermined`) with `[1]`, `[2]` citations |
 | **T-03 · Comparative Analysis** | Compare documents, periods, or indicators | Grounded comparison summary, collapsible formula, and `[1]`, `[2]` citations |
+| **T-04 · Claim Verification** | Check a user-written statement against the source | Per-statement verdict with supporting or contradicting `[1]`, `[2]` citations |
+| **T-05 · Document Summary** | Get an overview of a whole document | Per-document purpose, structure, and key points with page-linked excerpts and page coverage |
 
 Design references: [Query Agent MVP](docs/query-agent-mvp.md) and [document pipeline](docs/document-pipeline.md). Current code contracts and remaining nodes are documented in the [RAG development guide](rag/retrieval/README.md).
 
@@ -77,7 +83,7 @@ You do **not** need to install Python manually — `uv` downloads and manages **
 ### 2. Clone the Repository
 
 ```powershell
-git clone -b integration https://github.com/Jungminii-1114/ReportAnchor.git ReportAnchor
+git clone https://github.com/Jungminii-1114/ReportAnchor.git ReportAnchor
 cd ReportAnchor
 ```
 
@@ -90,7 +96,9 @@ Copy-Item .env.example .env
 # Edit .env and set REPORTANCHOR_ALLOWED_OLLAMA_HOSTS for an intranet server
 ```
 
-For public-document cloud experiments, set both `REPORTANCHOR_ALLOW_CLOUD=1` and `OLLAMA_API_KEY`, then select Cloud in Settings. Startup stays local unless a Cloud profile was explicitly saved and Cloud is allowed.
+For public-document cloud experiments, set `REPORTANCHOR_ALLOW_CLOUD=1`, then open Settings, enter your Ollama Cloud API key, and select Cloud. The key is verified before it is saved and is kept in the OS credential vault (macOS and Windows). `OLLAMA_API_KEY` in `.env` still works as a fallback when no key is saved in the vault. Startup stays local unless a Cloud profile was explicitly saved and Cloud is allowed.
+
+The Zoro-1 decision-support pilot stays off unless you set the `REPORTANCHOR_ZORO_*` variables listed in `.env.example` (server URL, model ID, revision, and `REPORTANCHOR_ZORO_BUDGET_PILOT=1`). A local server for Apple Silicon is in [`scripts/zoro_local_server.py`](scripts/zoro_local_server.py); see the [implementation notes](docs/zoro-pilot-implementation.md).
 
 If you use a local Ollama instance (`http://127.0.0.1:11434`) or search-only mode, you can skip this step and select your model inside the web app's Settings dialog.
 
@@ -143,6 +151,12 @@ See the [demo guide](docs/rag-demo-ui.md) and [web workspace guide](docs/web-wor
 
 For example, on the public KISTEP 2025 sample plan (`조달재원 출연금`, PDF page 109), you can verify **2024: 2,607 / 2025: 2,638 / change: 31 million KRW** directly against the source table.
 
+### Other request types
+
+- **Claim verification (T-04):** Write a statement such as "The 2025 operating budget grew by 34 million KRW." ReportAnchor shows the evidence that supports or contradicts it.
+- **Document summary (T-05):** Ask "What is this report about?" to get each selected document's purpose, structure, and key points with page links.
+- **Budget decision support (pilot):** With the Zoro-1 pilot enabled, a comparison such as "Can 경상운영비 stay within 4,550 million KRW in 2025?" also shows the scenarios that satisfy the bound, the reason stated in the document if there is one, and the next item to confirm.
+
 ## Documentation
 
 Design documents are written in Korean.
@@ -155,3 +169,10 @@ Design documents are written in Korean.
 | [Idea backlog](docs/idea-backlog.md) | Harness decisions, benchmark framework, conversation context, and follow-up work |
 | [Design risks and mitigations](docs/design-risks-and-mitigations.md) | Known weaknesses and how they are handled |
 | [Prototype Guide](prototype/README.md) | Local React 19 + FastAPI web app guide |
+| [Web workspace](docs/web-workspace.md) | Web workspace layout, data paths, and CLI options |
+| [T-01 guide](docs/t01-document-qa.md) · [T-02 guide](docs/t02-criteria-review.md) | Document QA and criteria review workflows |
+| [Big Node list](docs/big-nodes/README.md) | T-01 – T-05 workflow designs |
+| [VLM integration guide](docs/vlm-integration.md) | How Docling/VLM tables and figures reach retrieval, verification, and the library |
+| [JM contracts and migration notes](docs/js-contract-migration.md) | Schemas and API contracts |
+| [Zoro-1 pilot PRD](docs/zoro-pilot-prd.md) · [implementation notes](docs/zoro-pilot-implementation.md) | Decision-support pilot scope, rules, and measurements |
+| [Zoro-1 labeling guide](docs/zoro-labels/GUIDE.md) | How two reviewers label the pilot cases independently |
