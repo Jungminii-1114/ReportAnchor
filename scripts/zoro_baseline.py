@@ -33,6 +33,8 @@ from vlm.reportanchor_pipeline.zoro_shadow import FILENAME, TABLE_FLAGS, evaluat
 
 # KISTEP 2025 사업계획서 p.109, 코드와 원문 인용으로 확인된 값(백만원)
 AMOUNTS = {2024: Decimal("4532"), 2025: Decimal("4566")}
+# p.109 지출계획 표의 같은 줄에 적힌 증가 사유(find_stated_reason으로 확인한 블록 b0019의 부분 문자열)
+REASON = ds.StatedReason("신규인력(5명) 복리후생비 및 공공요금 등 증액", 109, "doc_0530d100e08517b6:p0109:b0019", 23, 49)
 # 측정할 금액 조건(상한 이하·미만, 하한 이상). 경계값(같은 금액)을 포함한다.
 CASES = [(Decimal("4500"), "<="), (Decimal("4532"), "<="), (Decimal("4550"), "<="), (Decimal("4566"), "<"),
          (Decimal("4566"), "<="), (Decimal("4580"), "<="), (Decimal("5000"), "<="), (Decimal("4550"), ">="),
@@ -49,11 +51,11 @@ def percentile(values: list[float], q: float) -> float | None:
     return ordered[min(len(ordered) - 1, round(q * (len(ordered) - 1)))]
 
 
-def decision_cases(client: ZoroClient, repeats: int) -> dict:
+def decision_cases(client: ZoroClient, repeats: int, reason: ds.StatedReason | None = REASON) -> dict:
     rows, latencies = [], []
     for limit, operator in CASES:
         request = ds.BudgetRequest("경상운영비", (2024, 2025), limit, "백만원", operator)
-        options = ds.candidates(AMOUNTS, request)
+        options = ds.candidates(AMOUNTS, request, reason)
         allowed = options.allowed
         eligible = [s["id"] for s in options.scenarios if s["eligible"]]
         state = ds.model_state(request, options)
@@ -81,7 +83,7 @@ def decision_cases(client: ZoroClient, repeats: int) -> dict:
             "decided_by": first.get("decided_by"), "low_confidence": any(run["low_confidence"] for run in ok),
             "errors": len(runs) - len(ok),
         })
-    return {"cases": rows, "latency_ms": {"p50": percentile(latencies, 0.5), "p95": percentile(latencies, 0.95),
+    return {"change_reason": reason.text if reason else None, "cases": rows, "latency_ms": {"p50": percentile(latencies, 0.5), "p95": percentile(latencies, 0.95),
                                           "n": len(latencies)},
             "violations": sum(r["violation"] for r in rows),
             "model_calls": sum(r["decided_by"] == "model" for r in rows),
@@ -152,6 +154,7 @@ def markdown(report: dict) -> str:
         f"- PDF SHA-256: `{report['pdf_sha256']}`",
         "- 후보는 '다음에 확인할 정보'(초점은 코드가 정함). 정답 라벨은 아직 없어 선택 분포만 기록한다.", "",
         "## 의사결정 지원", "",
+        f"- 문서 문맥: 변동 사유 " + (f"‘{d['change_reason']}’ (p.109)" if d.get("change_reason") else "미사용"),
         f"- 제약 위반 {d['violations']} · 반복 간 불일치 {d['unstable']}",
         f"- 모델 호출 사례 {d['model_calls']}/{len(d['cases'])}(나머지는 후보 1개라 코드 규칙으로 결정) · "
         f"약한 판단 {d['low_confidence']} (최고 확률 < {ds.LOW_CONFIDENCE_TOP} 또는 1·2위 차 < {ds.LOW_CONFIDENCE_MARGIN})",
@@ -186,6 +189,7 @@ def main() -> None:
     parser.add_argument("--out", required=True, type=Path, help="Output path prefix (.json and .md are written)")
     parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--pixels", type=int, nargs="+", default=[448 * 448, 896 * 896])
+    parser.add_argument("--no-reason", action="store_true", help="Measure without the document change reason")
     args = parser.parse_args()
     client = ZoroClient.from_env()
     if client is None:
@@ -194,7 +198,7 @@ def main() -> None:
         sha = hashlib.file_digest(source, "sha256").hexdigest()
     report = {"measured_at": time.strftime("%Y-%m-%d %H:%M:%S %z"), "model": client.model, "revision": client.revision,
               "server": client.endpoint, "pdf_sha256": sha,
-              "decision": decision_cases(client, args.repeats),
+              "decision": decision_cases(client, args.repeats, None if args.no_reason else REASON),
               "vlm": {"real": real_flags(args.nw_output), "stress": stress(args.pdf, args.nw_output, client, args.pixels)}}
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.with_suffix(".json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
