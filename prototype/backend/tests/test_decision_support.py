@@ -298,7 +298,12 @@ def test_single_or_no_candidate_is_decided_by_rule_without_the_model():
 def test_next_step_names_the_gap_and_handles_an_equal_bound():
     request = budget("4550")
     options = candidates(AMOUNTS, request)
-    assert "넘는 16백만원" in next_step("reducible_items", options, request)
+    assert "유지안을 기준값까지 16백만원 줄일 수 있는지" in next_step("reducible_items", options, request)
+    assert "동결안(4,532백만원)에서도" in next_step("essential_floor", options, request)
+    facility = budget("1780")
+    falling = candidates({2024: Decimal("1914"), 2025: Decimal("1765")}, facility)
+    message = next_step("increase_reason", falling, facility)
+    assert "감소분 149백만원" in message and "다음 해에도 이어지는지" in message and "꼭 필요한 비용" not in message
     strict = budget("4566", "<")
     assert "0백만원" not in next_step("reducible_items", candidates(AMOUNTS, strict), strict)
     lower = budget("4550", ">=")

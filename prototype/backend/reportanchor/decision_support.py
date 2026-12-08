@@ -336,28 +336,37 @@ def next_step(info: str | None, options: Options, request: BudgetRequest) -> str
     else:
         lead = "두 예산 수준 가정 모두 하한에 못 미쳐 증액이 필요해요. 증액 가능성을 보려면"
     word = "증가분" if options.change > 0 else "감소분"
+    rising = options.change > 0
+    levels = {s["id"]: f"{_display(Decimal(s['budget_assumption']))}{unit}" for s in options.scenarios}
+    # 한 가정만 충족하면 '줄일 대상'은 충족하지 못한 다른 가정이다.
+    other = next((s["id"] for s in options.scenarios if not s["eligible"]), None)
     if options.gap:
         gap = f"{_display(options.gap)}{unit}"
-        trim, add = f"기준값을 넘는 {gap}을 줄일 수 있는지", f"하한까지 부족한 {gap}을 늘릴 수 있는지"
+        trim = (f"{SCENARIO_LABELS[other]}을 기준값까지 {gap} 줄일 수 있는지"
+                if options.focus in SCENARIO_LABELS and other else f"기준값을 넘는 {gap}을 줄일 수 있는지")
+        add = f"하한까지 부족한 {gap}을 늘릴 수 있는지"
     else:  # '미만'·'초과'에서 기준값과 같은 금액
         trim = add = "기준값과 같은 금액을 조건 안으로 조정할 수 있는지"
+    floor = (f"{SCENARIO_LABELS[options.focus]}({levels[options.focus]})에서도"
+             if options.focus in SCENARIO_LABELS else "현행 예산안 수준에서도")
     amount = f"{_display(abs(options.change))}{unit}"
     if info == "increase_reason" and options.reason:
         stated = options.reason.text if len(options.reason.text) <= 60 else options.reason.text[:59] + "…"
         target = {"both_ample": "현행 예산안이 타당한지", "maintain": "현행 예산안이 타당한지",
                   "both_tight": "유지안과 동결안 중 어느 쪽이 타당한지"}.get(options.focus, "동결안이 실행 가능한지")
+        part = "줄이기 어려운 비용" if rising else "다음 해에도 이어지는 감소 요인"
         return (f"{lead} 먼저 이 정보를 요청해 보세요 — 문서에 적힌 {word[:2]} 사유(‘{stated}’)의 항목별 금액. "
-                f"{word} {amount} 가운데 줄이기 어려운 비용이 얼마인지 알면 {target} 판단할 수 있어요.")
+                f"{word} {amount} 가운데 {part}이 얼마인지 알면 {target} 판단할 수 있어요.")
+    # 증가는 꼭 필요한 비용인지, 감소는 일시적 요인(이월금 등)인지가 판단을 가른다.
+    cause = "증가가 꼭 필요한 비용 때문인지" if rising else "감소 요인이 다음 해에도 이어지는지"
     ask, why = {
         "increase_reason": (f"{request.years[1]}년 {word} {amount}이 어떤 항목에서 왜 생겼는지",
-                            "변동이 꼭 필요한 비용 때문인지 확인하면 현행 예산안이 타당한지 판단할 수 있어요."
-                            if options.focus == "both_ample" else
-                            "변동이 꼭 필요한 비용 때문인지에 따라 유지안과 동결안 중 어느 쪽이 타당한지 달라져요."
-                            if options.focus == "both_tight" else
-                            "변동이 꼭 필요한 비용 때문인지 확인하면 이 안이 타당한지 판단할 수 있어요."),
+                            (f"{cause} 확인하면 현행 예산안이 타당한지 판단할 수 있어요." if options.focus == "both_ample"
+                             else f"{cause}에 따라 유지안과 동결안 중 어느 쪽이 타당한지 달라져요."
+                             if options.focus == "both_tight" else f"{cause} 확인하면 이 안이 타당한지 판단할 수 있어요.")),
         "essential_floor": ("줄일 수 없는 고정 운영비(인건비·임차료·유지보수 계약 등) 내역",
                             "기준값까지 줄여도 필수 운영이 가능한지 판단하는 근거가 돼요." if options.focus == "cut"
-                            else "이 예산 수준에서도 필수 운영이 가능한지 판단하는 근거가 돼요."),
+                            else f"{floor} 필수 운영이 가능한지 판단하는 근거가 돼요."),
         "reducible_items": ("줄이거나 미룰 수 있는 비용 항목과 금액",
                             "현행 예산안을 택해도 기준값까지 여유를 만들 수 있는지 판단하는 근거가 돼요."
                             if options.focus == "both_tight" else f"{trim} 판단하는 근거가 돼요."),
