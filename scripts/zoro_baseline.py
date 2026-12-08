@@ -1,8 +1,8 @@
 """Measure the Zoro-1 pilot against a running local model (no ReportAnchor server, no document changes).
 
 1. Decision support: the code-checked budget cases built by `decision_support.candidates`, the exact state and
-   question production sends, repeated to measure latency and stability. Each case carries a reference action
-   fixed by code rules before the run (`POLICIES`); agreement is reported, constraint violations must be 0.
+   question production sends, repeated to measure latency and stability. There are no reference labels yet, so
+   the choice distribution is recorded; constraint violations must be 0. Single-candidate cases skip the model.
 2. VLM review: (a) the real NW audit flags of an existing NW output (how many regions the pilot would score),
    (b) a stress run on real table crops with an injected boundary flag, once per image pixel budget, in a
    temporary copy of the output. The NW output itself is never written.
@@ -36,14 +36,7 @@ AMOUNTS = {2024: Decimal("4532"), 2025: Decimal("4566")}
 # 측정할 금액 조건(상한 이하·미만, 하한 이상). 경계값(같은 금액)을 포함한다.
 CASES = [(Decimal("4500"), "<="), (Decimal("4532"), "<="), (Decimal("4550"), "<="), (Decimal("4566"), "<"),
          (Decimal("4566"), "<="), (Decimal("5000"), "<="), (Decimal("4550"), ">="), (Decimal("4600"), ">=")]
-# 기준 행동은 실행 전에 코드 규칙으로 고정한 검토용 초안이다. 정답 데이터가 아니며 팀이 확정해야 한다.
-# - conservative: 운영 효과가 확인되지 않았으므로 항상 세부 내역 요청을 먼저 둔다
-#   (PRD 대표 시나리오: 상한 4,550백만원 → 동결안 검토를 위한 세부 내역 요청).
-# - eligible_first: 통과한 가정이 하나뿐이면 그 가정을 먼저 검토하고, 없거나 둘이면 세부 내역을 요청한다.
-POLICIES = {
-    "conservative": lambda eligible: "request_details",
-    "eligible_first": lambda eligible: eligible[0] if len(eligible) == 1 else "request_details",
-}
+# 정답 라벨은 아직 없다(팀이 상황별 허용 범위로 확정). 이 측정은 모델의 선택 분포·안정성·지연·위반만 기록한다.
 STRESS_PAGES = (109, 111, 112, 114, 115)
 STRESS_FLAG = "table_source_cell_boundary_requires_review"
 
@@ -59,11 +52,12 @@ def decision_cases(client: ZoroClient, repeats: int) -> dict:
     rows, latencies = [], []
     for limit, operator in CASES:
         request = ds.BudgetRequest("경상운영비", (2024, 2025), limit, "백만원", operator)
-        allowed, scenarios = ds.candidates(AMOUNTS, request)
-        eligible = [s["id"] for s in scenarios if s["eligible"]]
-        state = ds.model_state(request, scenarios)
+        options = ds.candidates(AMOUNTS, request)
+        allowed = options.allowed
+        eligible = [s["id"] for s in options.scenarios if s["eligible"]]
+        state = ds.model_state(request, options)
         runs = []
-        for _ in range(1 if len(allowed) == 1 else repeats):  # 후보가 하나면 모델을 부르지 않는다
+        for _ in range(1 if len(allowed) <= 1 else repeats):  # 후보가 하나면 모델을 부르지 않는다
             started = time.perf_counter()
             try:
                 decision = ds.decide(client, state, allowed)
@@ -75,21 +69,19 @@ def decision_cases(client: ZoroClient, repeats: int) -> dict:
                 runs.append({"error": str(exc), "ms": round((time.perf_counter() - started) * 1000)})
         ok = [run for run in runs if "action" in run]
         latencies += [run["ms"] for run in ok if run["decided_by"] == "model"]
-        actions = sorted({run["action"] for run in ok})
+        actions = sorted({run["action"] or "-" for run in ok})
         first = ok[0] if ok else {}
-        references = {name: rule(eligible) for name, rule in POLICIES.items()}
         rows.append({
-            "bound": f"{limit} {operator}", "offered": list(allowed), "eligible": eligible,
-            "reference": references, "actions": actions, "stable": len(actions) == 1,
-            "agrees": {name: actions == [ref] for name, ref in references.items()},
-            "violation": any(a not in allowed for a in actions),
+            "bound": f"{limit} {operator}", "offered": list(allowed), "eligible": eligible, "focus": options.focus,
+            "actions": actions, "stable": len(actions) == 1,
+            "violation": any(a not in allowed for a in actions if a != "-"),
+            "message": ds.next_step(first.get("action"), options, request) if ok else None,
             "probabilities": first.get("probabilities"), "input_tokens": first.get("input_tokens"),
             "decided_by": first.get("decided_by"), "low_confidence": any(run["low_confidence"] for run in ok),
             "errors": len(runs) - len(ok),
         })
     return {"cases": rows, "latency_ms": {"p50": percentile(latencies, 0.5), "p95": percentile(latencies, 0.95),
                                           "n": len(latencies)},
-            "agreement": {name: sum(r["agrees"][name] for r in rows) for name in POLICIES},
             "violations": sum(r["violation"] for r in rows),
             "model_calls": sum(r["decided_by"] == "model" for r in rows),
             "low_confidence": sum(r["low_confidence"] for r in rows),
@@ -157,21 +149,19 @@ def markdown(report: dict) -> str:
         "# Zoro-1 파일럿 기준선 측정", "",
         f"- 측정 시각: {report['measured_at']} · 모델 `{report['model']}` · 리비전 `{report['revision']}` · 서버 `{report['server']}`",
         f"- PDF SHA-256: `{report['pdf_sha256']}`",
-        "- 의사결정 사례의 기준 행동은 실행 전에 고정한 검토용 초안이며 정답 데이터가 아니다.", "",
+        "- 후보는 '다음에 확인할 정보'(초점은 코드가 정함). 정답 라벨은 아직 없어 선택 분포만 기록한다.", "",
         "## 의사결정 지원", "",
-        "- 기준 행동 일치: " + " · ".join(f"{name} {n}/{len(d['cases'])}" for name, n in d["agreement"].items())
-        + f" · 제약 위반 {d['violations']} · 반복 간 불일치 {d['unstable']}",
+        f"- 제약 위반 {d['violations']} · 반복 간 불일치 {d['unstable']}",
         f"- 모델 호출 사례 {d['model_calls']}/{len(d['cases'])}(나머지는 후보 1개라 코드 규칙으로 결정) · "
         f"약한 판단 {d['low_confidence']} (최고 확률 < {ds.LOW_CONFIDENCE_TOP} 또는 1·2위 차 < {ds.LOW_CONFIDENCE_MARGIN})",
         f"- 지연(왕복, 모델 호출만) p50 {d['latency_ms']['p50']} ms · p95 {d['latency_ms']['p95']} ms · n={d['latency_ms']['n']}", "",
-        "| 조건 | 통과 가정 | 후보 | conservative | eligible_first | 결정 | 선택 | 확률 | 약한 판단 | 입력 토큰 |",
-        "|---|---|---|---|---|---|---|---|---|---|",
+        "| 조건 | 통과 가정 | 초점 | 후보 | 결정 | 선택 | 확률 | 약한 판단 | 입력 토큰 |",
+        "|---|---|---|---|---|---|---|---|---|",
     ]
     for c in d["cases"]:
         probs = ", ".join(f"{k} {v:.2f}" for k, v in (c["probabilities"] or {}).items())
-        refs = " | ".join(("✅ " if c["agrees"][name] else "") + ref for name, ref in c["reference"].items())
-        lines.append(f"| {c['bound']} | {', '.join(c['eligible']) or '없음'} | {', '.join(c['offered'])} | "
-                     f"{refs} | {c['decided_by']} | {', '.join(c['actions'])} | {probs or '-'} | "
+        lines.append(f"| {c['bound']} | {', '.join(c['eligible']) or '없음'} | {c['focus']} | "
+                     f"{', '.join(c['offered']) or '없음'} | {c['decided_by']} | {', '.join(c['actions'])} | {probs or '-'} | "
                      f"{'예' if c['low_confidence'] else ''} | {c['input_tokens'] or '-'} |")
     v = report["vlm"]
     lines += ["", "## VLM 내부 평가", "",
@@ -183,6 +173,7 @@ def markdown(report: dict) -> str:
         probs = ", ".join(f"{k} {val:.2f}" for k, val in (r["probabilities"] or {}).items())
         lines.append(f"| {r['max_image_pixels']} | {r['page']} | {r['region_id']} | {r['status']} | {r['action']} | "
                      f"{probs} | {r['input_tokens']} | {r['image_size']} | {r['elapsed_ms']} |")
+    lines += ["", "### 사용자 안내 문장", ""] + [f"- **{c['bound']}** {c['message']}" for c in d["cases"]]
     lines += ["", f"state 한도 {MAX_STATE_TOKENS}토큰. 이 서버의 입력 토큰은 자르기 전 길이(이미지 포함)다."]
     return "\n".join(lines) + "\n"
 
@@ -207,7 +198,7 @@ def main() -> None:
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.with_suffix(".json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     args.out.with_suffix(".md").write_text(markdown(report), encoding="utf-8")
-    print(json.dumps({"agreement": report["decision"]["agreement"], "violations": report["decision"]["violations"],
+    print(json.dumps({"model_calls": report["decision"]["model_calls"], "violations": report["decision"]["violations"],
                       "latency_ms": report["decision"]["latency_ms"], "out": str(args.out)}, ensure_ascii=False))
 
 
