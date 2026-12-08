@@ -35,7 +35,8 @@ from vlm.reportanchor_pipeline.zoro_shadow import FILENAME, TABLE_FLAGS, evaluat
 AMOUNTS = {2024: Decimal("4532"), 2025: Decimal("4566")}
 # 측정할 금액 조건(상한 이하·미만, 하한 이상). 경계값(같은 금액)을 포함한다.
 CASES = [(Decimal("4500"), "<="), (Decimal("4532"), "<="), (Decimal("4550"), "<="), (Decimal("4566"), "<"),
-         (Decimal("4566"), "<="), (Decimal("5000"), "<="), (Decimal("4550"), ">="), (Decimal("4600"), ">=")]
+         (Decimal("4566"), "<="), (Decimal("4580"), "<="), (Decimal("5000"), "<="), (Decimal("4550"), ">="),
+         (Decimal("4600"), ">="), (Decimal("4520"), ">=")]
 # 정답 라벨은 아직 없다(팀이 상황별 허용 범위로 확정). 이 측정은 모델의 선택 분포·안정성·지연·위반만 기록한다.
 STRESS_PAGES = (109, 111, 112, 114, 115)
 STRESS_FLAG = "table_source_cell_boundary_requires_review"
