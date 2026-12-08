@@ -88,10 +88,12 @@ class TableFactContextTest(unittest.TestCase):
         without_label, _ = evidence(APPROVED, budget="예산", unit=False)
         self.assertEqual(_actual_values(2024, "경상운영비", "백만원", [without_label])[0], {})
 
-    def test_unreviewed_table_stays_closed(self):
+    def test_unreviewed_table_keeps_nw_metadata_and_stays_closed(self):
         item, _ = evidence()
-        self.assertEqual(item.table_context["exact_cell_positions"], [])
+        chunks, _ = dataset()
+        self.assertEqual(item.table_context, chunks["c1"]["table_context"])
         self.assertTrue(item.review_required)
+        self.assertEqual(_actual_values(2025, "경상운영비", "백만원", [item])[0], {})
 
     def test_unresolved_cells_fall_back_without_blocking_line_reading(self):
         item, _ = evidence(APPROVED, broken_value=True)
