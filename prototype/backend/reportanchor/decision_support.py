@@ -4,12 +4,13 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from typing import Any
+from typing import Any, Callable, Iterable
 
 from rag.contracts import ComparisonPeriod, ComparisonSpec, ComparisonTarget
 from rag.llm.zoro import ZoroClient, ZoroError
 
-from .public_view import EXCERPT_CHARS, AnswerNotice, ChecklistBlock, ChecklistItem
+from .public_view import (EXCERPT_CHARS, AnswerNotice, AnswerSegment, ChecklistBlock, ChecklistItem, Citation,
+                          ParagraphBlock)
 
 ROUTE = "decision_support"
 EXAMPLE = ("PDF 한 개를 선택하고 같은 예산 지표, 두 연도와 차년도 금액 조건 하나를 알려 주세요. "
@@ -48,6 +49,9 @@ INFO = {
     "reducible_items": "줄이거나 미룰 수 있는 비용 항목과 금액 확인. 기준값 초과분을 메울 수 있는지 판단",
     "increase_basis": "하한을 맞추는 데 필요한 추가 소요의 근거와 재원 확인. 증액이 가능한지 판단",
 }
+# 문서에 변동 사유가 적혀 있으면 사유를 다시 묻지 않고, 묶어 적힌 사유의 항목별 금액을 묻는다.
+INFO_STATED = {**INFO, "increase_reason": "문서에 적힌 변동 사유의 항목별 금액 확인. 여러 항목을 묶어 적은 사유에서 "
+                                          "줄이기 어려운 비용이 얼마인지 판단"}
 INFO_LABELS = {"increase_reason": "증감 사유", "essential_floor": "필수 고정 운영비 내역",
                "reducible_items": "조정 가능 비용 항목", "increase_basis": "증액 근거와 재원"}
 # 보류는 모델이 고르는 행동이 아니다. 근거·질문·상태·모델 문제를 코드가 아래 사유로 기록하고 안내한다.
@@ -206,6 +210,60 @@ SCENARIOS = (("maintain", 1, "최근 예산 수준 유지안"), ("freeze", 0, "�
 SCENARIO_LABELS = {action: label for action, _, label in SCENARIOS}
 
 
+MAX_REASON_CHARS = 200
+REASON_LINE = re.compile(r"^(?P<sign>[+△▲-]?)\s*(?P<number>\d{1,3}(?:,\d{3})+|\d+)\s*[∘∙·•○◦]\s*(?P<reason>\S.*?)\s*$")
+DECREASE_SIGNS = ("△", "▲", "-")
+
+
+@dataclass(frozen=True)
+class StatedReason:
+    text: str  # 원문 블록의 정확한 부분 문자열
+    page: int
+    block_id: str
+    start: int
+    end: int
+
+
+def find_stated_reason(blocks: Iterable[dict[str, Any]], metric: str, earlier: Decimal,
+                       later: Decimal) -> StatedReason | None:
+    """Read the change reason written on the same table row as the two compared values.
+
+    A row qualifies when its first line is the metric, it holds both values as their own lines, and a line starts
+    with the change amount (sign included) followed by a bullet: '경상운영비 / 4,532 / 4,566 / 34 ∘ 사유'.
+    Unapproved (review_required) blocks and ambiguous rows are ignored; nothing is inferred.
+    """
+    change = later - earlier
+    if change == 0:
+        return None
+    metric_key = re.sub(r"\s+", "", metric)
+    wanted = {_display(earlier), _display(later)}
+    found: dict[str, StatedReason] = {}
+    for block in blocks:
+        text = block.get("text") or ""
+        if block.get("review_required") or not text:
+            continue
+        lines, offset = [], 0
+        for raw in text.splitlines(keepends=True):
+            lines.append((raw.rstrip("\r\n"), offset))
+            offset += len(raw)
+        values = [line.strip() for line, _ in lines if line.strip()]
+        if not values or re.sub(r"\s+", "", values[0]) != metric_key or not wanted <= set(values):
+            continue
+        for line, start in lines:
+            match = REASON_LINE.match(line.strip())
+            if not match or Decimal(match["number"].replace(",", "")) != abs(change):
+                continue
+            if (change > 0) != (match["sign"] not in DECREASE_SIGNS):
+                continue
+            reason = match["reason"]
+            if len(reason) > MAX_REASON_CHARS:
+                continue
+            begin = start + line.index(reason)
+            found.setdefault(reason, StatedReason(reason, block["pdf_page"], block["block_id"], begin,
+                                                  begin + len(reason)))
+    return next(iter(found.values())) if len(found) == 1 else None
+
+
 @dataclass(frozen=True)
 class Options:
     """Code-checked facts for one request: which assumption to focus on and which information to offer."""
@@ -218,9 +276,11 @@ class Options:
     gap: Decimal | None  # 충족하지 못한 가정 중 기준값에 가장 가까운 차이
     slack: Decimal | None = None  # 둘 다 충족할 때 기준값에 더 가까운 가정의 여유
     closest: str | None = None  # 그 가정의 id
+    reason: StatedReason | None = None  # 문서에 적힌 변동 사유(인용 확인됨)
 
 
-def candidates(amounts: dict[int, Decimal], request: BudgetRequest) -> Options:
+def candidates(amounts: dict[int, Decimal], request: BudgetRequest,
+               reason: StatedReason | None = None) -> Options:
     """Shared with the offline baseline so both measure the same options."""
     scenarios = []
     for action, index, _ in SCENARIOS:
@@ -252,8 +312,9 @@ def candidates(amounts: dict[int, Decimal], request: BudgetRequest) -> Options:
         offered = [info for info in offered if info != "increase_reason"]
     assert len(offered) <= MAX_CANDIDATES
     gaps = [abs(Decimal(scenario["difference_from_bound"])) for scenario in scenarios if not scenario["eligible"]]
-    return Options({info: INFO[info] for info in offered}, scenarios, focus, change, min(gaps) if gaps else None,
-                   slack, closest)
+    texts = INFO_STATED if reason else INFO
+    return Options({info: texts[info] for info in offered}, scenarios, focus, change, min(gaps) if gaps else None,
+                   slack, closest, reason)
 
 
 def next_step(info: str | None, options: Options, request: BudgetRequest) -> str:
@@ -280,8 +341,15 @@ def next_step(info: str | None, options: Options, request: BudgetRequest) -> str
         trim, add = f"기준값을 넘는 {gap}을 줄일 수 있는지", f"하한까지 부족한 {gap}을 늘릴 수 있는지"
     else:  # '미만'·'초과'에서 기준값과 같은 금액
         trim = add = "기준값과 같은 금액을 조건 안으로 조정할 수 있는지"
+    amount = f"{_display(abs(options.change))}{unit}"
+    if info == "increase_reason" and options.reason:
+        stated = options.reason.text if len(options.reason.text) <= 60 else options.reason.text[:59] + "…"
+        target = {"both_ample": "현행 예산안이 타당한지", "maintain": "현행 예산안이 타당한지",
+                  "both_tight": "유지안과 동결안 중 어느 쪽이 타당한지"}.get(options.focus, "동결안이 실행 가능한지")
+        return (f"{lead} 먼저 이 정보를 요청해 보세요 — 문서에 적힌 {word[:2]} 사유(‘{stated}’)의 항목별 금액. "
+                f"{word} {amount} 가운데 줄이기 어려운 비용이 얼마인지 알면 {target} 판단할 수 있어요.")
     ask, why = {
-        "increase_reason": (f"{request.years[1]}년 {word} {_display(abs(options.change))}{unit}이 어떤 항목에서 왜 생겼는지",
+        "increase_reason": (f"{request.years[1]}년 {word} {amount}이 어떤 항목에서 왜 생겼는지",
                             "변동이 꼭 필요한 비용 때문인지 확인하면 현행 예산안이 타당한지 판단할 수 있어요."
                             if options.focus == "both_ample" else
                             "변동이 꼭 필요한 비용 때문인지에 따라 유지안과 동결안 중 어느 쪽이 타당한지 달라져요."
@@ -331,13 +399,47 @@ def model_state(request: BudgetRequest, options: Options) -> dict[str, Any]:
     return {"metric": request.metric, "unit": request.unit, "operator": request.operator,
             "user_bound": str(request.limit), "scenarios": options.scenarios, "focus": options.focus,
             "change_between_years": str(options.change),
-            # 문서 문맥(Q5)을 채우기 전까지는 미확인으로 둔다.
-            "document_context": {"change_reason": "unknown", "essential_costs": "unknown"},
+            # 문서에서 인용으로 확인한 사실만 넣는다. 필수 비용 내역은 아직 읽지 않는다.
+            "document_context": {
+                "change_reason": ({"status": "stated", "text": options.reason.text, "page": options.reason.page}
+                                  if options.reason else {"status": "unknown"}),
+                "essential_costs": {"status": "unknown"}},
             "operational_impact": "unknown"}
 
 
+def _stated_reason(request: BudgetRequest, raw: dict[int, tuple[Decimal, str, int]],
+                   page_blocks: Callable[[int], list[dict[str, Any]]] | None,
+                   chunk_for_block: Callable[[str], str | None] | None) -> tuple[StatedReason, str] | None:
+    """Find the reason on the pages of the cited values; keep it only if a chunk can cite its block."""
+    if page_blocks is None or chunk_for_block is None or set(raw) != set(request.years):
+        return None
+    (earlier, unit, _), (later, later_unit, _) = raw[request.years[0]], raw[request.years[1]]
+    if unit != later_unit:
+        return None
+    pages = dict.fromkeys(page for _, _, page in raw.values() if page)
+    blocks = [block for page in pages for block in page_blocks(page)]
+    stated = find_stated_reason(blocks, request.metric, earlier, later)
+    chunk_id = chunk_for_block(stated.block_id) if stated else None
+    return (stated, chunk_id) if stated and chunk_id else None
+
+
+def _cite(citations: list[Citation], stated: StatedReason, chunk_id: str, document_key: str, version: str) -> int:
+    for citation in citations:
+        if (citation.chunk_id == chunk_id and citation.page == stated.page and citation.quote == stated.text[:EXCERPT_CHARS]
+                and stated.block_id in citation.highlight_block_ids):
+            return citation.n
+    title = next((citation.title for citation in citations if citation.document_id == document_key), "")
+    n = max((citation.n for citation in citations), default=0) + 1
+    citations.append(Citation(n=n, document_id=document_key, document_version=version, title=title,
+                              chunk_id=chunk_id, page=stated.page, quote=stated.text[:EXCERPT_CHARS],
+                              highlight_block_ids=[stated.block_id]))
+    return n
+
+
 def augment(result: dict[str, Any], view: dict[str, Any], request: BudgetRequest, version: str,
-            document_key: str, client: ZoroClient | None) -> dict[str, Any]:
+            document_key: str, client: ZoroClient | None,
+            page_blocks: Callable[[int], list[dict[str, Any]]] | None = None,
+            chunk_for_block: Callable[[str], str | None] | None = None) -> dict[str, Any]:
     """Add a review card to an already verified T-03 answer. Return outcome for private traces."""
     comparison = result["comparison_result"]
     answer = view["answer"]
@@ -347,6 +449,7 @@ def augment(result: dict[str, Any], view: dict[str, Any], request: BudgetRequest
     targets = {t["target_id"]: t for t in (comparison.get("spec") or {}).get("targets", [])}
     values = {value["target_id"]: value for value in comparison.get("verified_values", [])}
     by_year = {}
+    raw: dict[int, tuple[Decimal, str, int]] = {}  # 원문 단위 값·단위·쪽(같은 줄의 변동 사유 찾기용)
     by_target = view.get("value_citations", {})
     for target_id, target in targets.items():
         value = values.get(target_id)
@@ -360,6 +463,10 @@ def augment(result: dict[str, Any], view: dict[str, Any], request: BudgetRequest
         amount = _value_in_unit(value, request.unit)
         if refs and amount is not None:
             by_year[target["period"]["value"]] = (amount, refs)
+            try:
+                raw[target["period"]["value"]] = (Decimal(value["parsed_decimal_str"]), value.get("raw_unit"), page)
+            except (KeyError, TypeError, InvalidOperation):
+                pass
 
     operations = {item["operation"]: item for item in comparison.get("calculations", [])}
     zero_base = (comparison.get("outcome") == "partial_calculation"
@@ -381,8 +488,9 @@ def augment(result: dict[str, Any], view: dict[str, Any], request: BudgetRequest
             text="기준 연도 금액이 0이어서 증감률은 계산할 수 없어요. 차액과 금액 조건은 확인했어요."))
         view["notice"] = answer.notices[-1].text
 
+    reason = _stated_reason(request, raw, page_blocks, chunk_for_block)
     items = []
-    options = candidates({year: by_year[year][0] for year in request.years}, request)
+    options = candidates({year: by_year[year][0] for year in request.years}, request, reason[0] if reason else None)
     allowed = options.allowed
     for (action, index, label), scenario in zip(SCENARIOS, options.scenarios):
         amount, refs = by_year[request.years[index]]
@@ -398,10 +506,17 @@ def augment(result: dict[str, Any], view: dict[str, Any], request: BudgetRequest
     bound_word = next(word for word, op in OPERATORS.items() if op == request.operator)
     limit = f"{_display(request.limit)}{request.unit} {bound_word}"
     answer.blocks.append(ChecklistBlock(summary=f"차년도 가정 · {limit}", items=items))
+    if reason:
+        stated, chunk_id = reason
+        n = _cite(answer.citations, stated, chunk_id, document_key, version)
+        word = "증가" if options.change > 0 else "감소"
+        answer.blocks.append(ParagraphBlock(segments=[AnswerSegment(
+            text=f"문서에 적힌 {request.years[1]}년 {word} 사유: ‘{stated.text}’", cite=[n])]))
 
     trace: dict[str, Any] = {"status": "scored", "model": client.model if client else None,
                             "revision": client.revision if client else None,
-                            "focus": options.focus, "offered_actions": list(allowed)}
+                            "focus": options.focus, "offered_actions": list(allowed),
+                            "change_reason": "stated" if reason else "unknown"}
     extra = []
     try:
         decision = decide(client, model_state(request, options), allowed)

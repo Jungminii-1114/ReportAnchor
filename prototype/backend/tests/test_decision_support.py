@@ -1,4 +1,6 @@
 import hashlib
+
+import pymupdf
 from decimal import Decimal
 
 import httpx
@@ -8,8 +10,9 @@ from fastapi.testclient import TestClient
 from ollama_fake import API_KEY, BASE, FakeOllama, make_pdf, run_query, wait_job
 from reportanchor.app import create_app
 from reportanchor.config import Settings
-from reportanchor.decision_support import (INFO, NEUTRAL_IDS, BudgetRequest, Decision, analyze, augment, candidates,
-                                           decide, next_step, parse, route_hint)
+from reportanchor.decision_support import (INFO, INFO_STATED, NEUTRAL_IDS, BudgetRequest, Decision, StatedReason,
+                                           analyze, augment, candidates, decide, find_stated_reason, model_state,
+                                           next_step, parse, route_hint)
 from reportanchor.public_view import compose_text
 from rag.llm.zoro import Choice, ZoroClient, ZoroError
 
@@ -344,3 +347,92 @@ def test_model_sees_neutral_ids_and_the_decision_maps_back():
     assert list(seen) == ["a", "b", "c"] and list(seen.values()) == list(options.allowed.values())
     assert decision == Decision("essential_floor", "model",
                                 {"increase_reason": 0.2, "essential_floor": 0.7, "reducible_items": 0.1}, 143)
+
+
+ROW = "경상운영비\n4,532\n4,566\n34 ∘ 신규인력(5명) 복리후생비 및 공공요금 등 증액\n"
+
+
+def block(text, block_id="b1", **extra):
+    return {"block_id": block_id, "pdf_page": 109, "text": text, **extra}
+
+
+def test_stated_reason_is_read_from_the_same_row_as_the_values():
+    reason = find_stated_reason([block("❍지출계획\n"), block(ROW)], "경상운영비", Decimal("4532"), Decimal("4566"))
+    assert reason == StatedReason("신규인력(5명) 복리후생비 및 공공요금 등 증액", 109, "b1", 23, 49)
+    assert ROW[reason.start:reason.end] == reason.text
+    decrease = "시설비\n1,914\n1,765\n△149 ∘ 전년도 이월금 미반영\n"
+    assert find_stated_reason([block(decrease)], "시설비", Decimal("1914"), Decimal("1765")).text == "전년도 이월금 미반영"
+
+
+@pytest.mark.parametrize("blocks", [
+    [block(ROW, review_required=True)],  # 승인 전 블록
+    [block(ROW.replace("34 ∘", "35 ∘"))],  # 변동액 불일치
+    [block(ROW.replace("34 ∘", "△34 ∘"))],  # 부호 불일치
+    [block(ROW.replace("경상운영비", "인건비"))],  # 다른 항목의 줄
+    [block(ROW.replace("4,532\n", ""))],  # 한 값만 있는 줄
+    [block(ROW), block(ROW.replace("신규인력", "기존인력"), "b2")],  # 사유가 둘이라 모호
+    [block("경상운영비 4,532 4,566 34 증가\n")],  # 글머리표 없는 서술
+])
+def test_stated_reason_is_not_inferred_from_weak_matches(blocks):
+    assert find_stated_reason(blocks, "경상운영비", Decimal("4532"), Decimal("4566")) is None
+
+
+def test_stated_reason_changes_the_request_and_reaches_the_model_state():
+    reason = StatedReason("신규인력(5명) 복리후생비 및 공공요금 등 증액", 109, "b1", 23, 49)
+    request = budget("4550")
+    options = candidates(AMOUNTS, request, reason)
+    assert options.allowed["increase_reason"] == INFO_STATED["increase_reason"]
+    message = next_step("increase_reason", options, request)
+    assert "문서에 적힌 증가 사유(‘신규인력(5명)" in message and "항목별 금액" in message
+    assert "어떤 항목에서 왜" not in message
+    assert model_state(request, options)["document_context"]["change_reason"] == {
+        "status": "stated", "text": reason.text, "page": 109}
+    unknown = model_state(request, candidates(AMOUNTS, request))["document_context"]
+    assert unknown == {"change_reason": {"status": "unknown"}, "essential_costs": {"status": "unknown"}}
+
+
+def _reason_pdf() -> bytes:
+    doc = pymupdf.open()
+    doc.new_page().insert_text((72, 100), "2024년 경상운영비 (본예산, 기관 전체 합계) 4,532백만원", fontname="korea", fontsize=11)
+    page = doc.new_page()
+    page.insert_text((72, 100), "2025년 경상운영비 (본예산, 기관 전체 합계) 4,566백만원", fontname="korea", fontsize=11)
+    # 내장 한글 글꼴에 '∘'가 없어 같은 글머리표 계열인 '·'로 쓴다.
+    page.insert_text((72, 300), ROW.rstrip("\n").replace("∘", "·"), fontname="korea", fontsize=11)
+    for text in ("정책 사업 계획 및 지침", "독립 항목 및 추진 전략"):
+        doc.new_page().insert_text((72, 100), text, fontname="korea", fontsize=11)
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def test_document_reason_is_cited_and_sent_to_the_model(tmp_path, monkeypatch):
+    data = _reason_pdf()
+    settings = Settings(data_dir=tmp_path / "data", frontend_dist=tmp_path / "missing", api_key=API_KEY,
+                        allow_cloud=True, autodetect_model=False, zoro_budget_pilot=True,
+                        zoro_public_pdf_shas=frozenset({hashlib.sha256(data).hexdigest()}))
+    zoro = ZoroClient("http://127.0.0.1:30001", "zoro", "fixture")
+    states = []
+
+    def choose(state, question, actions):
+        states.append((state, actions))
+        return Choice(next(iter(actions)), {next(iter(actions)): 1})
+
+    monkeypatch.setattr(zoro, "choose", choose)
+    monkeypatch.setattr(ZoroClient, "from_env", lambda: zoro)
+    app = create_app(settings, ollama_transport=httpx.MockTransport(FakeOllama()))
+    with TestClient(app, base_url=BASE) as client:
+        job_id = client.post("/api/documents/upload", files={"file": ("budget.pdf", data, "application/pdf")}).json()["job_id"]
+        document_id = wait_job(client, job_id)["result"]["document_id"]
+        assert client.post("/api/model", json={"provider": "cloud", "model": "mock-cloud"}).status_code == 200
+        review = run_query(client, question="의사결정: " + QUESTION, document_ids=[document_id])
+    assert review["thread_status"] == "complete", review
+    paragraph = [b for b in review["answer"]["blocks"] if b["type"] == "paragraph"]
+    assert paragraph, review["answer"]["blocks"]
+    segment = paragraph[-1]["segments"][0]
+    assert segment["text"] == "문서에 적힌 2025년 증가 사유: ‘신규인력(5명) 복리후생비 및 공공요금 등 증액’"
+    citation = next(c for c in review["answer"]["citations"] if c["n"] == segment["cite"][0])
+    assert citation["page"] == 2 and citation["quote"] == "신규인력(5명) 복리후생비 및 공공요금 등 증액"
+    state, actions = states[-1]
+    assert state["document_context"]["change_reason"]["status"] == "stated"
+    assert INFO_STATED["increase_reason"] in actions.values()
+    assert "문서에 적힌 증가 사유" in review["summary_text"]

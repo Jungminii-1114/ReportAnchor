@@ -524,7 +524,14 @@ class RagAdapter:
                 return withhold("state_changed", "실행 중 원문 또는 승인 상태가 바뀌었어요. 다시 검토해 주세요.")
         result = job["result"]
         view = project_t03(result, docs, distinct_targets=True)
-        trace = decision_support.augment(result, view, budget, version, key, self.zoro)
+        def page_blocks(page):
+            return demo.page_blocks.get((demo.doc_id, demo.version, page), [])
+
+        def chunk_for_block(block_id):  # 승인 전(검토 필요) 청크는 근거로 쓰지 않는다
+            return next((chunk["chunk_id"] for chunk in demo.chunks if not chunk.get("review_required")
+                         and any(span["block_id"] == block_id for span in chunk["source_spans"])), None)
+
+        trace = decision_support.augment(result, view, budget, version, key, self.zoro, page_blocks, chunk_for_block)
         nodes.append({"node_id": "decision_support", **trace})
         with self.workspace.lock:
             if not evidence_current():
