@@ -170,13 +170,14 @@ def test_budget_pilot_routes_with_real_workspace_and_checks_source_and_boundary(
             result = run_query(client, question=query, document_ids=[public_id])
             assert result["answer"]["blocks"][1]["items"][0]["verdict"] == expected, result
 
-        # 두 가정이 모두 충족하면(임시 규칙) 변동 사유 하나만 안내하고 모델을 부르지 않는다.
+        # 두 가정이 모두 충족하고 여유가 넉넉하면 현행 예산안 기준으로 증감 사유만 안내하고 모델을 부르지 않는다.
         calls = len(requests)
         both_eligible = run_query(client, question=QUESTION.replace("4,550백만원", "5,000백만원"),
                                   document_ids=[public_id])
         assert both_eligible["thread_status"] == "complete" and len(requests) == calls
         assert "decision_rule" in [notice["code"] for notice in both_eligible["answer"]["notices"]]
         assert "증가분 34백만원" in both_eligible["summary_text"]
+        assert "현행 예산안(최근 예산 수준 유지안)을 기준으로" in both_eligible["summary_text"]
 
         # 두 가정 모두 상한을 넘으면 절감에 필요한 정보 두 개 중에서 고른다.
         none_eligible = run_query(client, question=QUESTION.replace("4,550백만원", "4,500백만원"),
@@ -259,7 +260,12 @@ AMOUNTS = {2024: Decimal("4532"), 2025: Decimal("4566")}
     ("4500", "<=", "cut", ["essential_floor", "reducible_items"]),
     ("4550", "<=", "freeze", ["increase_reason", "essential_floor", "reducible_items"]),
     ("4566", "<", "freeze", ["increase_reason", "essential_floor", "reducible_items"]),
-    ("5000", "<=", "both", ["increase_reason"]),
+    ("5000", "<=", "both_ample", ["increase_reason"]),
+    ("4600", "<=", "both_ample", ["increase_reason"]),  # 여유 34 = 변동폭 34
+    ("4580", "<=", "both_tight", ["increase_reason", "reducible_items"]),
+    ("4566", "<=", "both_tight", ["increase_reason", "reducible_items"]),
+    ("4520", ">=", "both_tight", ["increase_reason"]),
+    ("4400", ">=", "both_ample", ["increase_reason"]),
     ("4550", ">=", "maintain", ["increase_reason"]),
     ("4600", ">=", "raise", ["increase_basis"]),
 ])
@@ -299,3 +305,22 @@ def test_next_step_names_the_gap_and_handles_an_equal_bound():
 ])
 def test_low_confidence_marks_weak_model_choices(probabilities, low):
     assert Decision("freeze", "model", probabilities).low_confidence is low
+
+
+def test_both_eligible_uses_the_current_plan_and_flags_a_tight_bound_by_the_change():
+    ample = budget("5000")
+    assert "현행 예산안(최근 예산 수준 유지안)을 기준으로" in next_step(
+        "increase_reason", candidates(AMOUNTS, ample), ample)
+    tight = budget("4580")
+    options = candidates(AMOUNTS, tight)
+    assert (options.slack, options.closest) == (Decimal("14"), "maintain")
+    message = next_step("reducible_items", options, tight)
+    assert "여유가 14백만원뿐이에요" in message and "여유를 만들 수 있는지" in message
+    edge = budget("4566")
+    assert "여유가 없어요" in next_step("increase_reason", candidates(AMOUNTS, edge), edge)
+    # 나중 연도가 줄었으면 상한에서 빠듯한 쪽은 동결안이라 여유를 만들 정보는 열지 않는다.
+    decreased = {2024: Decimal("4566"), 2025: Decimal("4532")}
+    options = candidates(decreased, budget("4580"))
+    assert options.focus == "both_tight" and options.closest == "freeze"
+    assert list(options.allowed) == ["increase_reason"]
+    assert "감소분 34백만원" in next_step("increase_reason", options, budget("4580"))

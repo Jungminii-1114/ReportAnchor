@@ -210,9 +210,13 @@ class Options:
     """Code-checked facts for one request: which assumption to focus on and which information to offer."""
     allowed: dict[str, str]
     scenarios: list[dict[str, Any]]
-    focus: str  # maintain · freeze (그 가정 하나만 충족) · both(둘 다 충족) · cut(상한 초과) · raise(하한 미달)
+    # maintain · freeze: 그 가정 하나만 충족 · both_ample / both_tight: 둘 다 충족(여유가 변동폭 이상 / 미만)
+    # cut: 상한 초과 · raise: 하한 미달
+    focus: str
     change: Decimal  # 비교 연도 사이 변동(나중 연도 - 기준 연도)
     gap: Decimal | None  # 충족하지 못한 가정 중 기준값에 가장 가까운 차이
+    slack: Decimal | None = None  # 둘 다 충족할 때 기준값에 더 가까운 가정의 여유
+    closest: str | None = None  # 그 가정의 id
 
 
 def candidates(amounts: dict[int, Decimal], request: BudgetRequest) -> Options:
@@ -225,30 +229,46 @@ def candidates(amounts: dict[int, Decimal], request: BudgetRequest) -> Options:
                           "difference_from_bound": str(delta), "eligible": _eligible(delta, request.operator)})
     eligible = [scenario["id"] for scenario in scenarios if scenario["eligible"]]
     upper = request.operator in ("<=", "<")
+    change = amounts[request.years[1]] - amounts[request.years[0]]
+    slack = closest = None
     if len(eligible) == 2:
-        # 임시 규칙(Q3 미정): 두 가정이 모두 충족하면 둘을 가르는 정보인 변동 사유만 안내한다.
-        focus, offered = "both", ["increase_reason"]
+        # 조건이 두 안을 가르지 못한다. 현행 예산안(유지안)을 기준선으로 두고 증감 사유를 먼저 확인한다.
+        # 기준값에 더 가까운 가정의 여유가 변동폭보다 작으면 빠듯하다고 알리고, 상한이면 여유를 만들 정보도 연다.
+        near = min(scenarios, key=lambda scenario: abs(Decimal(scenario["difference_from_bound"])))
+        slack, closest = abs(Decimal(near["difference_from_bound"])), near["id"]
+        if slack >= abs(change):
+            focus, offered = "both_ample", ["increase_reason"]
+        else:
+            # 여유를 만들 정보는 상한에서 현행 예산안(유지안)이 빠듯할 때만 의미가 있다.
+            room = upper and closest == "maintain"
+            focus, offered = "both_tight", ["increase_reason", "reducible_items"] if room else ["increase_reason"]
     elif eligible:
         focus = eligible[0]
         offered = ["increase_reason", "essential_floor", "reducible_items"] if upper else ["increase_reason"]
     else:
         focus, offered = ("cut", ["essential_floor", "reducible_items"]) if upper else ("raise", ["increase_basis"])
-    change = amounts[request.years[1]] - amounts[request.years[0]]
     if change == 0:
         offered = [info for info in offered if info != "increase_reason"]
     assert len(offered) <= MAX_CANDIDATES
     gaps = [abs(Decimal(scenario["difference_from_bound"])) for scenario in scenarios if not scenario["eligible"]]
-    return Options({info: INFO[info] for info in offered}, scenarios, focus, change, min(gaps) if gaps else None)
+    return Options({info: INFO[info] for info in offered}, scenarios, focus, change, min(gaps) if gaps else None,
+                   slack, closest)
 
 
 def next_step(info: str | None, options: Options, request: BudgetRequest) -> str:
     unit = request.unit
     if options.focus in SCENARIO_LABELS:
         lead = f"{SCENARIO_LABELS[options.focus]}이 조건을 충족해요. 이 안을 검토하려면"
-    elif options.focus == "both":
-        if info is None:
-            return "두 연도 예산이 같고 조건을 충족해요. 현행 수준을 그대로 검토할 수 있어요."
-        lead = "두 예산 수준 가정이 모두 조건을 충족해요. 어느 안을 택할지 정하려면"
+    elif info is None:  # 두 연도 금액이 같고 조건을 충족
+        return "두 연도 예산이 같고 조건을 충족해요. 현행 수준을 그대로 검토할 수 있어요."
+    elif options.focus == "both_ample":
+        lead = ("두 예산 수준 가정이 모두 조건을 충족해 조건이 선택을 가르지 않아요. "
+                "현행 예산안(최근 예산 수준 유지안)을 기준으로 검토하되,")
+    elif options.focus == "both_tight":
+        room = (f"여유가 {_display(options.slack)}{unit}뿐이에요" if options.slack
+                else "여유가 없어요")
+        lead = (f"두 예산 수준 가정이 모두 조건을 충족하지만 {SCENARIO_LABELS[options.closest]}은 기준값까지 "
+                f"{room}. 두 안을 모두 열어 두고,")
     elif options.focus == "cut":
         lead = "두 예산 수준 가정 모두 기준값을 넘어 추가 절감이 필요해요. 절감 가능성을 보려면"
     else:
@@ -261,13 +281,17 @@ def next_step(info: str | None, options: Options, request: BudgetRequest) -> str
         trim = add = "기준값과 같은 금액을 조건 안으로 조정할 수 있는지"
     ask, why = {
         "increase_reason": (f"{request.years[1]}년 {word} {_display(abs(options.change))}{unit}이 어떤 항목에서 왜 생겼는지",
+                            "변동이 꼭 필요한 비용 때문인지 확인하면 현행 예산안이 타당한지 판단할 수 있어요."
+                            if options.focus == "both_ample" else
                             "변동이 꼭 필요한 비용 때문인지에 따라 유지안과 동결안 중 어느 쪽이 타당한지 달라져요."
-                            if options.focus == "both" else
+                            if options.focus == "both_tight" else
                             "변동이 꼭 필요한 비용 때문인지 확인하면 이 안이 타당한지 판단할 수 있어요."),
         "essential_floor": ("줄일 수 없는 고정 운영비(인건비·임차료·유지보수 계약 등) 내역",
                             "기준값까지 줄여도 필수 운영이 가능한지 판단하는 근거가 돼요." if options.focus == "cut"
                             else "이 예산 수준에서도 필수 운영이 가능한지 판단하는 근거가 돼요."),
-        "reducible_items": ("줄이거나 미룰 수 있는 비용 항목과 금액", f"{trim} 판단하는 근거가 돼요."),
+        "reducible_items": ("줄이거나 미룰 수 있는 비용 항목과 금액",
+                            "현행 예산안을 택해도 기준값까지 여유를 만들 수 있는지 판단하는 근거가 돼요."
+                            if options.focus == "both_tight" else f"{trim} 판단하는 근거가 돼요."),
         "increase_basis": ("하한을 맞추는 데 필요한 추가 소요의 근거와 재원", f"{add} 판단하는 근거가 돼요."),
     }[info]
     return f"{lead} 먼저 이 정보를 요청해 보세요 — {ask}. {why}"

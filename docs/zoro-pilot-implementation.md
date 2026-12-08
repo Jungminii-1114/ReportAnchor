@@ -42,7 +42,11 @@
 | 상한, 둘 다 초과 | `cut` | `essential_floor`, `reducible_items` | Zoro-1 |
 | 하한, 한 가정만 충족 | 그 가정 | `increase_reason` | 코드 규칙 |
 | 하한, 둘 다 미달 | `raise` | `increase_basis` | 코드 규칙 |
-| 둘 다 충족 (**임시 규칙, Q3 미정**) | `both` | `increase_reason` | 코드 규칙 |
+| 둘 다 충족, 여유 ≥ 변동폭 | `both_ample` (현행 예산안 기준) | `increase_reason` | 코드 규칙 |
+| 둘 다 충족, 여유 < 변동폭 (상한, 유지안이 빠듯) | `both_tight` | `increase_reason`, `reducible_items` | Zoro-1 |
+| 둘 다 충족, 여유 < 변동폭 (그 밖) | `both_tight` | `increase_reason` | 코드 규칙 |
+
+두 가정이 모두 충족하면 조건이 선택을 가르지 않는다. 이때는 문서의 현행 예산안(최근 예산 수준 유지안)을 기준선으로 두고, 첫 요청은 항상 증감 사유다. 여유는 기준값에 더 가까운 가정과 기준값의 차이이고, 이것이 두 연도 사이 변동폭보다 작으면 빠듯하다고 안내한다(KISTEP 예: 상한 4,580이면 여유 14 < 변동 34).
 
 두 연도 금액이 같으면 `increase_reason`은 빠진다. model state의 `document_context`(변동 사유·필수 비용)는 문서 문맥을 연결하기 전까지 `unknown`이다. 문맥 없이 고른 선택은 모델의 사전 경향에 가깝다.
 6. 모델의 최고 확률이 0.5 미만이거나 1·2위 차이가 0.1 미만이면 제안은 보여주되 "추천 근거가 약해요" 안내와 검토 후보 전체를 함께 표시한다(`low_confidence`). 기준값은 라벨 세트로 다시 맞춘다.
