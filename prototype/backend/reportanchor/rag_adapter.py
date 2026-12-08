@@ -42,6 +42,9 @@ from rag.web.conversation import audit_evidence, evidence_question, is_followup,
 from rag.web.query_router import claim_request  # noqa: E402
 from rag.web.workspace import Workspace  # noqa: E402
 from scripts.run_rag_demo import Demo  # noqa: E402
+from rag.llm.zoro import ZoroClient  # noqa: E402
+
+from . import decision_support  # noqa: E402
 
 MAX_RENDER_PX = 4096
 HIGHLIGHT_RGB = (0x1F / 255, 0x6B / 255, 0x54 / 255)  # #1F6B54
@@ -175,6 +178,13 @@ def document_item(row: dict[str, Any]) -> dict[str, Any]:
 class RagAdapter:
     def __init__(self, settings: Settings, models: ModelManager):
         self.settings = settings
+        self.zoro = None
+        if settings.zoro_budget_pilot:
+            try:
+                self.zoro = ZoroClient.from_env()
+            except ValueError:
+                # A bad pilot setup must not disable the document tools.
+                pass
         self.models = models
         vlm_args = ["--run-ocr"]
         if settings.pdf_extractor == "vlm" and settings.vlm_model:
@@ -376,6 +386,8 @@ class RagAdapter:
             status = "clarification" if route == "needs_clarification" else "unsupported"
             message = decision.message or ""
             return build_review(ref, mode, status, summary=message, answer=compose_text(message), route=route)
+        if route == router.DECISION_ROUTE:
+            return self._run_decision(job_id, ref, mode, question, top_k, ids, docs, nodes)
         if not self.models.enabled(cfg):
             if not ids:
                 return build_review(ref, mode, "error", summary="답변을 생성하지 못했습니다.", route=route,
@@ -434,6 +446,9 @@ class RagAdapter:
         """N-10. 사전 검증 → (모델 설정 시) AI 1회 분류 → Fail-closed 후처리. 결과는 H-02 노드로만 남긴다."""
         t = time.monotonic()
         decision = router.precheck(question)
+        if decision is None and self.settings.zoro_budget_pilot and (guard := decision_support.route_hint(question)):
+            route = router.DECISION_ROUTE
+            decision = router.RouteDecision(route, None, route, route, guard=guard)
         if decision is None:
             direct_tool = "T-04" if claim_request(question) is not None else "T-03" if comparison_reference else None
             if direct_tool:
@@ -447,9 +462,11 @@ class RagAdapter:
                           "elapsed_ms": int((time.monotonic() - t) * 1000), "output": decision.to_artifact()})
             return decision
         self._update(job_id, stage="질문 분류 중")
-        messages = router.build_n10_messages(question, titles, history)
+        enabled = self.settings.zoro_budget_pilot
+        messages = router.build_n10_messages(question, titles, history, decision_support=enabled)
         try:
-            decision = router.interpret(self.models.chat_json(messages, cfg=cfg), question, len(titles))
+            decision = router.interpret(self.models.chat_json(messages, cfg=cfg), question, len(titles),
+                                        decision_support=enabled)
         except ModelError as exc:
             nodes.append({"node_id": "N-10", "status": "error", "llm_called": True, "error_code": exc.code,
                           "elapsed_ms": int((time.monotonic() - t) * 1000), "prompt_hash": _hash_messages(messages)})
@@ -458,6 +475,61 @@ class RagAdapter:
                       "elapsed_ms": int((time.monotonic() - t) * 1000), "prompt_hash": _hash_messages(messages),
                       "output": decision.to_artifact()})
         return decision
+
+    def _run_decision(self, job_id, ref, mode, question, top_k, ids, docs, nodes):
+        route = router.DECISION_ROUTE
+
+        def reply(status, message):
+            return build_review(ref, mode, status, summary=message, answer=compose_text(message), route=route)
+
+        if not self.settings.zoro_budget_pilot:
+            return reply("unsupported", "사업계획 의사결정 지원 파일럿이 꺼져 있어요.")
+        budget, missing = decision_support.analyze(question)
+        if len(ids) != 1:
+            return reply("clarification", "PDF 한 개만 선택해 주세요. " + decision_support.EXAMPLE)
+        if budget is None:
+            return reply("clarification", decision_support.clarification(missing))
+        key = ids[0]
+        version = docs[key]["document_version"]
+        if version not in self.settings.zoro_public_pdf_shas:
+            return reply("unsupported", "파일럿 평가용으로 등록된 공개 PDF를 선택해 주세요.")
+        with self.workspace.lock:
+            revision = self.workspace.review_revision
+            demo = self.workspace.demo(key)
+        comparison_ref = f"q{job_id}"
+        spec = budget.comparison(comparison_ref, demo.doc_id, version)
+        try:
+            engine_job = self.workspace.compare(spec.original_question, top_k, ids, comparison_ref, resolved_spec=spec)
+        except ValueError:
+            return reply("error", "비교할 자료와 모델 설정을 확인해 주세요.")
+        engine_id = engine_job["id"]
+        job = self._wait_engine(job_id, engine_id)
+        with self.lock:
+            self.captured.pop(comparison_ref, None)
+        nodes.append({"node_id": "T-03", "status": job["status"] if job else "expired", "engine_job_id": engine_id})
+        if not job or job["status"] != "completed":
+            return reply("error", "원문 비교를 완료하지 못했어요. 선택한 자료와 모델 설정을 확인해 주세요.")
+
+        def evidence_current():
+            current = self.document_map().get(key)
+            return (self.workspace.review_revision == revision and current is not None
+                    and current["active"] and current["document_version"] == version)
+
+        with self.workspace.lock:
+            if not evidence_current():
+                return reply("clarification", "실행 중 원문 또는 승인 상태가 바뀌었어요. 다시 검토해 주세요.")
+        result = job["result"]
+        view = project_t03(result, docs, distinct_targets=True)
+        trace = decision_support.augment(result, view, budget, version, key, self.zoro)
+        nodes.append({"node_id": "decision_support", **trace})
+        with self.workspace.lock:
+            if not evidence_current():
+                return reply("clarification", "실행 중 원문 또는 승인 상태가 바뀌었어요. 다시 검토해 주세요.")
+            review = build_review(ref, mode, view["status"], summary=view["summary"], answer=view["answer"],
+                                  notice=view["notice"], sources=view["sources"], route=route,
+                                  error_message=view["error_message"])
+            return {**review, "evidence_audit": project_evidence_audit(
+                result.get("evidence_report"), view["answer"], docs)}
 
     def _run_tool(self, job_id: str, ref: str, mode: str, question: str, top_k: int, ids: list[str], docs: dict,
                   decision: router.RouteDecision, context: dict[str, Any] | None,

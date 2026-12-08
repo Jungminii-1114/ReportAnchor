@@ -235,10 +235,11 @@ MAX_CITATION_BLOCKS = 32
 
 
 class CitationRegistry:
-    def __init__(self, ev_by_id: dict[str, dict], docs: dict):
+    def __init__(self, ev_by_id: dict[str, dict], docs: dict, *, distinct_targets: bool = False):
         self._evidence = ev_by_id
         self._docs = docs
-        self._by_key: dict[tuple[str, int, str, tuple[str, ...]], Citation] = {}
+        self._distinct_targets = distinct_targets
+        self._by_key: dict[tuple[str, int, str, tuple[str, ...], str], Citation] = {}
 
     def numbers(self, refs: list[str]) -> list[int]:
         numbers: dict[int, None] = {}
@@ -248,13 +249,14 @@ class CitationRegistry:
                 continue
             document_id, page, chunk_id = ev["document_id"], ev["pages"][0], ev["chunk_id"]
             blocks = list(dict.fromkeys(ref["block_id"] for ref in ev["source_refs"]))[:MAX_CITATION_BLOCKS]
-            key = (document_id, page, chunk_id, tuple(sorted(blocks)))
+            quote = ev["chunk_text"][:EXCERPT_CHARS]
+            key = (document_id, page, chunk_id, tuple(sorted(blocks)), ref if self._distinct_targets else "")
             citation = self._by_key.get(key)
             if citation is None:
                 citation = Citation(
                     n=len(self._by_key) + 1, document_id=document_id, document_version=ev["document_version"],
                     title=self._docs[document_id]["title"], chunk_id=chunk_id, page=page,
-                    quote=ev["chunk_text"][:EXCERPT_CHARS],
+                    quote=quote,
                     highlight_block_ids=blocks,
                     block_only=ev.get("block_only", False),
                 )
@@ -302,8 +304,8 @@ def compose_checklist(summary: str, items: list[dict], ev_by_id: dict[str, dict]
 
 
 def compose_comparison(sentence_parts: list[tuple[str, list[str]]], formula: ComparisonFormula | None,
-                       ev_by_id: dict[str, dict], docs: dict) -> AnswerView:
-    registry = CitationRegistry(ev_by_id, docs)
+                       ev_by_id: dict[str, dict], docs: dict, *, distinct_targets: bool = False) -> AnswerView:
+    registry = CitationRegistry(ev_by_id, docs, distinct_targets=distinct_targets)
     sentence = [AnswerSegment(text=text, cite=registry.numbers(refs)) for text, refs in sentence_parts]
     return AnswerView(blocks=[ComparisonBlock(sentence=sentence, formula=formula)],
                       citations=registry.citations(), notices=[])
@@ -699,7 +701,7 @@ def _topic(word: str) -> str:
     return "은(는)"
 
 
-def project_t03(result: dict, docs: dict) -> dict:
+def project_t03(result: dict, docs: dict, *, distinct_targets: bool = False) -> dict:
     """T-03 → comparison. 검증된 원문 수치와 코드 계산값만 문장으로 쓰고, 계산식은 접힌 formula에 둔다."""
     comparison = result["comparison_result"]
     spec = comparison.get("spec") or {}
@@ -715,14 +717,14 @@ def project_t03(result: dict, docs: dict) -> dict:
     metric = spec.get("metric") or ""
     values = {value["target_id"]: value for value in comparison.get("verified_values") or []}
     parts: list[tuple[str, list[str]]] = []
-    displayed_targets: set[str] = set()
+    displayed_targets: list[str] = []
     for target_id, target in targets.items():
         value = values.get(target_id)
         if value and value.get("raw_value_text"):
             label, raw, unit = target["period"]["label"], value["raw_value_text"], value.get("raw_unit")
             if unit and not raw.rstrip(")").endswith(unit):  # 단위가 표 머리글에만 있는 값
                 raw += unit
-            displayed_targets.add(target_id)
+            displayed_targets.append(target_id)
             parts.append((f"{label} {metric}{_topic(metric)} {raw}입니다.",
                           [chunk_for[target_id]] if target_id in chunk_for else []))
     computed = [calc for calc in comparison.get("calculations") or [] if calc.get("status") == "computed"]
@@ -748,7 +750,7 @@ def project_t03(result: dict, docs: dict) -> dict:
     elif outcome == "unsupported_comparison":
         status = "unsupported"
     elif (engine_status == "success" and outcome in (None, "comparison_confirmed")
-          and bool(targets) and displayed_targets == targets.keys()
+          and bool(targets) and set(displayed_targets) == targets.keys()
           and set(spec.get("operations") or []) <= {calc["operation"] for calc in computed}):
         status = "complete"
     elif parts:
@@ -761,8 +763,12 @@ def project_t03(result: dict, docs: dict) -> dict:
         status = "insufficient"
     if any(not change.get("matches", True) for change in comparison.get("reported_changes") or []):
         notices.append(AnswerNotice(code="reported_change_mismatch", text=REPORTED_CHANGE_NOTICE))
+    value_citations: dict[str, list[int]] = {}
     if status in ("complete", "partial"):
-        answer = compose_comparison(parts, formula, evidence, docs)
+        answer = compose_comparison(parts, formula, evidence, docs, distinct_targets=distinct_targets)
+        block = answer.blocks[0]
+        if distinct_targets and isinstance(block, ComparisonBlock):
+            value_citations = {target_id: segment.cite for target_id, segment in zip(displayed_targets, block.sentence)}
         summary = " ".join(text for text, _ in parts)
     else:
         summary = {"error": ENGINE_ERROR_MESSAGE, "clarification": COMPARISON_CLARIFY,
@@ -773,7 +779,7 @@ def project_t03(result: dict, docs: dict) -> dict:
     return {"status": status, "summary": summary if status != "error" else "답변을 생성하지 못했습니다.",
             "notice": notices[0].text if notices else None, "sources": review_sources(used, docs),
             "answer": answer, "error_message": ENGINE_ERROR_MESSAGE if status == "error" else None,
-            "comparison_memory": result.get("comparison_memory")}
+            "comparison_memory": result.get("comparison_memory"), "value_citations": value_citations}
 
 
 def _number(value: dict | None) -> str:

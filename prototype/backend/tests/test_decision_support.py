@@ -1,0 +1,222 @@
+import hashlib
+from decimal import Decimal
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from ollama_fake import API_KEY, BASE, FakeOllama, make_pdf, run_query, wait_job
+from reportanchor.app import create_app
+from reportanchor.config import Settings
+from reportanchor.decision_support import analyze, augment, parse, route_hint
+from reportanchor.public_view import compose_text
+from rag.llm.zoro import Choice, ZoroClient, ZoroError
+
+
+QUESTION = "2024년과 2025년 경상운영비를 비교하고, 차년도 상한은 4,550백만원이야. 어떤 대안을 검토할까?"
+
+
+def test_budget_request_keeps_the_user_bound_and_rejects_additional_conditions():
+    request = parse(QUESTION)
+    assert request.years == (2024, 2025)
+    assert request.metric == "경상운영비"
+    assert request.limit == Decimal("4550")
+    assert request.operator == "<="
+    assert parse(QUESTION + " 인력은 5명 이상 유지해야 해.") is None
+    assert parse(QUESTION.replace("차년도 상한", "내년 실적")) is None
+    assert parse(QUESTION.replace("4,550백만원", "4,550백만원 초과")) is None
+
+
+@pytest.mark.parametrize(("question", "expected_missing"), [
+    ("2024년 대비 2025년 경상운영비를 비교하고, 내년 상한 4,550백만원이면 뭘 먼저 검토해야 하나요?", []),
+    ("2024년과 2025년 경상운영비를 비교하고, 2026년 예산은 4,550백만원 이하라면 뭘 먼저 검토할까요?", []),
+    ("2024년과 2025년 경상운영비와 인건비를 비교하고, 내년 상한 4,550백만원이면 뭘 검토할까요?", ["metric"]),
+    ("2024년과 2025년 경상운영비를 비교하고, 내년 상한 4,550백만원이면 인력 5명 이상 유지해야 해.", ["extra_condition"]),
+])
+def test_budget_request_reads_natural_phrasings_and_asks_only_for_missing_parts(question, expected_missing):
+    request, missing = analyze(question)
+    assert missing == expected_missing
+    if expected_missing:
+        assert request is None
+    else:
+        assert request.years == (2024, 2025)
+        assert request.metric == "경상운영비"
+        assert request.limit == Decimal("4550")
+        assert request.operator == "<="
+
+
+@pytest.mark.parametrize(("question", "expected"), [
+    (QUESTION, "complete_budget_request"),
+    ("작년 대비 경상운영비가 어떻게 변했고, 차년도 상한이 4,550백만원이면 뭘 먼저 검토해야 하나요?", "budget_years_required"),
+    ("2024년과 2025년 경상운영비를 비교하고, 2026년 예산은 4,550백만원 이하라면 뭘 먼저 검토할까요?",
+     "complete_budget_request"),
+    ("의사결정: " + QUESTION, "explicit_decision_support"),
+    # 다음 행동을 묻지 않는 금액 기준 질문은 N-10·T-02가 맡는다.
+    ("2025년 경상운영비가 상한 5,000백만원 이하야?", None),
+    ("2024년과 2025년 경상운영비가 각각 상한 5,000백만원 이하인지 확인해줘", None),
+    ("2025년 경상운영비가 5,000백만원 이하인지 검토해줘", None),
+    ("2024년과 2025년 경상운영비 비교해줘", None),
+])
+def test_only_next_year_decision_requests_skip_the_router(question, expected):
+    assert route_hint(question) == expected
+
+
+@pytest.fixture
+def routed_budget_app(tmp_path):
+    def open_app(*, pilot):
+        settings = Settings(data_dir=tmp_path / "data", frontend_dist=tmp_path / "missing",
+                            local_model="qwen2.5:3b", autodetect_model=False, zoro_budget_pilot=pilot)
+        ollama = FakeOllama()
+        app = create_app(settings, ollama_transport=httpx.MockTransport(ollama))
+        return TestClient(app, base_url=BASE), ollama
+
+    return open_app
+
+
+def _upload_budget_document(client):
+    accepted = client.post("/api/documents/upload", files={"file": ("budget.pdf", make_pdf(), "application/pdf")})
+    assert accepted.status_code == 202
+    job = wait_job(client, accepted.json()["job_id"])
+    assert job["status"] == "completed", job
+    return job["result"]["document_id"]
+
+
+def test_decision_prefix_uses_normal_routing_when_pilot_is_off(routed_budget_app):
+    client, ollama = routed_budget_app(pilot=False)
+    ollama.n10 = {"route": "T-05", "requested_tools": ["T-05"], "summary_scope": "whole"}
+    with client:
+        document_id = _upload_budget_document(client)
+        result = run_query(client, question="의사결정: " + QUESTION, document_ids=[document_id])
+        assert result["route"] == "T-05"
+        assert ollama.kinds() == ["N-10"]
+
+
+def test_budget_question_asks_only_for_years_when_metric_and_bound_are_known(routed_budget_app):
+    question = "작년 대비 경상운영비가 어떻게 변했고, 차년도 상한이 4,550백만원이면 뭘 먼저 검토해야 하나요?"
+    client, ollama = routed_budget_app(pilot=True)
+    ollama.n10 = {"route": "T-01", "requested_tools": ["T-01"], "summary_scope": "none"}
+    with client:
+        document_id = _upload_budget_document(client)
+        result = run_query(client, question=question, document_ids=[document_id])
+        assert result["route"] == "decision_support"
+        assert result["thread_status"] == "clarification"
+        assert result["summary_text"] == "다음 정보를 알려 주세요. 비교할 두 연도(예: 2024년과 2025년)."
+        assert ollama.kinds() == []
+
+
+def test_budget_pilot_routes_with_real_workspace_and_checks_source_and_boundary(tmp_path, monkeypatch):
+    data = make_pdf()
+    settings = Settings(data_dir=tmp_path / "data", frontend_dist=tmp_path / "missing", api_key=API_KEY,
+                        allow_cloud=True, autodetect_model=False, zoro_budget_pilot=True,
+                        zoro_public_pdf_shas=frozenset({hashlib.sha256(data).hexdigest()}))
+    ollama = FakeOllama()
+    zoro = ZoroClient("http://127.0.0.1:30001", "zoro", "fixture")
+    requests = []
+    fail = False
+    revoke_during_choice = False
+
+    def choose(state, question, actions):
+        requests.append((state, actions))
+        if revoke_during_choice:
+            workspace = app.state.ra.rag.workspace
+            with workspace.lock:
+                workspace.review_revision += 1
+        if fail:
+            raise ZoroError("unavailable")
+        return Choice("request_details", {"request_details": 1})
+
+    monkeypatch.setattr(zoro, "choose", choose)
+    monkeypatch.setattr(ZoroClient, "from_env", lambda: zoro)
+    app = create_app(settings, ollama_transport=httpx.MockTransport(ollama))
+    with TestClient(app, base_url=BASE) as client:
+        def upload(pdf, name):
+            job_id = client.post("/api/documents/upload", files={"file": (name, pdf, "application/pdf")}).json()["job_id"]
+            return wait_job(client, job_id)["result"]["document_id"]
+
+        public_id = upload(data, "budget.pdf")
+        private_id = upload(make_pdf(("review fixture",)), "private.pdf")
+        assert client.post("/api/model", json={"provider": "cloud", "model": "mock-cloud"}).status_code == 200
+        denied = run_query(client, question="의사결정: " + QUESTION, document_ids=[private_id])
+        assert denied["thread_status"] == "unsupported"
+        assert requests == []
+
+        ollama.n10 = {"route": "decision_support", "requested_tools": ["decision_support"], "summary_scope": "none"}
+        incomplete = run_query(client, question="차년도 대안을 검토해줘", document_ids=[public_id])
+        assert incomplete["thread_status"] == "clarification" and incomplete["route"] == "decision_support"
+        assert "N-10" in ollama.kinds()
+        before = len(ollama.calls)
+        # A weaker routing model can choose the wrong path for an already complete budget request.
+        ollama.n10 = {"route": "T-05", "requested_tools": ["T-05"], "summary_scope": "whole"}
+        review = run_query(client, question=QUESTION, document_ids=[public_id])
+        assert "N-10" not in ollama.kinds(before)
+        assert review["route"] == "decision_support" and review["thread_status"] == "complete", review
+        comparison, checklist = review["answer"]["blocks"]
+        assert comparison["type"] == "comparison"
+        assert {c["page"] for c in review["answer"]["citations"]} == {1, 2}
+        assert [item["verdict"] for item in checklist["items"]] == ["not_met", "met"]
+        assert "16백만원" in checklist["items"][0]["detail"]
+        assert "18백만원" in checklist["items"][1]["detail"]
+        assert all(item["cite"] for item in checklist["items"])
+        assert "maintain" not in requests[-1][1]
+        assert "freeze" in requests[-1][1]
+        for expression, expected in (("이하", "met"), ("미만", "not_met")):
+            query = "의사결정: 2024년과 2025년 경상운영비를 비교하고, 차년도 상한은 4,566백만원 " + expression
+            result = run_query(client, question=query, document_ids=[public_id])
+            assert result["answer"]["blocks"][1]["items"][0]["verdict"] == expected, result
+
+        both_eligible = run_query(client, question=QUESTION.replace("4,550백만원", "5,000백만원"),
+                                  document_ids=[public_id])
+        assert both_eligible["thread_status"] == "complete"
+        assert list(requests[-1][1]) == ["maintain", "freeze", "request_details"]
+
+        fail = True
+        fallback = run_query(client, question="의사결정: " + QUESTION, document_ids=[public_id])
+        assert fallback["thread_status"] == "partial"
+        assert fallback["answer"]["blocks"][1]["type"] == "checklist"
+        assert "불러오지 못했어요" in fallback["summary_text"]
+
+
+        fail = False
+        revoke_during_choice = True
+        stale = run_query(client, question="의사결정: " + QUESTION, document_ids=[public_id])
+        assert stale["thread_status"] == "clarification"
+        assert "승인 상태가 바뀌었어요" in stale["summary_text"]
+        assert stale["answer"]["citations"] == []
+
+
+def test_two_verified_operands_do_not_publish_a_withheld_comparison():
+    view = {"status": "partial", "answer": compose_text("개별 원문 두 값이 확인됐어요.")}
+    result = {"comparison_result": {
+        "outcome": "comparison_withheld",
+        "calculations": [],
+        "verified_values": [
+            {"target_id": "2024", "parsed_decimal_str": "4532"},
+            {"target_id": "2025", "parsed_decimal_str": "4566"},
+        ],
+    }}
+    decision = augment(result, view, parse(QUESTION), "sha", "document", None)
+    assert decision["status"] == "withheld"
+    assert [notice.code for notice in view["answer"].notices] == ["decision_withheld"]
+
+
+def test_distinct_targets_keep_two_citations_when_year_values_match_on_one_source_block():
+    from reportanchor.public_view import compose_comparison
+
+    entry = {"document_id": "d_1", "document_version": "v1", "pages": [109], "chunk_id": "chunk",
+             "source_refs": [{"block_id": "same-block"}], "chunk_text": "1,765"}
+    answer = compose_comparison([("2024년", ["chunk#2024"]), ("2025년", ["chunk#2025"])], None,
+                                {"chunk#2024": entry, "chunk#2025": entry},
+                                {"d_1": {"title": "문서"}}, distinct_targets=True)
+    assert [segment.cite for segment in answer.blocks[0].sentence] == [[1], [2]]
+    assert [citation.quote for citation in answer.citations] == ["1,765", "1,765"]
+
+
+def test_bound_check_keeps_normal_routing_when_pilot_is_on(routed_budget_app):
+    client, ollama = routed_budget_app(pilot=True)
+    ollama.n10 = {"route": "T-02", "requested_tools": ["T-02"], "summary_scope": "none"}
+    with client:
+        document_id = _upload_budget_document(client)
+        start = len(ollama.calls)
+        result = run_query(client, question="2025년 경상운영비가 상한 5,000백만원 이하야?", document_ids=[document_id])
+        assert result["route"] != "decision_support"
+        assert ollama.kinds(start)[:1] == ["N-10"]
