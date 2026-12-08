@@ -51,6 +51,9 @@ ReportAnchor connects **repeated evidence search, source rechecking, explicit re
 
 *This screenshot shows the N-01/N-02 inspection view. Green PDF highlights indicate referenced source block regions.*
 
+<img width="2880" height="1800" alt="reportanchor-decision-card" src="https://github.com/user-attachments/assets/d30c3cae-fd09-4f38-b7c2-3b9dfc962a27" />
+
+
 ### MVP Architecture
 
 The agent follows **request intake and routing (N-10) → one task-specific fixed workflow (T-01 – T-05) → verified result delivery (N-11)**.
