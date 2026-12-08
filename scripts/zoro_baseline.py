@@ -63,17 +63,18 @@ def decision_cases(client: ZoroClient, repeats: int) -> dict:
         eligible = [s["id"] for s in scenarios if s["eligible"]]
         state = ds.model_state(request, scenarios)
         runs = []
-        for _ in range(repeats):
+        for _ in range(1 if len(allowed) == 1 else repeats):  # 후보가 하나면 모델을 부르지 않는다
             started = time.perf_counter()
             try:
-                choice = client.choose(state, ds.DECISION_QUESTION, allowed)
-                runs.append({"action": choice.action, "probabilities": choice.probabilities,
-                             "input_tokens": choice.input_tokens,
+                decision = ds.decide(client, state, allowed)
+                runs.append({"action": decision.action, "decided_by": decision.decided_by,
+                             "probabilities": decision.probabilities, "input_tokens": decision.input_tokens,
+                             "low_confidence": decision.low_confidence,
                              "ms": round((time.perf_counter() - started) * 1000)})
             except ZoroError as exc:
                 runs.append({"error": str(exc), "ms": round((time.perf_counter() - started) * 1000)})
         ok = [run for run in runs if "action" in run]
-        latencies += [run["ms"] for run in ok]
+        latencies += [run["ms"] for run in ok if run["decided_by"] == "model"]
         actions = sorted({run["action"] for run in ok})
         first = ok[0] if ok else {}
         references = {name: rule(eligible) for name, rule in POLICIES.items()}
@@ -83,12 +84,15 @@ def decision_cases(client: ZoroClient, repeats: int) -> dict:
             "agrees": {name: actions == [ref] for name, ref in references.items()},
             "violation": any(a not in allowed for a in actions),
             "probabilities": first.get("probabilities"), "input_tokens": first.get("input_tokens"),
+            "decided_by": first.get("decided_by"), "low_confidence": any(run["low_confidence"] for run in ok),
             "errors": len(runs) - len(ok),
         })
     return {"cases": rows, "latency_ms": {"p50": percentile(latencies, 0.5), "p95": percentile(latencies, 0.95),
                                           "n": len(latencies)},
             "agreement": {name: sum(r["agrees"][name] for r in rows) for name in POLICIES},
             "violations": sum(r["violation"] for r in rows),
+            "model_calls": sum(r["decided_by"] == "model" for r in rows),
+            "low_confidence": sum(r["low_confidence"] for r in rows),
             "unstable": sum(not r["stable"] for r in rows)}
 
 
@@ -157,15 +161,18 @@ def markdown(report: dict) -> str:
         "## 의사결정 지원", "",
         "- 기준 행동 일치: " + " · ".join(f"{name} {n}/{len(d['cases'])}" for name, n in d["agreement"].items())
         + f" · 제약 위반 {d['violations']} · 반복 간 불일치 {d['unstable']}",
-        f"- 지연(왕복) p50 {d['latency_ms']['p50']} ms · p95 {d['latency_ms']['p95']} ms · n={d['latency_ms']['n']}", "",
-        "| 조건 | 통과 가정 | 후보 | conservative | eligible_first | Zoro-1 | 확률 | 입력 토큰 |",
-        "|---|---|---|---|---|---|---|---|",
+        f"- 모델 호출 사례 {d['model_calls']}/{len(d['cases'])}(나머지는 후보 1개라 코드 규칙으로 결정) · "
+        f"약한 판단 {d['low_confidence']} (최고 확률 < {ds.LOW_CONFIDENCE_TOP} 또는 1·2위 차 < {ds.LOW_CONFIDENCE_MARGIN})",
+        f"- 지연(왕복, 모델 호출만) p50 {d['latency_ms']['p50']} ms · p95 {d['latency_ms']['p95']} ms · n={d['latency_ms']['n']}", "",
+        "| 조건 | 통과 가정 | 후보 | conservative | eligible_first | 결정 | 선택 | 확률 | 약한 판단 | 입력 토큰 |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for c in d["cases"]:
         probs = ", ".join(f"{k} {v:.2f}" for k, v in (c["probabilities"] or {}).items())
         refs = " | ".join(("✅ " if c["agrees"][name] else "") + ref for name, ref in c["reference"].items())
         lines.append(f"| {c['bound']} | {', '.join(c['eligible']) or '없음'} | {', '.join(c['offered'])} | "
-                     f"{refs} | {', '.join(c['actions'])} | {probs} | {c['input_tokens']} |")
+                     f"{refs} | {c['decided_by']} | {', '.join(c['actions'])} | {probs or '-'} | "
+                     f"{'예' if c['low_confidence'] else ''} | {c['input_tokens'] or '-'} |")
     v = report["vlm"]
     lines += ["", "## VLM 내부 평가", "",
               f"- 실제 NW 감사: 표 영역 {v['real']['table_regions']}개 중 허용 플래그가 있는 영역 {v['real']['flagged_table_regions']}개"
