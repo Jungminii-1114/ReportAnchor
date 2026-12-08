@@ -195,6 +195,34 @@ def _eligible(delta: Decimal, operator: str) -> bool:
     return {"<=": delta <= 0, "<": delta < 0, ">=": delta >= 0, ">": delta > 0}[operator]
 
 
+DECISION_QUESTION = "확인된 예산 조건으로 먼저 검토할 행동을 하나 고르세요. 운영 효과는 확인되지 않았습니다."
+SCENARIOS = (("maintain", 1, "최근 예산 수준 유지안"), ("freeze", 0, "기준 연도 예산 수준 동결안"))
+
+
+def candidates(amounts: dict[int, Decimal], request: BudgetRequest) -> tuple[dict[str, str], list[dict[str, Any]]]:
+    """Code-checked options for the model and the scenario facts it sees. Shared with the offline baseline."""
+    allowed: dict[str, str] = {}
+    scenarios = []
+    for action, index, _ in SCENARIOS:
+        year = request.years[index]
+        delta = amounts[year] - request.limit
+        eligible = _eligible(delta, request.operator)
+        if eligible:
+            allowed[action] = ACTIONS[action]
+        scenarios.append({"id": action, "year": year, "budget_assumption": str(amounts[year]),
+                          "difference_from_bound": str(delta), "eligible": eligible})
+    # 자료 요청은 항상 남기고, 조건을 통과한 가정이 두 개면 보류는 빼서 후보를 3개 이하로 둔다.
+    for fallback in ("request_details", "hold"):
+        if len(allowed) < MAX_CANDIDATES:
+            allowed[fallback] = ACTIONS[fallback]
+    return allowed, scenarios
+
+
+def model_state(request: BudgetRequest, scenarios: list[dict[str, Any]]) -> dict[str, Any]:
+    return {"metric": request.metric, "unit": request.unit, "operator": request.operator,
+            "user_bound": str(request.limit), "scenarios": scenarios, "operational_impact": "unknown"}
+
+
 def augment(result: dict[str, Any], view: dict[str, Any], request: BudgetRequest, version: str,
             document_key: str, client: ZoroClient | None) -> dict[str, Any]:
     """Add a review card to an already verified T-03 answer. Return outcome for private traces."""
@@ -241,17 +269,10 @@ def augment(result: dict[str, Any], view: dict[str, Any], request: BudgetRequest
         view["notice"] = answer.notices[-1].text
 
     items = []
-    allowed: dict[str, str] = {}
-    candidate_state = []
-    for action, year, label in (("maintain", request.years[1], "최근 예산 수준 유지안"),
-                                ("freeze", request.years[0], "기준 연도 예산 수준 동결안")):
-        amount, refs = by_year[year]
-        delta = amount - request.limit
-        eligible = _eligible(delta, request.operator)
-        if eligible:
-            allowed[action] = ACTIONS[action]
-        candidate_state.append({"id": action, "year": year, "budget_assumption": str(amount),
-                                "difference_from_bound": str(delta), "eligible": eligible})
+    allowed, candidate_state = candidates({year: by_year[year][0] for year in request.years}, request)
+    for (action, index, label), scenario in zip(SCENARIOS, candidate_state):
+        amount, refs = by_year[request.years[index]]
+        delta, eligible, year = Decimal(scenario["difference_from_bound"]), scenario["eligible"], scenario["year"]
         status = "충족" if eligible else "미충족"
         detail = f"{year}년 수준을 적용하는 가정이에요. {_display(amount)}{request.unit}, 조건 {status}."
         if delta:
@@ -260,10 +281,6 @@ def augment(result: dict[str, Any], view: dict[str, Any], request: BudgetRequest
         else:
             detail += " 기준값과 같아요."
         items.append(ChecklistItem(label=label, verdict="met" if eligible else "not_met", detail=detail, cite=refs))
-    # 자료 요청은 항상 남기고, 조건을 통과한 가정이 두 개면 보류는 빼서 후보를 3개 이하로 둔다.
-    for fallback in ("request_details", "hold"):
-        if len(allowed) < MAX_CANDIDATES:
-            allowed[fallback] = ACTIONS[fallback]
     bound_word = next(word for word, op in OPERATORS.items() if op == request.operator)
     limit = f"{_display(request.limit)}{request.unit} {bound_word}"
     answer.blocks.append(ChecklistBlock(summary=f"차년도 가정 · {limit}", items=items))
@@ -274,12 +291,9 @@ def augment(result: dict[str, Any], view: dict[str, Any], request: BudgetRequest
     try:
         if client is None:
             raise ZoroError("not_configured")
-        state = {"metric": request.metric, "unit": request.unit, "operator": request.operator,
-                 "user_bound": str(request.limit), "scenarios": candidate_state,
-                 "operational_impact": "unknown"}
-        choice = client.choose(state, "확인된 예산 조건으로 먼저 검토할 행동을 하나 고르세요. 운영 효과는 확인되지 않았습니다.", allowed)
+        choice = client.choose(model_state(request, candidate_state), DECISION_QUESTION, allowed)
         message = NEXT_STEP[choice.action]
-        trace.update(action=choice.action, probabilities=choice.probabilities)
+        trace.update(action=choice.action, probabilities=choice.probabilities, input_tokens=choice.input_tokens)
     except ZoroError as exc:
         message = "다음 검토 제안을 불러오지 못했어요. 위의 조건 검토 결과는 확인할 수 있어요."
         trace.update(status="degraded", reason=str(exc))
