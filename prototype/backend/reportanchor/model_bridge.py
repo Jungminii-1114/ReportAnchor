@@ -24,7 +24,7 @@ class ManagedChatClient:
 
     @property
     def api_key(self) -> str | None:
-        if self.provider == "cloud" and self._manager.settings.api_key:
+        if self.provider == "cloud" and self._manager.cloud_key():
             return "managed"
         return None
 

@@ -12,6 +12,12 @@ export interface ModelConfig {
 }
 
 export interface ModelRequest { provider: Provider; model: string; base_url?: string }
+export interface ModelConnections {
+  cloud_allowed: boolean;
+  credential_source: 'system' | 'environment' | null;
+  profiles: Partial<Record<Provider, ModelConfig>>;
+}
+
 export interface ModelChoices { models: string[]; recommended: string | null }
 
 export interface DocumentItem {

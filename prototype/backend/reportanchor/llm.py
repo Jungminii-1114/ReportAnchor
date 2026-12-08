@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from .config import CLOUD_BASE_URL, DEFAULT_ALLOWED_OLLAMA_HOSTS, LOCAL_BASE_URL, Settings, is_cloud_model
+from .credentials import CredentialError, CredentialVault
 from .store import Store
 
 
@@ -63,6 +64,9 @@ class ModelManager:
         self.transport = transport
         self._lock = threading.Lock()
         self._cfg = ModelConfig("local", LOCAL_BASE_URL, "")
+        self._profiles: dict[str, ModelConfig] = {}
+        self._saved_key: str | None = None
+        self.vault = CredentialVault()
         allowed = set()
         for h in (*DEFAULT_ALLOWED_OLLAMA_HOSTS, *settings.extra_allowed_ollama_hosts):
             try:
@@ -80,7 +84,7 @@ class ModelManager:
 
     def _provider_allowed(self, provider: str, origin: str, model: str) -> bool:
         if provider == "cloud":
-            return self.settings.allow_cloud
+            return self.settings.allow_cloud and origin == CLOUD_BASE_URL
         return provider == "local" and origin != CLOUD_BASE_URL and not is_cloud_model(model)
 
     def get(self) -> ModelConfig:
@@ -93,7 +97,7 @@ class ModelManager:
             return False
         if not self._provider_allowed(cfg.provider, normalize_origin(cfg.base_url), cfg.model):
             return False
-        return cfg.provider == "local" or bool(self.settings.api_key)
+        return cfg.provider == "local" or bool(self.cloud_key())
 
     def describe(self) -> dict[str, Any]:
         cfg = self.get()
@@ -102,7 +106,7 @@ class ModelManager:
             "base_url": cfg.base_url,
             "model": cfg.model,
             "enabled": self.enabled(cfg),
-            "api_key_configured": bool(self.settings.api_key),
+            "api_key_configured": bool(self.cloud_key()),
         }
 
     def set(self, provider: str, model: str, base_url: str | None) -> ModelConfig:
@@ -115,27 +119,98 @@ class ModelManager:
         if not self._provider_allowed(provider, origin, model):
             raise PermissionError("로컬 서버를 선택하세요. Cloud는 공개 자료용 설정을 켜고 별도로 선택해야 합니다.")
         cfg = ModelConfig(provider, origin, model.strip())
-        self.store.put_setting("model", asdict(cfg))  # 저장에 성공한 뒤에만 실행 설정을 바꾼다
         with self._lock:
+            profiles = {**self._profiles, provider: cfg}
+            self.store.put_setting("model", {**asdict(cfg), "profiles": {p: asdict(m) for p, m in profiles.items()}})
+            self._profiles = profiles
             self._cfg = cfg
         return cfg
 
     def initialize(self) -> None:
-        saved = self.store.get_setting("model")
-        if isinstance(saved, dict):
+        if self.settings.allow_cloud:
             try:
-                cfg = ModelConfig(str(saved["provider"]), normalize_origin(str(saved["base_url"])), str(saved["model"]))
-                if cfg.base_url in self.allowed and self._provider_allowed(cfg.provider, cfg.base_url, cfg.model):
-                    with self._lock:
-                        self._cfg = cfg
-                    return
-            except (KeyError, ValueError):
-                pass
-        local_model = self._probe_local() if self.settings.autodetect_model else None
-        model = local_model or self.settings.local_model or ""
-        cfg = ModelConfig("local", LOCAL_BASE_URL, model if not is_cloud_model(model) else "")
+                self._saved_key = self.vault.read()
+            except CredentialError:
+                self._saved_key = None
+        else:
+            self._saved_key = None
+        saved = self.store.get_setting("model") or {}
+        profiles = {}
+        entries = saved.get("profiles") if isinstance(saved, dict) else None
+        if isinstance(entries, dict):
+            for entry in entries.values():
+                if cfg := self._read_config(entry):
+                    profiles[cfg.provider] = cfg
+        cfg = self._read_config(saved)
+        if cfg is not None:
+            profiles[cfg.provider] = cfg
+        if cfg is None or (cfg.provider == "cloud" and (not self.settings.allow_cloud or not self.cloud_key())):
+            cfg = profiles.get("local")
+            if cfg is None or not cfg.model:
+                local_model = self._probe_local() if self.settings.autodetect_model else None
+                name = local_model or self.settings.local_model or ""
+                cfg = ModelConfig("local", LOCAL_BASE_URL, name if not is_cloud_model(name) else "")
+        profiles[cfg.provider] = cfg
         with self._lock:
             self._cfg = cfg
+            self._profiles = profiles
+
+    def _read_config(self, saved: Any) -> ModelConfig | None:
+        if not isinstance(saved, dict):
+            return None
+        try:
+            cfg = ModelConfig(str(saved["provider"]), normalize_origin(str(saved["base_url"])), str(saved["model"]))
+        except (KeyError, ValueError):
+            return None
+        known_profile = (cfg.base_url == CLOUD_BASE_URL if cfg.provider == "cloud"
+                         else self._provider_allowed(cfg.provider, cfg.base_url, cfg.model))
+        return cfg if cfg.base_url in self.allowed and known_profile else None
+
+    def cloud_key(self) -> str | None:
+        return self._saved_key or self.settings.api_key
+
+    def connections(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "cloud_allowed": self.settings.allow_cloud,
+                "credential_source": ("system" if self._saved_key else "environment" if self.settings.api_key else None),
+                "profiles": {provider: asdict(cfg) for provider, cfg in self._profiles.items()},
+            }
+
+    def save_cloud_key(self, candidate: str | None) -> None:
+        if not self.settings.allow_cloud:
+            raise PermissionError("공개 자료용 Ollama Cloud 설정이 꺼져 있어요.")
+        if candidate is not None:
+            if not candidate or len(candidate) > 4096 or not candidate.isascii() or any(
+                not 33 <= ord(char) <= 126 for char in candidate
+            ):
+                raise ValueError("API 키 형식을 확인해 주세요.")
+            # The public tags endpoint accepts invalid keys. Probe authenticated chat with no workspace data.
+            try:
+                endpoint = CLOUD_BASE_URL + "/api/chat"
+                headers = {"Authorization": f"Bearer {candidate}"}
+                payload = {"model": CLOUD_DEVELOPMENT_MODEL, "messages": [{"role": "user", "content": "Reply OK."}],
+                           "stream": False, "think": False, "options": {"num_predict": 4}}
+                with httpx.Client(transport=self.transport, timeout=15, follow_redirects=False, trust_env=False) as client:
+                    response = client.post(endpoint, headers=headers, json=payload)
+                    if _rejects_think(response):
+                        payload.pop("think")
+                        response = client.post(endpoint, headers=headers, json=payload)
+            except httpx.HTTPError:
+                raise ModelError("unreachable", "Ollama Cloud에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.", 503) from None
+            if response.status_code in (401, 403):
+                raise ModelError("auth", "Ollama Cloud에서 API 키를 거부했어요.", 400)
+            if response.status_code == 429:
+                raise ModelError("rate_limited", "Ollama Cloud 요청 한도에 도달했어요. 잠시 후 다시 시도해 주세요.", 429)
+            try:
+                valid = response.is_success and isinstance(response.json()["message"], dict)
+            except (KeyError, TypeError, ValueError):
+                valid = False
+            if not valid:
+                raise ModelError("unreachable", "Ollama Cloud 연결을 확인하지 못했어요.", 503)
+        self.vault.update(candidate)
+        with self._lock:
+            self._saved_key = candidate
 
     def _probe_local(self) -> str | None:
         names = self._local_models(LOCAL_BASE_URL) or []
@@ -150,8 +225,8 @@ class ModelManager:
         if provider == "cloud":
             if origin != CLOUD_BASE_URL or not self.settings.allow_cloud:
                 raise PermissionError("공개 자료용 Ollama Cloud 설정을 먼저 켜 주세요.")
-            if not self.settings.api_key:
-                raise PermissionError("서버에 OLLAMA_API_KEY를 설정해 주세요.")
+            if not self.cloud_key():
+                raise PermissionError("설정 화면에서 키를 등록하거나 서버의 OLLAMA_API_KEY를 설정해 주세요.")
             return {"models": [CLOUD_DEVELOPMENT_MODEL], "recommended": CLOUD_DEVELOPMENT_MODEL}
         if not self._provider_allowed(provider, origin, ""):
             raise PermissionError("로컬 Ollama 서버 주소를 선택하세요.")
@@ -207,9 +282,10 @@ class ModelManager:
             elif json_mode:
                 payload["format"] = "json"
         else:
-            if not self.settings.api_key:
+            key = self.cloud_key()
+            if not key:
                 raise ModelError("disabled", "클라우드 모드에는 API 키가 필요합니다.")
-            headers["Authorization"] = f"Bearer {self.settings.api_key}"
+            headers["Authorization"] = f"Bearer {key}"
         try:
             with httpx.Client(
                 transport=self.transport,

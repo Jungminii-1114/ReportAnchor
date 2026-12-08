@@ -16,7 +16,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator
 from starlette.datastructures import UploadFile
 
 from . import VERSION
@@ -24,6 +24,7 @@ from .config import DEV_UI_ORIGINS, MAX_UPLOAD_BYTES, Settings
 from .llm import ModelError, ModelManager
 from .public_view import MAX_CITATION_BLOCKS
 from .rag_adapter import MAX_ENGINE_TOP_K, RagAdapter, chunk_bboxes, chunk_detail, page_text, render_page_png
+from .credentials import CredentialError
 from .store import Store
 
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
@@ -40,6 +41,10 @@ class ModelRequest(BaseModel):
     provider: Literal["local", "cloud"]
     model: str = Field(min_length=1, max_length=200)
     base_url: str | None = Field(default=None, max_length=300)
+
+
+class CloudKeyRequest(BaseModel):
+    api_key: SecretStr | None
 
 
 class HistoryTurn(BaseModel):
@@ -158,6 +163,27 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
             raise HTTPException(400, str(exc)) from None
         except ModelError as exc:
             raise HTTPException(exc.status_code or 503, exc.message) from None
+
+    @app.get("/api/model/connections")
+    def model_connections() -> dict[str, Any]:
+        return state.models.connections()
+
+    @app.post("/api/model/cloud-key")
+    def change_cloud_key(body: CloudKeyRequest) -> dict[str, Any]:
+        with rag.submission_lock:
+            if rag.has_running_queries():
+                raise HTTPException(409, "실행 중인 질문이 끝난 뒤 키를 변경해 주세요.")
+            try:
+                value = body.api_key.get_secret_value().strip() if body.api_key is not None else None
+                state.models.save_cloud_key(value)
+            except (PermissionError, ValueError) as exc:
+                raise HTTPException(400, str(exc)) from None
+            except CredentialError as exc:
+                raise HTTPException(503, str(exc)) from None
+            except ModelError as exc:
+                raise HTTPException(exc.status_code or 503, exc.message) from None
+            rag.apply_model(strict=False)
+            return state.models.connections()
 
     @app.post("/api/model")
     def set_model(body: ModelRequest) -> dict[str, Any]:

@@ -120,7 +120,7 @@ function Test-VenvReady {
     param([string]$PythonExe)
     if (-not (Test-Path $PythonExe)) { return $false }
     try {
-        & $PythonExe -c "import sys, fastapi, uvicorn, pymupdf, kiwipiepy, langgraph; assert sys.version_info >= (3, 13)" *> $null
+        & $PythonExe -c "import sys, fastapi, uvicorn, pymupdf, kiwipiepy, langgraph, keyring; assert sys.version_info >= (3, 13)" *> $null
         return ($LASTEXITCODE -eq 0)
     } catch {
         return $false

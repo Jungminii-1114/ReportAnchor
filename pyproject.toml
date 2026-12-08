@@ -18,6 +18,7 @@ api = [
     "pydantic==2.14.4",
     "httpx==0.29.0",
     "python-multipart==0.0.34",
+    "keyring==25.7.0; sys_platform == 'darwin' or sys_platform == 'win32'",
 ]
 dev = [
     "pytest==9.2.0",
