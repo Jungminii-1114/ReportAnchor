@@ -516,14 +516,19 @@ def _candidate_windows(item, target, spec):
 
 
 def _anchored_table_rows(item, lines, target, spec, periods, explicit):
-    by_start = {line.start: line for line in lines}
+    def segment(position):
+        start, end = position
+        return _Line(item, item.context_text[start:end], start)
+
     for fact in item.table_context["exact_cell_positions"]:
-        value = by_start[fact["value"]]
-        rows = [by_start[start] for start in fact["row_headers"]]
-        columns = [by_start[start] for start in fact["column_headers"]]
+        value = segment(fact["value"])
+        rows = [segment(position) for position in fact["row_headers"]]
+        columns = [segment(position) for position in fact["column_headers"]]
         metric = [line for line in rows if _compact(_ROW_NUMBERING.sub("", line.text)) == _compact(spec.metric)]
         years = [(line, match) for line in columns for match in _years(line.text)]
         units = [(line, match[1]) for line in columns if (match := _TABLE_HEADER_UNIT.search(line.text))]
+        if not units and fact.get("unit") and (label := _local_unit(table_unit := segment(fact["unit"]))):
+            units = [(table_unit, label)]
         fields = " ".join(line.text for line in [*rows, *columns])
         token = _NUMBER.fullmatch(value.text)
         if (len(metric) != 1 or len(years) != 1 or len({unit for _, unit in units}) != 1 or not token

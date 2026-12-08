@@ -20,7 +20,7 @@ from uuid import uuid4
 
 from rag.contracts import ComparisonTask, ContextExpansionConfig, CriteriaReviewTask, DocumentRef, RetrievalRequest, RoutedTask
 from rag.nodes.draft_answer import DraftAnswerNode
-from rag.nodes.get_source_context import anchored_table_cells, build_chunk_lookup, get_source_context, load_block_lookup
+from rag.nodes.get_source_context import anchored_table_cells, anchored_table_unit, build_chunk_lookup, get_source_context, load_block_lookup
 from rag.nodes.retrieve_evidence import retrieve_evidence
 from rag.nodes.verify_grounding import _validate_client_config
 from rag.retrieval.bm25 import BM25Retriever
@@ -403,6 +403,9 @@ class Workspace:
         if facts := anchored_table_cells(chunk, demo.blocks):
             cells = {(span.start_char, span.end_char): span for fact in facts
                      for span in [fact["value"], *fact["row_headers"], *fact["column_headers"]]}
+            if unit := anchored_table_unit(chunk, demo.blocks):
+                # The approver sees the unit label that answers will carry with these cells.
+                cells = {(unit.block_id, unit.start_char): unit, **cells}
             return [dict(id=index, text=span.text, block_id=span.block_id, start_char=span.start_char,
                          end_char=span.end_char, source_locator=span.source_locator)
                     for index, span in enumerate(cells.values())]

@@ -173,6 +173,24 @@ def anchored_table_cells(chunk: dict, blocks: Mapping[str, dict]) -> list[dict]:
     return accepted
 
 
+def anchored_table_unit(chunk: dict, blocks: Mapping[str, dict]) -> SourceSpan | None:
+    """Resolve the table's unit label (e.g. ``(단위 : 백만원)``) to one exact range on the same page."""
+    context = chunk.get("table_context") or {}
+    source, unit = context.get("unit_source"), context.get("unit")
+    if not isinstance(source, dict) or not isinstance(unit, str) or not unit.strip():
+        return None
+    block, label = blocks.get(source.get("block_id")), source.get("text")
+    if (block is None or not isinstance(label, str) or unit not in label or not isinstance(block.get("text"), str)
+            or (block.get("doc_id"), block.get("version_sha256")) != (chunk.get("doc_id"), chunk.get("version_sha256"))
+            or block.get("pdf_page") not in (chunk.get("pdf_pages") or [])):
+        return None
+    label = label.strip()
+    if not label or "\n" in label or block["text"].count(label) != 1:
+        return None
+    start = block["text"].index(label)
+    return _source_span(block, start, start + len(label))
+
+
 @dataclass
 class _Page:
     key: tuple[str, str, int]
@@ -250,6 +268,44 @@ def _join_context(pages: list[list[SourceSpan]], blocks: Mapping[str, dict]) -> 
     return "".join(parts), spans
 
 
+def render_table_facts(facts: list[dict], blocks: Mapping[str, dict],
+                       unit: SourceSpan | None = None) -> tuple[str, list[ContextSpan], list[dict]]:
+    """Render each anchored cell as ``열 머리 / 행 이름: 값`` with one source span per stored cell.
+
+    Separators are context-only text; every header and value segment maps back to its own
+    extraction range, so readers see the unit and label while anchors stay on the cell.
+    """
+    parts, spans, positions, offset = [], [], [], 0
+
+    def put(text):
+        nonlocal offset
+        parts.append(text)
+        offset += len(text)
+
+    def cell(span):
+        start = offset
+        spans.append(ContextSpan(span.block_id, start, start + len(span.text), span.start_char,
+                                 deepcopy(span.source_locator), len(blocks[span.block_id]["text"])))
+        put(span.text)
+        return [start, offset]
+
+    unit_range = cell(unit) if unit is not None else None
+    for fact in facts:
+        if parts:
+            put("\n")
+        columns, rows = [], []
+        for index, span in enumerate(fact["column_headers"]):
+            if index:
+                put(" / ")
+            columns.append(cell(span))
+        for span in fact["row_headers"]:
+            put(" / ")
+            rows.append(cell(span))
+        put(": ")
+        positions.append(dict(value=cell(fact["value"]), row_headers=rows, column_headers=columns, unit=unit_range))
+    return "".join(parts), spans, positions
+
+
 def get_source_context(
     retrieval: RetrievalCandidates,
     chunk_lookup: Mapping[str, dict],
@@ -259,7 +315,6 @@ def get_source_context(
     config: ContextExpansionConfig | None = None,
     context_profile_ref: str | None = None,
     human_approvals: Mapping[str, dict] | None = None,
-    include_reviewed_table_cells: bool = False,
 ) -> NodeResult[EvidenceBundle]:
     """One retrieval chunk produces one evidence item; overlapping items stay separate."""
     diagnostics = {}
@@ -324,23 +379,17 @@ def get_source_context(
             for span in spans:
                 by_page.setdefault(span.pdf_page, []).append(span)
             approval = (human_approvals or {}).get(candidate.chunk_id) if review_required else None
-            cell_ranges = []
+            cell_ranges = None
             if approval:
                 # Only the reviewed text is eligible. Adjacent extraction retains its own review status.
                 expanded, expansions, truncated = list(by_page.values()), [], False
                 context_text, context_spans = _join_context(expanded, block_lookup)
                 review_required = False
-                if include_reviewed_table_cells and (facts := anchored_table_cells(chunk, block_lookup)):
-                    exact_cells = list({(cell.start_char, cell.end_char): cell for fact in facts
-                                        for cell in [*fact["row_headers"], *fact["column_headers"], fact["value"]]}.values())
-                    cell_text, positioned = _join_context([exact_cells], block_lookup)
-                    if used_chars + len(cell_text) <= config.max_total_chars:
-                        context_text, context_spans = cell_text, positioned
-                        starts = {cell.start_char: span.context_start for cell, span in zip(exact_cells, positioned)}
-                        cell_ranges = [dict(value=starts[fact["value"].start_char],
-                                            row_headers=[starts[cell.start_char] for cell in fact["row_headers"]],
-                                            column_headers=[starts[cell.start_char] for cell in fact["column_headers"]])
-                                       for fact in facts]
+                if facts := anchored_table_cells(chunk, block_lookup):
+                    fact_text, positioned, ranges = render_table_facts(
+                        facts, block_lookup, anchored_table_unit(chunk, block_lookup))
+                    if used_chars + len(fact_text) <= config.max_total_chars:
+                        context_text, context_spans, cell_ranges = fact_text, positioned, ranges
             else:
                 expanded, expansions, truncated = [], [], False
                 for page_number, anchors in by_page.items():
@@ -375,7 +424,12 @@ def get_source_context(
             if table_context is not None and not isinstance(table_context, dict):
                 raise ValueError("표 문맥은 객체여야 합니다.")
             if chunk.get("source_span_layout") == "contiguous_original_window" and table_context:
-                table_context = {**table_context, "exact_cell_positions": cell_ranges}
+                table_context = {k: v for k, v in table_context.items() if k != "exact_cell_positions"}
+                if cell_ranges is not None:
+                    table_context["exact_cell_positions"] = cell_ranges
+                elif review_required:
+                    # Unreviewed table windows stay closed to free-text row matching.
+                    table_context["exact_cell_positions"] = []
             items.append(EvidenceItem(candidate.chunk_id, candidate.document_id,
                 candidate.document_version, candidate.rank, context_text,
                 [_source_ref(span) for span in spans], truncated, context_spans,
