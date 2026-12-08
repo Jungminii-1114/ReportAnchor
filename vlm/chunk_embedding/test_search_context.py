@@ -84,7 +84,11 @@ class SearchContextTests(unittest.TestCase):
         self.assertTrue(all('지출 / 2025년' in p and '(단위 : 백만원)' in p for p in pieces))
 
     def test_prepare_retains_raw_and_propagates_context_review(self):
-        table=record('table',json.dumps(panel_table(),ensure_ascii=False),[10,100,200,200],'table')
+        data=panel_table()
+        data['cells'][11].update(bbox_pdf_pt=[110,120,125,134],
+                                 source_ref='#/tables/0',source_cell_index=13)
+        table=record('table',json.dumps(data,ensure_ascii=False),[10,100,200,200],'table')
+        table['source_refs']=['#/tables/0']
         title=record('title','❍지출계획',[15,65,100,78])
         unit=record('unit','(단위 : 백만원)',[120,80,195,90],review=True)
         records=[table,title,unit]
@@ -107,6 +111,7 @@ class SearchContextTests(unittest.TestCase):
             self.assertEqual((out/'source_records.jsonl').read_bytes(),raw)
             chunks=[c for c in search.read(out/'chunks.jsonl') if 'table' in c['source_record_ids']]
             self.assertTrue(chunks)
+            blocks_by_id={b['block_id']:b for b in search.read(out/'blocks.jsonl')}
             for c in chunks:
                 self.assertTrue(c['review_required'])
                 self.assertIn('unit',c['source_record_ids'])
@@ -114,6 +119,41 @@ class SearchContextTests(unittest.TestCase):
                 self.assertEqual(c['search_projection']['table_context_record_ids']['unit'],'unit')
                 self.assertIn('(단위 : 백만원)',c['search_text'])
                 self.assertIn('❍지출계획',c['search_text'])
+                ctx=c['table_context']
+                self.assertEqual(c['table_id'],ctx['table_id'])
+                self.assertEqual(ctx['source_record']['block_id'],'table')
+                self.assertEqual(ctx['unit'],'백만원')
+                self.assertEqual(ctx['title'],'❍지출계획')
+                spans=c['source_spans']
+                self.assertEqual(c['text'],'\n'.join(
+                    blocks_by_id[s['block_id']]['text'][s['start_char']:s['end_char']] for s in spans))
+            right=next(c for c in chunks if '운영비: 350' in c['search_text'])
+            [cell]=right['table_context']['cells']
+            self.assertEqual(cell['value'],'350')
+            self.assertEqual(cell['row_header_path'],['운영비'])
+            self.assertEqual(cell['column_header_path'],['2025년'])
+            self.assertEqual(cell['source_cell']['json_pointer'],'/cells/11')
+            self.assertEqual(cell['source_cell']['source_cell_index'],13)
+            self.assertEqual(cell['source_cell']['bbox_pdf_pt'],[110,120,125,134])
+
+    def test_table_facts_are_scoped_to_each_length_split(self):
+        data={'cells':[dict(rows=[0,1],columns=[1,2],header=True,text='2025년')]}
+        for row in range(1,21):
+            data['cells'].extend([
+                dict(rows=[row,row+1],columns=[0,1],text=f'항목 {row}'),
+                dict(rows=[row,row+1],columns=[1,2],text=str(100+row)),
+            ])
+        [unit]=search.readable_units(data)
+        table=record('table',json.dumps(data),[10,100,200,200],'table')
+        pieces=search.paragraphs(unit,80)
+        self.assertGreater(len(pieces),1)
+        exported=[]
+        for piece in pieces:
+            ctx=search.projected_table_context(table,unit,piece,'primary','table',{})
+            for cell in ctx['cells']:
+                self.assertIn(f"{cell['row_header_path'][0]}: {cell['value']}",piece.splitlines())
+                exported.append(cell['value'])
+        self.assertEqual(exported,[str(n) for n in range(101,121)])
 
 
 if __name__=='__main__':

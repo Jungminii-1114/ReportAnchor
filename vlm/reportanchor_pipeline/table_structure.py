@@ -8,7 +8,7 @@ from copy import deepcopy
 
 from selection_policy import source_canonical, to_box, coverage, audit_source_table
 
-VERSION = 'pdf-ruling-lines-v1'
+VERSION = 'pdf-ruling-lines-v3-prove-wrapped-source-cells'
 
 
 def _axis(values, tolerance=.75):
@@ -85,6 +85,99 @@ def _reconstruct(table, obj, page):
     return dict(num_rows=len(ys)-1, num_cols=len(xs)-1, table_cells=cells, grid=grid)
 
 
+def _ruling_segments(page):
+    """Keep even short / dashed vector rules, not just find_tables' solid lines."""
+    segments = []
+    for path in page.get_drawings():
+        for item in path['items']:
+            if item[0] == 'l':
+                segments.append((tuple(item[1]), tuple(item[2])))
+            elif item[0] == 're':
+                b = item[1]
+                corners = [(b.x0,b.y0),(b.x1,b.y0),(b.x1,b.y1),(b.x0,b.y1)]
+                segments.extend(zip(corners, corners[1:]+corners[:1]))
+    return segments
+
+
+def _covered(intervals, start, end, tolerance=.8):
+    cursor = start
+    for a,b in sorted(intervals):
+        if b < cursor: continue
+        if a > cursor + tolerance: return False
+        cursor = max(cursor,b)
+    return cursor >= end-tolerance
+
+
+def _proves_wrapped_cells(original, candidate, page):
+    """Allow row reduction only within fully ruled, character-conserving cells.
+
+    Every original cell maps to exactly one physical cell in the same columns.
+    All four physical edges must be explicit solid rules. Any internal vector
+    separator (including short dotted segments) prevents merging. Missing drawing
+    evidence fails closed. This does not validate the meaning of a table.
+    """
+    try:
+        if candidate['num_cols'] != original['num_cols']:
+            return False
+        cells = candidate['table_cells']
+        # A single large body cell is also how implicit semantic rows can be
+        # accidentally collapsed. Require a repeated, regular ruled body grid.
+        body_rows = sorted({(c['start_row_offset_idx'],c['end_row_offset_idx'])
+                            for c in cells if not c.get('column_header')})
+        if len(body_rows)<3 or any(b-a!=1 for a,b in body_rows):
+            return False
+        heights = [to_box({'bbox':c['bbox']},page.rect.height)[3]-
+                   to_box({'bbox':c['bbox']},page.rect.height)[1]
+                   for c in cells if not c.get('column_header')]
+        if min(heights)<=0 or max(heights)>min(heights)*1.15:
+            return False
+        owners = [[] for _ in cells]
+        for source in original['table_cells']:
+            b = to_box({'bbox':source['bbox']},page.rect.height)
+            matches = []
+            for i,c in enumerate(cells):
+                v = to_box({'bbox':c['bbox']},page.rect.height)
+                if (source['start_col_offset_idx']==c['start_col_offset_idx']
+                        and source['end_col_offset_idx']==c['end_col_offset_idx']
+                        and b[0]>=v[0]-1 and b[1]>=v[1]-1
+                        and b[2]<=v[2]+1 and b[3]<=v[3]+1):
+                    matches.append(i)
+            if len(matches)!=1: return False
+            owners[matches[0]].append(source)
+        segments = _ruling_segments(page)
+        merged = 0
+        for c,source in zip(cells,owners):
+            if not source: return False
+            source.sort(key=lambda x:(x['start_row_offset_idx'],x['start_col_offset_idx']))
+            if source_canonical(''.join(x.get('text','') for x in source)) != source_canonical(c['text']):
+                return False
+            if len(source)==1: continue
+            if any(bool(x.get('column_header')) != bool(c.get('column_header')) for x in source):
+                return False
+            merged += 1
+            x0,y0,x1,y1=to_box({'bbox':c['bbox']},page.rect.height)
+            edges=[[],[],[],[]]
+            for (a,b),(u,v) in segments:
+                if abs(b-v)<.25:
+                    left,right=sorted((a,u)); overlap=min(right,x1)-max(left,x0)
+                    if overlap<=.5: continue
+                    if y0+.8 < b < y1-.8: return False
+                    if abs(b-y0)<=.8: edges[0].append((left,right))
+                    if abs(b-y1)<=.8: edges[1].append((left,right))
+                elif abs(a-u)<.25:
+                    top,bottom=sorted((b,v)); overlap=min(bottom,y1)-max(top,y0)
+                    if overlap<=.5: continue
+                    if x0+.8 < a < x1-.8: return False
+                    if abs(a-x0)<=.8: edges[2].append((top,bottom))
+                    if abs(a-x1)<=.8: edges[3].append((top,bottom))
+            if not all(_covered(e,start,end) for e,start,end in
+                       [(edges[0],x0,x1),(edges[1],x0,x1),(edges[2],y0,y1),(edges[3],y0,y1)]):
+                return False
+        return merged>0
+    except (KeyError,AttributeError,TypeError,ValueError):
+        return False
+
+
 def prepare_tables(raw, page):
     """Return separate table alternatives and reasons; fail closed per table."""
     results = []
@@ -106,13 +199,25 @@ def prepare_tables(raw, page):
             if len(matches) != 1:
                 raise ValueError(discovery_error or 'no_unique_matching_ruling_table')
             data = _reconstruct(matches[0], obj, page)
-            if _signature(data) == _signature(obj['data']):
+            original_data=obj['data']
+            if (data['num_rows'] < original_data['num_rows']
+                    or data['num_cols'] < original_data['num_cols']) and not _proves_wrapped_cells(original_data,data,page):
+                # Solid PDF rules may omit dotted/implicit body separators.
+                # Character inventory equality cannot justify merging source rows.
+                item.update(status='original_preserved_unverified',
+                            original_shape=[original_data['num_rows'],original_data['num_cols']],
+                            declined_shape=[data['num_rows'],data['num_cols']],
+                            reconstruction_declined='would_coarsen_existing_source_rows_or_columns')
+                data=deepcopy(original_data)
+            elif _signature(data) == _signature(obj['data']):
                 item['status'] = 'unchanged'
             else:
                 item.update(status='reconstructed_unverified', corrected_data=data,
                             original_shape=[obj['data']['num_rows'], obj['data']['num_cols']],
                             corrected_shape=[data['num_rows'], data['num_cols']],
                             method='pdf_ruling_lines_and_native_word_centers',
+                            row_reduction_evidence=('closed_physical_cells_without_internal_rules'
+                                if data['num_rows'] < original_data['num_rows'] else None),
                             content_check='normalized_character_inventory_equal')
             candidate = deepcopy(obj)
             candidate['data'] = data
@@ -135,10 +240,12 @@ def apply_table_routing(decision, checks):
             continue
         region['evidence']['table_structure'] = {k: v for k, v in check.items() if k not in ('corrected_data', 'source_audit')}
         # Reconstruction never bypasses a source check or grants RAG approval.
-        if check['status'] == 'reconstructed_unverified' and not check['issues']:
+        if check['status'] in {'reconstructed_unverified','original_preserved_unverified'} and not check['issues']:
             region['evidence']['reconstructed_source_audit'] = check['source_audit']
             region['decision'] = 'parser_only'
-            region['reason'] = ['ruling_grid_reconstructed_with_native_text_agreement']
+            region['reason'] = [('original_source_grid_preserved_with_native_text_agreement'
+                                 if check['status']=='original_preserved_unverified' else
+                                 'ruling_grid_reconstructed_with_native_text_agreement')]
         elif check['status'] == 'review_required' or check['issues']:
             region['decision'] = 'review_required'
             region['reason'] = list(dict.fromkeys(region['reason'] + ['ruling_grid_or_source_requires_review']))

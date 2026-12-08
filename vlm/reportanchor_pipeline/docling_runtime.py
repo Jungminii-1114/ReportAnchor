@@ -1,9 +1,11 @@
 """Supervise Docling workers; never load Docling or torch in the parent process."""
 import json
 import copy
+import os
 from pathlib import Path
 import subprocess
 import time
+import uuid
 
 
 def valid_cache(path, page):
@@ -53,12 +55,15 @@ class DoclingRunner:
             cmd.append('--no-quantize')
         return cmd
 
-    def launch(self, extra):
+    def launch(self, extra, job_token=None):
         self.folder = self.logs / ('session_' + str(time.time_ns()))
         self.folder.mkdir()
         self.handles = [(self.folder/name).open('wb') for name in ('stdout.log', 'stderr.log')]
         try:
-            self.process = subprocess.Popen(self.command()+extra, stdin=subprocess.PIPE,
+            env = os.environ.copy()
+            if job_token:
+                env['REPORTANCHOR_DOCLING_JOB_TOKEN'] = job_token
+            self.process = subprocess.Popen(self.command()+extra, stdin=subprocess.PIPE, env=env,
                 stdout=self.handles[0], stderr=self.handles[1])
         except BaseException:
             self.close()
@@ -164,6 +169,13 @@ class DoclingRunner:
         self.record(event='backend_fallback_committed', **self.last_report)
         return self.last_report
 
+    def cache_committed_by_job(self, data, page, job_token):
+        """A launcher PID need not equal the actual Windows worker PID."""
+        runtime = data.get('_reportanchor_runtime', {})
+        return (runtime.get('job_token') == job_token
+                and runtime.get('page') == page
+                and runtime.get('pdf_backend') == self.pdf_backend)
+
     def _ensure_backend(self, pdf, page, dest):
         dest = Path(dest).resolve()
         if valid_cache(dest, page):
@@ -171,10 +183,11 @@ class DoclingRunner:
             return self.last_report
         for attempt in range(self.retries+1):
             started = time.monotonic()
+            job_token = uuid.uuid4().hex
             try:
                 if self.mode == 'isolated':
                     self.close()
-                    self.launch(['--pdf', str(pdf), '--page', str(page), '--dest', str(dest)])
+                    self.launch(['--pdf', str(pdf), '--page', str(page), '--dest', str(dest)], job_token)
                     try:
                         code = self.process.wait(timeout=self.timeout)
                     except subprocess.TimeoutExpired:
@@ -185,7 +198,7 @@ class DoclingRunner:
                     committed = False
                     if valid_cache(dest, page):
                         data = json.loads(dest.read_text(encoding='utf-8'))
-                        committed = data.get('_reportanchor_runtime',{}).get('worker_pid') == self.process.pid
+                        committed = self.cache_committed_by_job(data, page, job_token)
                     if code and not committed:
                         raise RuntimeError('Docling worker exited: '+json.dumps(info))
                     warning = info if code else None
@@ -200,7 +213,7 @@ class DoclingRunner:
                     job_id = str(time.time_ns())
                     receipt = self.folder / ('result_'+job_id+'.json')
                     job = {'pdf': str(pdf), 'page': page, 'dest': str(dest),
-                           'job_id': job_id, 'receipt': str(receipt)}
+                           'job_id': job_id, 'receipt': str(receipt), 'job_token': job_token}
                     self.process.stdin.write((json.dumps(job)+'\n').encode('utf-8'))
                     self.process.stdin.flush()
                     reply = self.wait_file(receipt, time.monotonic()+self.timeout)
@@ -224,7 +237,7 @@ class DoclingRunner:
                 # shutdown warning, rather than converting it a second time.
                 if self.process and self.process.poll() is not None and valid_cache(dest, page):
                     data = json.loads(dest.read_text(encoding='utf-8'))
-                    if data.get('_reportanchor_runtime',{}).get('worker_pid') == self.process.pid:
+                    if self.cache_committed_by_job(data, page, job_token):
                         self.last_report = {'status': 'committed', 'page': page, 'mode': self.mode,
                             'pdf_backend':self.pdf_backend,
                             'attempt': attempt+1, 'seconds': round(time.monotonic()-started,3),

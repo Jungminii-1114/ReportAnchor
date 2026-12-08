@@ -113,6 +113,8 @@ def convert_page(converter, job, args, event):
     data['_reportanchor_runtime'] = {'profile': 'no_quantize' if args.no_quantize else 'baseline',
         'pdf_backend': args.pdf_backend,
         'threads': args.threads, 'worker_pid': os.getpid(),
+        'page': page,
+        'job_token': job.get('job_token') or os.environ.get('REPORTANCHOR_DOCLING_JOB_TOKEN'),
         'conversion_seconds': round(time.monotonic()-started, 3)}
     event('cache_commit_start', page=page)
     save(dest, data)

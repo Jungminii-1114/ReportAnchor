@@ -2,10 +2,10 @@
 
 import collections, math, re, statistics
 from region_recovery import find_uncovered_text
-from text_crop import repair_bottom_edge, repair_text_crop
+from text_crop import repair_bottom_edge, repair_text_crop, repair_top_edge
 from mixed_page_recovery import embedded_visual_candidates
 
-POLICY_VERSION = "source-evidence-policy-revision-11"
+POLICY_VERSION = "source-evidence-policy-revision-16"
 
 ACTIVE = {"vlm_candidate", "review_required"}
 
@@ -68,6 +68,28 @@ def merge_contained_recovery(regions):
     root=byid[root['merged_into_region_id']]
    child['merged_into_region_id']=root['region_id']
    child['evidence']['merged_into_region_id']=root['region_id']
+
+def merge_contained_mixed_visuals(regions):
+ """One full embedded-image route supersedes a fully contained panel route.
+
+ Tables, partial overlaps, masked content and independent transcriptions stay
+ separate. Regions and prior results remain in the saved document for tracing.
+ """
+ parents=[r for r in regions if r['kind']=='mixed_visual_recovery' and r['decision'] in ACTIVE]
+ for parent in parents:
+  for child in regions:
+   if child is parent or child['decision'] not in ACTIVE or child['kind'] not in {
+       'visual_numeric_panel','quantitative_picture','metric'}:continue
+   if not contains(parent['target_bbox'],child['target_bbox']) or not contains(parent['input_bbox'],child['input_bbox']):continue
+   masks=parent.get('context_masks',[])+parent.get('separate_text_regions',[])
+   if any(inter(child['input_bbox'],m['bbox'])>0 for m in masks):continue
+   child['decision']='merged_into_parent';child['merged_into_region_id']=parent['region_id']
+   child['reason'].append('whole_embedded_image_contains_target_and_full_input')
+   child['evidence']['merged_into_region_id']=parent['region_id']
+   parent['evidence'].setdefault('merged_visual_candidates',[]).append({
+      'region_id':child['region_id'],'target_bbox':child['target_bbox'],
+      'input_bbox':child['input_bbox'],'reason':'full_geometric_coverage_not_semantic_approval'})
+
 
 def to_box(p,h):
  b=p['bbox'];return [b['l'],h-b['t'],b['r'],h-b['b']] if b.get('coord_origin')=='BOTTOMLEFT' else [b['l'],b['t'],b['r'],b['b']]
@@ -240,6 +262,24 @@ def select_source_policy(raw,native,page):
   if not pred:pred=[p for a in obj.get('annotations',[]) if a.get('kind')=='classification' for p in a.get('predicted_classes',a.get('predictions',[]))]
   top=max(pred,key=lambda p:p.get('confidence',0),default={});label=top.get('class_name',top.get('predicted_class'));conf=top.get('confidence',0)
   if any(coverage(x['bbox'],r['target_bbox'])>.9 for r in regions):continue
+  if timeline:
+   row_regions=[r for r in regions if r['kind']=='timeline_band']
+   inside_timeline=[t for t in texts if coverage(t['bbox'],x['bbox'])>.8
+                    and t['label'] not in {'section_header','caption'}]
+   routed={ref for r in row_regions for ref in r['source_refs']}
+   if row_regions and len(inside_timeline)>=6 and all(t['ref'] in routed for t in inside_timeline):
+    first=min(row_regions,key=lambda r:r['target_bbox'][1])
+    headings=[t for t in texts if t['label'] in {'section_header','caption'}
+              and same_x(t['bbox'],first['target_bbox'])
+              and 0<=first['target_bbox'][1]-t['bbox'][3]<=max(80,4*line)]
+    first.setdefault('timeline_context_candidates',[]).extend(
+        {'source_ref':t['ref'],'text':t['text'],'bbox':t['bbox'],
+         'semantic_link':'timeline_heading_candidate_unverified'} for t in headings)
+    for row in row_regions:
+     if inter(row['target_bbox'],x['bbox'])<=0:continue
+     row['evidence'].setdefault('covered_picture_refs',[]).append(x['ref'])
+     row['evidence']['timeline_picture_route']='recognized_content_routed_to_rows_unverified'
+    continue
   inside=[t for t in texts if coverage(t['bbox'],x['bbox'])>.8]
   visual_mass=sum(v.get('confidence',0) for v in pred if v.get('class_name',v.get('predicted_class')) in VISUAL)
   distinct_labels={source_canonical(t['text']) for t in inside if len(source_canonical(t['text']))>=2 and re.search(r'[A-Za-z가-힣]',t['text'])}
@@ -272,7 +312,40 @@ def select_source_policy(raw,native,page):
   for t in anchors:
    b=t['bbox'];neighbors=[u for u in outside if u is not t and not number_token(u['text']) and same_x(u['bbox'],b) and max(0,u['bbox'][1]-b[3],b[1]-u['bbox'][3])<=max(24,(b[3]-b[1])*.7)]
    label=min(neighbors,key=lambda u:max(0,u['bbox'][1]-b[3],b[1]-u['bbox'][3]),default=None)
-   add(union([b,label['bbox']]) if label else b,'metric','review_required','prominent_value_label_link_not_verified',[t['ref']]+([label['ref']] if label else []))
+   # Keep the neighboring description, not only the closest label. Scope the
+   # expansion between same-row value anchors so unrelated metrics stay apart.
+   peers=[a for a in anchors if a is not t and abs(center(a['bbox'])[1]-center(b)[1]) <= max(b[3]-b[1],a['bbox'][3]-a['bbox'][1])]
+   left=max([0]+[(a['bbox'][2]+b[0])/2 for a in peers if a['bbox'][2]<b[0]])
+   right=min([w]+[(b[2]+a['bbox'][0])/2 for a in peers if a['bbox'][0]>b[2]])
+   bottom=min(h,b[3]+max(60,1.7*(b[3]-b[1])))
+   below=[r['input_bbox'][1]-4 for r in regions
+          if r['kind']!='metric' and r['input_bbox'][1]>=b[3]
+          and min(right,r['input_bbox'][2])>max(left,r['input_bbox'][0])]
+   bottom=min([bottom]+below)
+   descriptions=[u for u in outside if u is not t and not number_token(u['text'])
+                 and left<=u['bbox'][0] and u['bbox'][2]<=right
+                 and b[3]<=u['bbox'][1]<=bottom and u['bbox'][3]<=bottom
+                 and max(0,min(u['bbox'][2],b[2])-max(u['bbox'][0],b[0]))>0]
+   has_followup_description=(label is not None and label['bbox'][1]>=b[3]
+                             and any(u['ref']!=label['ref'] for u in descriptions))
+   if not has_followup_description:descriptions=[]
+   linked=list({u['ref']:u for u in ([label] if label else [])+descriptions}.values())
+   metric=add(union([b]+[u['bbox'] for u in linked]),'metric','review_required',
+              'prominent_value_label_link_not_verified',[t['ref']]+[u['ref'] for u in linked],
+              {'metric_panel_scope':[left,b[1],right,bottom],
+               'description_source_refs':[u['ref'] for u in descriptions]})
+   if has_followup_description:
+    # Reserve a bounded description strip even where OCR missed the rest of a
+    # line. Neighbor values define barriers; no wording/page IDs are assumed.
+    reach=max(70,2*(b[2]-b[0]))
+    metric['target_bbox']=[max(left,center(b)[0]-reach),metric['target_bbox'][1],
+                           min(right,center(b)[0]+reach),max(metric['target_bbox'][3],bottom)]
+    metric['input_bbox']=pad(metric['target_bbox'],4,w,h)
+    metric['evidence']['description_guard_is_not_text_completeness_proof']=True
+    # A raster line can continue beyond the OCR box. Inspect the actual edge,
+    # bounded by other classified regions and page margins.
+    repair_bottom_edge(page,metric,[r for r in regions if r is not metric],
+                       [u['bbox'] for u in items if u['kind']=='texts' and u['label'] in {'page_header','page_footer'}])
  # Recover context from aligned source raster strips for diagrams, not full-page scans.
  raster_groups=[]
  raster_boxes=sorted([list(i['bbox']) for i in page.get_image_info() if i['bbox'][2]-i['bbox'][0]>=.15*w],key=lambda b:(round(b[0]),b[1]))
@@ -298,7 +371,8 @@ def select_source_policy(raw,native,page):
  if not native_available:
   try:
    recovery,audit=find_uncovered_text(page,[t['bbox'] for t in texts],
-                                     [r['input_bbox'] for r in regions])
+                                     [r['input_bbox'] for r in regions], text_records=texts,
+                                     table_boxes=[r['input_bbox'] for r in regions if r['kind']=='table'])
    text_policy['raster_coverage_audit']=audit
    for candidate in recovery:
     b=candidate['bbox']; bw=b[2]-b[0]
@@ -310,6 +384,11 @@ def select_source_policy(raw,native,page):
      continue
     column=[t for t in texts if t['bbox'][2]-t['bbox'][0]<=1.4*bw
             and min(b[2],t['bbox'][2])-max(b[0],t['bbox'][0])>=.55*min(bw,t['bbox'][2]-t['bbox'][0])]
+    if (candidate.get('recognized_ocr_block_requires_pixel_review')
+        or candidate.get('single_line_table_note_requires_review')):
+     # Recheck the recognized paragraph itself, without pulling unrelated OCR
+     # noise or another distant paragraph from the same x coordinate.
+     column=[t for t in column if inter(t['bbox'],b)>0]
     target=pad(union([b]+[t['bbox'] for t in column]),5,w,h)
     # Avoid pulling an already classified photo/diagram into a text recovery crop.
     if any(coverage(target,r['input_bbox'])>.15 for r in regions):
@@ -334,6 +413,7 @@ def select_source_policy(raw,native,page):
  for r in regions:
   if r['kind']=='raster_text_recovery' and r['decision'] in ACTIVE:
    repair_text_crop(r,texts,blockers,w,h,pixel_blocks=pixel_blocks)
+   repair_top_edge(page,r,blockers,margins)
    repair_bottom_edge(page,r,blockers,margins)
  # Repaired inputs may differ by a few points of safety padding. Preserve the
  # smaller input's entire pixels before the strict containment merge below.
@@ -415,6 +495,7 @@ def select_source_policy(raw,native,page):
  for r in regions:
   linked=[byref[ref]['obj'] for ref in r['source_refs'] if ref in byref];explicit={c['$ref'] for o in linked for key in ['captions','footnotes'] for c in o.get(key,[]) if '$ref' in c}
   ctx=[{'source_ref':t['ref'],'text':t['text'],'bbox':t['bbox'],'semantic_link':'explicit_reference_unverified'} for t in texts if t['ref'] in explicit]
+  ctx += r.get('timeline_context_candidates',[])
   if r['kind'] in {'diagram','dated_timeline_figure','visual_numeric_panel','quantitative_picture'} and r['decision'] in ACTIVE:
    base=r['input_bbox'];headings=[t for t in texts if t['label'] in {'section_header','caption'} and same_x(t['bbox'],base) and base[0]<=center(t['bbox'])[0]<=base[2] and -max(35,2*line)<=base[1]-t['bbox'][3]<=max(16,min(40,2*line)) and t['bbox'][1]<=base[1]+4 and coverage(t['bbox'],base)<.95]
    if headings:
@@ -432,6 +513,7 @@ def select_source_policy(raw,native,page):
   if ctx:
    r['input_bbox']=pad(union([r['target_bbox']]+[c['bbox'] for c in ctx]),4,w,h) if r['kind']=='table' else pad(union([r['input_bbox']]+[c['bbox'] for c in ctx]),2,w,h)
   r.update(doc_id=native['doc_id'],version_sha256=native['version_sha256'],pdf_page=pn,rule_version=POLICY_VERSION,source_locator={'type':'pdf_page_bbox','pdf_page':pn,'bbox':r['target_bbox'],'units':'pt','coordinate_space':'pymupdf_unrotated_page'},next_action='targeted_ocr_then_reassess' if r['decision']=='ocr_candidate' else 'use_existing_source_candidate' if r['decision']=='parser_only' else 'preserve_source_no_vlm' if r['decision']=='exclude_vlm' else 'supplement_candidate' if r['decision'] in ACTIVE else 'review_unknown_do_not_mark_success')
+ merge_contained_mixed_visuals(regions)
  for r in regions:
   if r['decision']=='merged_into_parent':r['next_action']='reuse_parent_supplement_without_another_model_call'
  return {'pdf_page':pn,'page_size':[w,h],'regions':regions,'table_audits':table_audits,'text_policy':text_policy,'page_completeness':'unverified','unknown_source_content':'cannot_be_proved_absent_by_ocr_alone'}

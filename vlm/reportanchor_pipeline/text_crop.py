@@ -82,6 +82,75 @@ def repair_bottom_edge(page, region, blockers, margins):
     region['reason'].append('expanded_to_include_bottom_line_visible_in_source_pixels')
 
 
+def repair_top_edge(page, region, blockers, margins):
+    """Recover an adjacent first text line that OCR did not provide at all.
+
+    Only a narrow source-pixel strip is inspected. Comparable glyph bands must
+    exist both above and below the current edge in the same column. This does
+    not infer a word or claim that the resulting crop is semantically complete.
+    """
+    import numpy as np
+    import pymupdf
+    from scipy import ndimage
+
+    original = list(region['input_bbox'])
+    edge = original[1]
+    strip = pymupdf.Rect(original[0], edge-24, original[2], edge+24) & page.rect
+    if strip.is_empty or page.rotation or page.cropbox.x0 or page.cropbox.y0:
+        return
+    scale = 2
+    pix = page.get_pixmap(matrix=pymupdf.Matrix(scale,scale), clip=strip,
+                         colorspace=pymupdf.csGRAY, alpha=False)
+    gray = np.frombuffer(pix.samples,dtype=np.uint8).reshape(pix.height,pix.width)
+    if np.median(gray) < 128:
+        background = ndimage.minimum_filter(gray,size=9)
+        ink = (gray > 155) & (gray.astype(np.int16)-background > 40)
+    else:
+        background = ndimage.maximum_filter(gray,size=9)
+        ink = (gray < 210) & (background.astype(np.int16)-gray > 30)
+    excluded = [r['input_bbox'] for r in blockers]+margins+[
+        m['bbox'] for m in region.get('context_masks',[])]
+    for b in excluded:
+        x0,y0,x1,y1 = (pymupdf.Rect(b)*pymupdf.Matrix(scale,scale)).irect
+        x0,x1=max(0,x0-pix.x),min(pix.width,x1-pix.x)
+        y0,y1=max(0,y0-pix.y),min(pix.height,y1-pix.y)
+        if x0<x1 and y0<y1: ink[y0:y1,x0:x1]=False
+    rows = ink.sum(axis=1) >= 6*scale
+    rows[1:-1] |= rows[:-2] & rows[2:]
+    bands=[]
+    for (run,) in ndimage.find_objects(ndimage.label(rows)[0]):
+        top,bottom=(run.start+pix.y)/scale,(run.stop+pix.y)/scale
+        if not 2.5 <= bottom-top <= 16: continue
+        ys,xs=np.nonzero(ink[run])
+        if np.unique(xs).size < 24*scale: continue
+        if xs.size >= .65*(run.stop-run.start)*(xs.max()-xs.min()+1): continue
+        bands.append([(xs.min()+pix.x)/scale,top,(xs.max()+pix.x+1)/scale,bottom])
+    above=[b for b in bands if b[1]<edge and b[3]>=edge-16]
+    below=[b for b in bands if b[1]>=edge and b[1]<=edge+20]
+    if not above or not below: return
+    first=min(below,key=lambda b:b[1]); last=max(above,key=lambda b:b[3])
+    a,b=last[3]-last[1],first[3]-first[1]
+    common=max(0,min(last[2],first[2])-max(last[0],first[0]))
+    if (min(a,b)<.5*max(a,b) or first[1]-last[3]>max(12,2*max(a,b))
+            or common<.55*min(last[2]-last[0],first[2]-first[0])): return
+    proposed=[original[0],max(0,last[1]-3),original[2],original[3]]
+    blocked=[r['region_id'] for r in blockers
+             if _intersection(proposed,r['input_bbox'])>_intersection(original,r['input_bbox'])+.01]
+    if any(_intersection(proposed,m)>_intersection(original,m)+.01 for m in margins):
+        blocked.append('page_header_or_footer')
+    region['evidence']['top_edge_pixel_check']={
+        'original_input_bbox':original,'proposed_input_bbox':proposed,
+        'adjacent_line_boxes':[last,first],'blocked_by':blocked,
+        'semantic_accuracy':'unverified'}
+    if blocked:
+        region['reason'].append('top_text_boundary_conflict_requires_review')
+        return
+    region['input_bbox']=proposed
+    region['target_bbox']=[region['target_bbox'][0],min(region['target_bbox'][1],proposed[1]),
+                           region['target_bbox'][2],region['target_bbox'][3]]
+    region['reason'].append('expanded_to_include_top_line_visible_in_source_pixels')
+
+
 def repair_text_crop(region, texts, blockers, width, height, margin=10, pixel_blocks=()):
     """Expand only clipped body inputs, retaining all participating source refs.
 
