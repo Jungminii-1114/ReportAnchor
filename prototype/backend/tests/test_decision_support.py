@@ -8,7 +8,8 @@ from fastapi.testclient import TestClient
 from ollama_fake import API_KEY, BASE, FakeOllama, make_pdf, run_query, wait_job
 from reportanchor.app import create_app
 from reportanchor.config import Settings
-from reportanchor.decision_support import analyze, augment, parse, route_hint
+from reportanchor.decision_support import (BudgetRequest, Decision, analyze, augment, candidates, decide, parse,
+                                           route_hint)
 from reportanchor.public_view import compose_text
 from rag.llm.zoro import Choice, ZoroClient, ZoroError
 
@@ -113,10 +114,13 @@ def test_budget_pilot_routes_with_real_workspace_and_checks_source_and_boundary(
     zoro = ZoroClient("http://127.0.0.1:30001", "zoro", "fixture")
     requests = []
     fail = False
+    weak = False
     revoke_during_choice = False
 
     def choose(state, question, actions):
         requests.append((state, actions))
+        if weak:
+            return Choice("freeze", {"freeze": 0.4, "request_details": 0.35, "maintain": 0.25})
         if revoke_during_choice:
             workspace = app.state.ra.rag.workspace
             with workspace.lock:
@@ -168,6 +172,24 @@ def test_budget_pilot_routes_with_real_workspace_and_checks_source_and_boundary(
                                   document_ids=[public_id])
         assert both_eligible["thread_status"] == "complete"
         assert list(requests[-1][1]) == ["maintain", "freeze", "request_details"]
+        codes = [notice["code"] for notice in both_eligible["answer"]["notices"]]
+        assert "decision_low_confidence" not in codes and "decision_rule" not in codes
+
+        # 두 가정이 모두 조건을 넘으면 후보가 세부 내역 요청 하나뿐이라 모델을 부르지 않는다.
+        calls = len(requests)
+        none_eligible = run_query(client, question=QUESTION.replace("4,550백만원", "4,500백만원"),
+                                  document_ids=[public_id])
+        assert none_eligible["thread_status"] == "complete" and len(requests) == calls
+        assert "decision_rule" in [notice["code"] for notice in none_eligible["answer"]["notices"]]
+        assert "세부 내역을 먼저 요청" in none_eligible["summary_text"]
+
+        weak = True
+        hesitant = run_query(client, question=QUESTION.replace("4,550백만원", "5,000백만원"),
+                             document_ids=[public_id])
+        weak = False
+        assert hesitant["thread_status"] == "complete"
+        low = [n for n in hesitant["answer"]["notices"] if n["code"] == "decision_low_confidence"]
+        assert len(low) == 1 and "세부 내역 요청" in low[0]["text"] and "동결안" in low[0]["text"]
 
         fail = True
         fallback = run_query(client, question="의사결정: " + QUESTION, document_ids=[public_id])
@@ -220,3 +242,40 @@ def test_bound_check_keeps_normal_routing_when_pilot_is_on(routed_budget_app):
         result = run_query(client, question="2025년 경상운영비가 상한 5,000백만원 이하야?", document_ids=[document_id])
         assert result["route"] != "decision_support"
         assert ollama.kinds(start)[:1] == ["N-10"]
+
+
+def budget(limit, operator="<="):
+    return BudgetRequest("경상운영비", (2024, 2025), Decimal(limit), "백만원", operator)
+
+
+AMOUNTS = {2024: Decimal("4532"), 2025: Decimal("4566")}
+
+
+@pytest.mark.parametrize(("limit", "operator", "offered"), [
+    ("4500", "<=", ["request_details"]),
+    ("4550", "<=", ["freeze", "request_details"]),
+    ("5000", "<=", ["maintain", "freeze", "request_details"]),
+    ("4550", ">=", ["maintain", "request_details"]),
+    ("4600", ">=", ["request_details"]),
+])
+def test_hold_is_never_a_model_candidate(limit, operator, offered):
+    allowed, _ = candidates(AMOUNTS, budget(limit, operator))
+    assert list(allowed) == offered
+
+
+def test_single_candidate_is_decided_by_rule_without_the_model():
+    allowed, _ = candidates(AMOUNTS, budget("4500"))
+    decision = decide(None, {}, allowed)
+    assert decision == Decision("request_details", "rule") and not decision.low_confidence
+    with pytest.raises(ZoroError):
+        decide(None, {}, candidates(AMOUNTS, budget("4550"))[0])
+
+
+@pytest.mark.parametrize(("probabilities", "low"), [
+    ({"freeze": 0.64, "request_details": 0.36}, False),
+    ({"freeze": 0.49, "request_details": 0.26, "maintain": 0.25}, True),  # 최고 확률 0.5 미만
+    ({"maintain": 0.55, "freeze": 0.46}, True),  # 1·2위 차 0.1 미만
+    ({"freeze": 1.0}, False),
+])
+def test_low_confidence_marks_weak_model_choices(probabilities, low):
+    assert Decision("freeze", "model", probabilities).low_confidence is low

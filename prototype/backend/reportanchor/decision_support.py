@@ -43,14 +43,19 @@ ACTIONS = {
     "maintain": "최근 예산 수준 유지안을 우선 검토하고 실행 가능성을 확인",
     "freeze": "기준 연도 예산 수준 동결안을 우선 검토하고 실행 가능성을 확인",
     "request_details": "필수 운영비와 조정 가능한 비용의 세부 내역을 요청",
-    "hold": "추가 사실이나 사업 기준을 확인하기까지 대안 선택을 보류",
 }
 NEXT_STEP = {
     "maintain": "최근 예산 수준 유지안을 먼저 검토해 보세요. 필수 운영비와 배정 가능 재원을 확인해 주세요.",
     "freeze": "기준 연도 예산 수준 동결안을 먼저 검토해 보세요. 동결이 필수 운영에 미치는 영향을 확인해 주세요.",
     "request_details": "필수 운영비와 조정 가능한 비용의 세부 내역을 먼저 요청해 보세요.",
-    "hold": "추가 근거가 확보될 때까지 대안 선택을 보류해 주세요.",
 }
+LABELS = {"maintain": "최근 예산 수준 유지안", "freeze": "기준 연도 예산 수준 동결안",
+          "request_details": "세부 내역 요청"}
+# 보류는 모델이 고르는 행동이 아니다. 근거·질문·상태·모델 문제를 코드가 아래 사유로 기록하고 안내한다.
+HOLD_REASONS = ("evidence_unconfirmed", "request_incomplete", "state_changed", "model_unavailable")
+# 모델 판단이 약한 기준(초안). 라벨 세트로 다시 맞춘다. 해당하면 제안을 보이되 근거가 약하다고 알린다.
+LOW_CONFIDENCE_TOP = 0.5
+LOW_CONFIDENCE_MARGIN = 0.1
 
 
 @dataclass(frozen=True)
@@ -211,11 +216,35 @@ def candidates(amounts: dict[int, Decimal], request: BudgetRequest) -> tuple[dic
             allowed[action] = ACTIONS[action]
         scenarios.append({"id": action, "year": year, "budget_assumption": str(amounts[year]),
                           "difference_from_bound": str(delta), "eligible": eligible})
-    # 자료 요청은 항상 남기고, 조건을 통과한 가정이 두 개면 보류는 빼서 후보를 3개 이하로 둔다.
-    for fallback in ("request_details", "hold"):
-        if len(allowed) < MAX_CANDIDATES:
-            allowed[fallback] = ACTIONS[fallback]
+    # 운영 효과가 확인되지 않았으므로 세부 내역 요청은 항상 후보로 둔다(가정 2개 + 요청 1개 = 최대 3개).
+    allowed["request_details"] = ACTIONS["request_details"]
+    assert len(allowed) <= MAX_CANDIDATES
     return allowed, scenarios
+
+
+@dataclass(frozen=True)
+class Decision:
+    action: str
+    decided_by: str  # "rule": 후보가 하나뿐이라 모델을 부르지 않음 · "model": Zoro-1이 고름
+    probabilities: dict[str, float] | None = None
+    input_tokens: int | None = None
+
+    @property
+    def low_confidence(self) -> bool:
+        if self.decided_by != "model" or not self.probabilities:
+            return False
+        ranked = sorted(self.probabilities.values(), reverse=True) + [0.0]
+        return ranked[0] < LOW_CONFIDENCE_TOP or ranked[0] - ranked[1] < LOW_CONFIDENCE_MARGIN
+
+
+def decide(client: ZoroClient | None, state: dict[str, Any], allowed: dict[str, str]) -> Decision:
+    """Pick the next action. One candidate needs no model; otherwise Zoro-1 chooses (raises ZoroError)."""
+    if len(allowed) == 1:
+        return Decision(next(iter(allowed)), "rule")
+    if client is None:
+        raise ZoroError("not_configured")
+    choice = client.choose(state, DECISION_QUESTION, allowed)
+    return Decision(choice.action, "model", choice.probabilities, choice.input_tokens)
 
 
 def model_state(request: BudgetRequest, scenarios: list[dict[str, Any]]) -> dict[str, Any]:
@@ -260,7 +289,7 @@ def augment(result: dict[str, Any], view: dict[str, Any], request: BudgetRequest
             text="원문 비교와 인용을 모두 확인한 뒤 대안을 검토할 수 있어요. 대안 추천을 보류했어요."))
         if view["status"] == "complete":
             view["status"] = "partial"
-        return {"status": "withheld", "reason": "comparison_or_evidence_unconfirmed"}
+        return {"status": "withheld", "reason": "evidence_unconfirmed"}
 
     if zero_base:
         answer.notices[:] = [notice for notice in answer.notices if notice.code != "comparison_withheld"]
@@ -288,17 +317,26 @@ def augment(result: dict[str, Any], view: dict[str, Any], request: BudgetRequest
     trace: dict[str, Any] = {"status": "scored", "model": client.model if client else None,
                             "revision": client.revision if client else None,
                             "offered_actions": list(allowed)}
+    extra = []
     try:
-        if client is None:
-            raise ZoroError("not_configured")
-        choice = client.choose(model_state(request, candidate_state), DECISION_QUESTION, allowed)
-        message = NEXT_STEP[choice.action]
-        trace.update(action=choice.action, probabilities=choice.probabilities, input_tokens=choice.input_tokens)
+        decision = decide(client, model_state(request, candidate_state), allowed)
+        message = NEXT_STEP[decision.action]
+        trace.update(action=decision.action, decided_by=decision.decided_by, probabilities=decision.probabilities,
+                     input_tokens=decision.input_tokens, low_confidence=decision.low_confidence)
+        if decision.decided_by == "rule":
+            trace.update(status="rule", model=None, revision=None)
+            extra.append(AnswerNotice(code="decision_rule",
+                text="조건을 충족하는 예산 수준 가정이 없어 세부 내역 요청을 먼저 안내해요."))
+        elif decision.low_confidence:
+            options = ", ".join(LABELS[action] for action in allowed)
+            extra.append(AnswerNotice(code="decision_low_confidence",
+                text=f"추천 근거가 약해요. 검토 후보({options})를 위 조건 검토 결과와 함께 비교해 주세요."))
     except ZoroError as exc:
         message = "다음 검토 제안을 불러오지 못했어요. 위의 조건 검토 결과는 확인할 수 있어요."
-        trace.update(status="degraded", reason=str(exc))
+        trace.update(status="withheld", reason="model_unavailable", detail=str(exc))
         view["status"] = "partial"
     answer.notices.append(AnswerNotice(code="decision_next_action", text=message))
+    answer.notices.extend(extra)
     answer.notices.append(AnswerNotice(code="decision_unknown_impact",
         text="차년도 금액은 입력한 가정이에요. 문서에서 차년도 확정액이나 운영 효과를 확인한 것은 아니에요."))
     view["summary"] += " " + message
