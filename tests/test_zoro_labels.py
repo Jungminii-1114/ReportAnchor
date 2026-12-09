@@ -9,7 +9,7 @@ from scripts import zoro_labels as z
 INFOS = ("increase_reason", "essential_floor", "reducible_items")
 
 
-def write_run(out: Path, labels: dict[str, list[tuple[str, str]]], picks: list[str]) -> str:
+def write_run(out: Path, labels: dict[str, list[tuple[str, str]]], picks: list[str], score: bool = True) -> str:
     """Five 3-candidate model cases (A,B,C = INFOS); labels: name -> [(allowed, best)]; picks: model action per case."""
     cases = [{"case_id": f"c{i}", "kind": "model", "focus": "freeze", "letters": dict(zip("ABC", INFOS))}
              for i in range(len(picks))]
@@ -26,6 +26,8 @@ def write_run(out: Path, labels: dict[str, list[tuple[str, str]]], picks: list[s
             for i, (allowed, best) in enumerate(rows):
                 writer.writerow([f"c{i}", allowed, best, "보통", "이유", "", ""])
         paths.append(path)
+    if not score:
+        return ""
     z.score(out, paths, None)
     return (out / "score.md").read_text(encoding="utf-8")
 
@@ -70,3 +72,37 @@ class TestPassBar(TestCase):
         self.assertEqual(z.rule_pick({**case, "reason": {"text": "증액"}}), "essential_floor")
         self.assertEqual(z.rule_pick(case), "increase_reason")
         self.assertEqual(z.rule_pick({"letters": {"A": "reducible_items", "B": "essential_floor"}}), "essential_floor")
+
+
+class TestBestPickAndRuns(TestCase):
+    def test_best_pick_metric_with_chance_and_rule(self):
+        # 라벨러 둘 다 최선 B(essential_floor). 모델은 5건 중 4건에서 B를 고름.
+        labels = {"a": [("A,B", "B")] * 5, "b": [("B,C", "B")] * 5}
+        with tempfile.TemporaryDirectory() as tmp:
+            report = write_run(Path(tmp), labels, ["essential_floor"] * 4 + ["reducible_items"])
+        self.assertIn("- 모델 1순위 = 라벨러 최선: 4/5 (80%)", report)
+        self.assertIn("- 무작위로 골랐을 때 기대: 33% (모델 +47%p)", report)
+        self.assertIn("- 참고: 단순 규칙: 0/5 (0%)", report)  # 사유가 없으면 규칙은 increase_reason(A)
+
+    def test_runs_of_one_labeler_combine_to_stable_labels(self):
+        first = {"c0": {"allowed": {"x", "y"}, "best": "x"}, "c1": {"allowed": {"x"}, "best": "x"},
+                 "r0": {"rule_agree": True}}
+        second = {"c0": {"allowed": {"x"}, "best": "x"}, "c1": {"allowed": {"x", "y"}, "best": "y"},
+                  "r0": {"rule_agree": False}}
+        combined, stats = z.combine_runs([first, second])
+        self.assertEqual(combined["c0"], {"allowed": {"x"}, "best": "x"})  # 허용은 교집합
+        self.assertEqual(combined["c1"], {"allowed": {"x"}, "best": None})  # 최선이 바뀌면 최선 없음
+        self.assertNotIn("r0", combined)  # 규칙 동의가 바뀌면 빼고 센다
+        self.assertEqual(stats, {"model": 2, "best_same": 1, "allowed_same": 0, "rule": 1, "rule_same": 0})
+
+    def test_plus_joined_runs_are_scored_as_one_labeler(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            write_run(out, {"a1": [("A,B", "B")] * 5, "a2": [("B", "B")] * 4 + [("A", "A")],
+                            "b": [("B", "B")] * 5}, ["essential_floor"] * 5, score=False)
+            z.score(out, [f"{out / 'a1.csv'}+{out / 'a2.csv'}", str(out / "b.csv")], None)
+            report = (out / "score.md").read_text(encoding="utf-8")
+        self.assertIn("- a1.csv+a2.csv 회차 간 일치: 최선 4/5, 허용 0/5", report)
+        self.assertIn("- 모델 1순위 = 라벨러 최선: 4/4 (100%)", report)  # 최선이 바뀐 1건은 제외
+        # 바뀐 1건은 허용도 교집합이 b와 겹치지 않아 허용 범위 없음으로 빠진다
+        self.assertIn("- 애매·허용 범위 없음으로 제외: 1건", report)

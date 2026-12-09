@@ -4,6 +4,7 @@
     python scripts/zoro_labels.py measure --out docs/zoro-labels          # needs REPORTANCHOR_ZORO_* and a server
     python scripts/zoro_labels.py score --out docs/zoro-labels --labels labels_a.csv labels_b.csv \\
         [--consensus labels_consensus.csv]
+    # one labeler's repeated runs count as one steadier label: --labels a_run1.csv+a_run2.restored.csv b.csv
 
 `sheet` writes cases.json (answer key: which letter is which candidate), sheet.csv (what labelers fill in) and
 GUIDE.md. Candidates are shown as letters in a per-case shuffled order and the model's choice is never shown,
@@ -156,6 +157,7 @@ GUIDE = """# Zoro-1 의사결정 정답 라벨링 안내
 1. `sheet.csv`를 각자 복사한다(`labels_<이름>.csv`). 엑셀·구글 시트에서 열어도 된다(UTF-8).
 2. 사례별로 오른쪽 라벨 열만 채운다. 다른 사람의 라벨과 모델 결과는 보지 않는다.
 3. 다 채우면 `python scripts/zoro_labels.py score --out docs/zoro-labels --labels labels_a.csv labels_b.csv`로 일치도와 불일치 사례를 본다.
+   같은 라벨러(LLM 등)를 순서를 섞어 두 번 돌렸다면 `labels_a_run1.csv+labels_a_run2.restored.csv`처럼 `+`로 묶는다. 허용은 두 회차의 교집합, 최선은 두 회차가 같을 때만 인정한다.
 4. 불일치 사례를 함께 보고 `labels_consensus.csv`에 합의 결과를 적는다(같은 열). 합의가 안 되면 `최선`에 `애매`라고 적는다. 애매한 사례는 합격 판정에서 빠진다.
 
 ## 판단 기준
@@ -181,7 +183,8 @@ GUIDE = """# Zoro-1 의사결정 정답 라벨링 안내
 - 제약 위반·승인 전 근거 사용·잘못된 인용 0건
 - 모델 1순위가 합의 허용 범위에 드는 비율 ≥ 80%
 - 무작위로 골라도 80% 이상 맞는 허용 범위(대부분의 사례에서 모든 후보를 허용)라면 통과·미달 대신 판정 불가로 본다
-- 상호 적중률, 최선 일치율, 단순 규칙 적중률, 판단 약함과 사람 확신도 `낮음`의 겹침, 확률 구간별 적중률은 기록만 한다
+- 최선 일치(라벨러가 같은 1순위를 고른 사례에서 모델 1순위가 같은 비율)는 무작위·단순 규칙과 함께 따로 보고한다. LLM 라벨은 허용 범위가 흔들려도 1순위는 안정적이기 때문이다
+- 상호 적중률, 단순 규칙 적중률, 판단 약함과 사람 확신도 `낮음`의 겹침, 확률 구간별 적중률은 기록만 한다
 """
 
 
@@ -264,6 +267,40 @@ def kappa(pairs: list[tuple[str, str]]) -> float | None:
     return 1.0 if expected == 1 else round((observed - expected) / (1 - expected), 3)
 
 
+def combine_runs(runs: list[dict[str, dict]]) -> tuple[dict[str, dict], dict[str, int]]:
+    """One labeler's repeated runs (e.g. an LLM's run 1 and restored run 2) as a single, steadier label.
+
+    A candidate counts as allowed only if every run allowed it, and the best counts only if every run chose it.
+    Run-to-run changes are returned so the report can show how stable the labeler was.
+    """
+    if len(runs) == 1:
+        return runs[0], {}
+    combined, stats = {}, Counter(model=0, best_same=0, allowed_same=0, rule=0, rule_same=0)
+    for cid in set.intersection(*(set(run) for run in runs)):
+        labels = [run[cid] for run in runs]
+        if "rule_agree" in labels[0]:
+            votes = {label["rule_agree"] for label in labels}
+            stats["rule"] += 1
+            stats["rule_same"] += len(votes) == 1
+            if len(votes) == 1:
+                combined[cid] = labels[0]
+            continue
+        bests = {label["best"] for label in labels}
+        allowed = set.intersection(*(label["allowed"] for label in labels))
+        stats["model"] += 1
+        stats["best_same"] += len(bests) == 1
+        stats["allowed_same"] += all(label["allowed"] == labels[0]["allowed"] for label in labels)
+        combined[cid] = {**labels[0], "allowed": allowed, "best": labels[0]["best"] if len(bests) == 1 else None}
+    return combined, dict(stats)
+
+
+def load_labeler(spec: str, cases: dict[str, dict]) -> tuple[str, dict[str, dict], dict[str, int]]:
+    """`a.csv` for one run, or `a_run1.csv+a_run2.restored.csv` for runs of the same labeler."""
+    paths = [Path(part) for part in spec.split("+")]
+    labels, stats = combine_runs([read_labels(path, cases) for path in paths])
+    return "+".join(path.name for path in paths), labels, stats
+
+
 def chance_rate(cases: dict[str, dict], usable: dict[str, dict], scored: list[str]) -> float | None:
     """Expected hit rate of picking one offered candidate uniformly at random, over the scored cases."""
     if not scored:
@@ -292,9 +329,10 @@ def verdict(hits: int, scored: int, chance: float | None, violations: int) -> st
     return "**통과**" if hits / scored >= PASS_RATE else "**미달**"
 
 
-def score(out: Path, label_paths: list[Path], consensus_path: Path | None) -> None:
+def score(out: Path, label_specs: list, consensus_path: Path | None) -> None:
     cases = {case["case_id"]: case for case in json.loads((out / "cases.json").read_text(encoding="utf-8"))["cases"]}
-    a, b = (read_labels(path, cases) for path in label_paths)
+    (name_a, a, runs_a), (name_b, b, runs_b) = (load_labeler(str(spec), cases) for spec in label_specs)
+    names = (name_a, name_b)
     model_ids = [cid for cid, case in cases.items() if case["kind"] == "model"]
     both = [cid for cid in model_ids if cid in a and cid in b and a[cid]["best"] and b[cid]["best"]]
     mutual = [cid for cid in both if a[cid]["best"] in b[cid]["allowed"] and b[cid]["best"] in a[cid]["allowed"]]
@@ -315,10 +353,12 @@ def score(out: Path, label_paths: list[Path], consensus_path: Path | None) -> No
     hit = [cid for cid in scored if model[cid]["action"] in usable[cid]["allowed"]]
     best_scored = [cid for cid in scored if usable[cid]["best"]]
     best_hit = [cid for cid in best_scored if model[cid]["action"] == usable[cid]["best"]]
+    best_chance = (sum(1 / len(cases[cid]["letters"]) for cid in best_scored) / len(best_scored)) if best_scored else None
+    best_rule = [cid for cid in best_scored if rule_pick(cases[cid]) == usable[cid]["best"]]
     chance = chance_rate(cases, usable, scored)
     rule_hit = [cid for cid in scored if rule_pick(cases[cid]) in usable[cid]["allowed"]]
-    wide = {path.name: sum(len(labels[cid]["allowed"]) == len(cases[cid]["letters"]) for cid in model_ids if cid in labels)
-            for path, labels in zip(label_paths, (a, b))}
+    wide = {name: sum(len(labels[cid]["allowed"]) == len(cases[cid]["letters"]) for cid in model_ids if cid in labels)
+            for name, labels in zip(names, (a, b))}
     bins = {"< 0.5": [], "0.5–0.7": [], "≥ 0.7": []}
     for cid in scored:
         top = max(model[cid]["probabilities"].values())
@@ -331,9 +371,12 @@ def score(out: Path, label_paths: list[Path], consensus_path: Path | None) -> No
 
     pct = lambda n, d: f"{n}/{d} ({n / d:.0%})" if d else "-"
     lines = ["# Zoro-1 의사결정 정답 라벨 채점", "",
-             f"- 라벨: {', '.join(p.name for p in label_paths)}" + (f" · 합의: {consensus_path.name}" if consensus_path else " · 합의 시트 없음(교집합 사용)"),
+             f"- 라벨: {', '.join(names)}" + (f" · 합의: {consensus_path.name}" if consensus_path else " · 합의 시트 없음(교집합 사용)"),
              f"- 모델 결과: {'model_choices.json' if model else '없음(measure 먼저 실행)'}", "",
              "## 사람 사이 일치", "",
+             *[f"- {name} 회차 간 일치: 최선 {runs['best_same']}/{runs['model']}, 허용 {runs['allowed_same']}/{runs['model']}, "
+               f"규칙 동의 {runs['rule_same']}/{runs['rule']} (회차를 합칠 때 허용은 교집합, 최선은 모든 회차가 같을 때만)"
+               for name, runs in zip(names, (runs_a, runs_b)) if runs],
              f"- 최선 일치 κ = {kappa([(a[c]['best'], b[c]['best']) for c in both])} (n={len(both)})",
              f"- 허용 범위 상호 적중(기록용): {pct(len(mutual), len(both))}",
              "- 모든 후보를 허용한 사례: " + ", ".join(f"{name} {n}/{len(model_ids)}" for name, n in wide.items()),
@@ -347,7 +390,17 @@ def score(out: Path, label_paths: list[Path], consensus_path: Path | None) -> No
              f"- 무작위로 골랐을 때 기대 적중: {f'{chance:.0%}' if chance is not None else '-'}"
              + (f" (모델 {len(hit) / len(scored) - chance:+.0%}p)" if scored else ""),
              f"- 참고: 단순 규칙(사유 있으면 필수 지출, 없으면 사유부터) 적중 {pct(len(rule_hit), len(scored))}",
-             f"- 최선 일치(기록용): {pct(len(best_hit), len(best_scored))}",
+             "",
+             "### 최선 일치 (라벨러들이 같은 1순위를 고른 사례만)",
+             "",
+             "LLM 라벨러는 허용 범위가 회차·지시문에 따라 크게 흔들리지만 1순위는 안정적이라 함께 본다(합격 판정에는 쓰지 않음).",
+             "",
+             f"- 모델 1순위 = 라벨러 최선: {pct(len(best_hit), len(best_scored))}",
+             f"- 무작위로 골랐을 때 기대: {f'{best_chance:.0%}' if best_chance is not None else '-'}"
+             + (f" (모델 {len(best_hit) / len(best_scored) - best_chance:+.0%}p)" if best_scored else ""),
+             f"- 참고: 단순 규칙: {pct(len(best_rule), len(best_scored))}",
+             f"- 최선이 갈리거나 회차마다 달라 제외: {len(scored) - len(best_scored)}건",
+             "",
              f"- 애매·허용 범위 없음으로 제외: {len(final) - len(usable)}건",
              f"- 모델 판단 약함 {len(low_model)}건 중 사람 확신도 '낮음' 포함 {len(low_human)}건", "",
              "| 모델 최고 확률 | 사례 | 허용 범위 적중 |", "|---|---|---|"]
@@ -375,7 +428,8 @@ def main() -> None:
         if name == "sheet":
             command.add_argument("--seed", type=int, default=20261209)
         if name == "score":
-            command.add_argument("--labels", required=True, type=Path, nargs=2)
+            command.add_argument("--labels", required=True, nargs=2,
+                                 help="labeler files; join one labeler's runs with + (a_run1.csv+a_run2.restored.csv)")
             command.add_argument("--consensus", type=Path)
     args = parser.parse_args()
     if args.command == "sheet":
