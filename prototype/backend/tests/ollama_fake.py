@@ -59,7 +59,7 @@ def node_kind(body: dict) -> str:
     system, user = body["messages"][0]["content"], body["messages"][-1]["content"]
     if "N-10" in system:
         return "N-10"
-    if system.startswith("정량 비교 질문에서"):
+    if system.startswith("You extract a comparison spec"):
         return "N-07"
     try:
         payload = json.loads(user)
