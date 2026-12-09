@@ -106,3 +106,21 @@ class TestBestPickAndRuns(TestCase):
         self.assertIn("- 모델 1순위 = 라벨러 최선: 4/4 (100%)", report)  # 최선이 바뀐 1건은 제외
         # 바뀐 1건은 허용도 교집합이 b와 겹치지 않아 허용 범위 없음으로 빠진다
         self.assertIn("- 애매·허용 범위 없음으로 제외: 1건", report)
+
+
+
+class HeldoutSetTest(TestCase):
+    def test_new_items_and_bounds_around_the_rule_threshold(self):
+        dev = {(c["metric"], c["earlier"], c["bound"]) for c in z.build_cases(20261209)}
+        held = z.build_cases(20261211, "heldout")
+        self.assertEqual((len(held), sum(c["kind"] == "model" for c in held)), (77, 55))
+        self.assertFalse(dev & {(c["metric"], c["earlier"], c["bound"]) for c in held})
+        self.assertEqual({c.get("unit", z.UNIT) for c in held}, {"백만원", "억원"})
+        below = above = 0
+        for case in held:
+            options = z.options_for(case)
+            if case["kind"] == "model" and options.focus in ("freeze", "cut"):
+                share = options.gap / abs(options.change)
+                below += 0.4 < share < 0.5
+                above += 0.5 < share < 0.6
+        self.assertEqual((below, above), (6, 13))  # 기준(0.5배) 바로 아래 0.45배는 동결안 구간 6건, 위 0.55배는 동결안·절감 13건

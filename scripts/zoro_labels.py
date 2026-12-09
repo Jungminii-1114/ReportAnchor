@@ -56,6 +56,46 @@ BOUNDS = (
     ("lower_tight", ">=", lambda e, l, c: min(e, l) - c / 2),
     ("lower_ample", ">=", lambda e, l, c: min(e, l) - 2 * c),
 )
+# 검증 세트(held-out). 규칙(rule_choice, master 0025f80)을 정한 뒤에 고른 항목과 기준값이다. 개발 세트에 없던 항목만 쓰고,
+# 규칙의 '변동폭의 절반' 기준 양옆(0.30·0.45·0.55·0.70배)을 찌르는 기준값을 넣는다. 비율로 판단하는 규칙이라
+# 문서만 바꾸고 개발 세트와 같은 위치(1/4, 1/10)에 기준값을 두면 같은 결과가 나올 뿐 검증이 되지 않는다.
+def _reason(text: str, page: int) -> ds.StatedReason:
+    return ds.StatedReason(text, page, f"heldout:p{page:04d}", 0, len(text))
+
+
+KISTEP = "KISTEP 2025 사업계획 및 예산(안)"
+MSIT = "과기정통부 2025 주요업무 추진계획"
+HELDOUT_METRICS = (
+    {"key": "direct", "metric": "연구직접비", "earlier": 32750, "later": 35997, "pages": f"{KISTEP} p.111, p.112",
+     "reason": _reason("IRIS 고도화 등 정부수탁사업 증액", 112)},
+    {"key": "direct_noreason", "metric": "연구직접비", "earlier": 32750, "later": 35997,
+     "pages": f"{KISTEP} p.111, p.112", "reason": None, "note": "변형: 문서 사유를 시스템이 찾지 못했다고 가정"},
+    {"key": "contract_personnel", "metric": "수탁사업 재원 인건비", "earlier": 9067, "later": 9680,
+     "pages": f"{KISTEP} p.105", "reason": _reason("수탁사업 인건비 흡수율 증액(+613)", 105)},
+    {"key": "fixedterm_personnel", "metric": "무기계약직 인건비", "earlier": 4174, "later": 4380,
+     "pages": f"{KISTEP} p.105", "reason": _reason("신규인력(2명) 인건비 및 처우개선분 증액(+206)", 105)},
+    {"key": "grant_opex", "metric": "출연금 재원 경상운영비", "earlier": 2607, "later": 2638,
+     "pages": f"{KISTEP} p.109", "reason": _reason("공공요금 인상 등 경상경비 31백만원 증액", 109)},
+    {"key": "grant_direct", "metric": "정부출연금 재원 연구직접비", "earlier": 8544, "later": 8473,
+     "pages": f"{KISTEP} p.112", "reason": _reason("전년대비 감액 조정", 112)},
+    {"key": "substitute_staff", "metric": "대체인력 지원 예산", "earlier": 55, "later": 83, "unit": "억원",
+     "pages": f"{MSIT} p.16", "reason": _reason("경력단절 방지를 위해 대체인력 지원 대폭 확대", 16)},
+)
+R = Decimal
+HELDOUT_BOUNDS = (
+    ("upper_mid_r30", "<=", lambda e, l, c: max(e, l) - R("0.30") * c),
+    ("upper_mid_r45", "<=", lambda e, l, c: max(e, l) - R("0.45") * c),
+    ("upper_mid_r55", "<=", lambda e, l, c: max(e, l) - R("0.55") * c),
+    ("upper_mid_r70", "<=", lambda e, l, c: max(e, l) - R("0.70") * c),
+    ("upper_cut_r30", "<=", lambda e, l, c: min(e, l) - R("0.30") * c),
+    ("upper_cut_r55", "<=", lambda e, l, c: min(e, l) - R("0.55") * c),
+    ("upper_cut_r150", "<=", lambda e, l, c: min(e, l) - R("1.50") * c),
+    ("upper_tight", "<=", lambda e, l, c: max(e, l) + R("0.30") * c),
+    ("upper_ample", "<=", lambda e, l, c: max(e, l) + 3 * c),
+    ("lower_raise", ">=", lambda e, l, c: max(e, l) + R("0.50") * c),
+    ("lower_mid", ">=", lambda e, l, c: min(e, l) + R("0.50") * c),
+)
+SETS = {"dev": (lambda: METRICS, lambda: BOUNDS), "heldout": (lambda: HELDOUT_METRICS, lambda: HELDOUT_BOUNDS)}
 LETTERS = "ABC"
 OPERATOR_WORD = {"<=": "이하", "<": "미만", ">=": "이상", ">": "초과"}
 FOCUS_TEXT = {
@@ -74,7 +114,7 @@ RULE_ORDER = {True: ("essential_floor", "reducible_items", "increase_reason", "i
 
 
 def request_for(case: dict) -> ds.BudgetRequest:
-    return ds.BudgetRequest(case["metric"], YEARS, Decimal(case["bound"]), UNIT, case["operator"])
+    return ds.BudgetRequest(case["metric"], YEARS, Decimal(case["bound"]), case.get("unit", UNIT), case["operator"])
 
 
 def reason_for(case: dict) -> ds.StatedReason | None:
@@ -86,13 +126,14 @@ def options_for(case: dict) -> ds.Options:
                          request_for(case), reason_for(case))
 
 
-def build_cases(seed: int) -> list[dict]:
+def build_cases(seed: int, case_set: str = "dev") -> list[dict]:
+    metrics, bounds = (make() for make in SETS[case_set])
     rng = random.Random(seed)
     cases, seen = [], set()
-    for metric in METRICS:
+    for metric in metrics:
         e, l = Decimal(metric["earlier"]), Decimal(metric["later"])
         c = abs(l - e)
-        for name, operator, bound_of in BOUNDS:
+        for name, operator, bound_of in bounds:
             bound = Decimal(bound_of(e, l, c)).quantize(Decimal("1"), ROUND_HALF_UP)
             key = (metric["key"], operator, bound)
             if bound <= 0 or key in seen:
@@ -102,6 +143,8 @@ def build_cases(seed: int) -> list[dict]:
             case = {"case_id": f"{metric['key']}-{name}", "metric": metric["metric"], "earlier": str(e),
                     "later": str(l), "bound": str(bound), "operator": operator, "pages": metric["pages"],
                     "note": metric.get("note", ""), "reason": reason.__dict__ if reason else None}
+            if "unit" in metric:
+                case["unit"] = metric["unit"]
             options = options_for(case)
             infos = list(options.allowed)
             rng.shuffle(infos)
@@ -131,7 +174,7 @@ def sheet_rows(cases: list[dict]) -> list[dict]:
             "항목": case["metric"], "2024년": ds._display(Decimal(case["earlier"])),
             "2025년": ds._display(Decimal(case["later"])),
             "변동": ("+" if change > 0 else "△") + ds._display(abs(change)),
-            "차년도 조건": f"{ds._display(Decimal(case['bound']))}{UNIT} {OPERATOR_WORD[case['operator']]}",
+            "차년도 조건": f"{ds._display(Decimal(case['bound']))}{case.get('unit', UNIT)} {OPERATOR_WORD[case['operator']]}",
             "유지안(2025년 수준)": verdict("maintain"), "동결안(2024년 수준)": verdict("freeze"),
             "상황": FOCUS_TEXT[case["focus"]],
             "시스템이 확인한 문서 사유": case["reason"]["text"] if case["reason"] else "미확인",
@@ -188,10 +231,11 @@ GUIDE = """# Zoro-1 의사결정 정답 라벨링 안내
 """
 
 
-def write_sheet(out: Path, seed: int) -> None:
+def write_sheet(out: Path, seed: int, case_set: str = "dev") -> None:
     out.mkdir(parents=True, exist_ok=True)
-    cases = build_cases(seed)
-    (out / "cases.json").write_text(json.dumps({"seed": seed, "unit": UNIT, "years": YEARS, "cases": cases},
+    cases = build_cases(seed, case_set)
+    meta = {"seed": seed, "unit": UNIT, "years": YEARS} | ({} if case_set == "dev" else {"set": case_set})
+    (out / "cases.json").write_text(json.dumps(meta | {"cases": cases},
                                                ensure_ascii=False, indent=2), encoding="utf-8")
     rows = sheet_rows(cases)
     with (out / "sheet.csv").open("w", encoding="utf-8-sig", newline="") as handle:
@@ -444,13 +488,15 @@ def main() -> None:
         command.add_argument("--out", required=True, type=Path)
         if name == "sheet":
             command.add_argument("--seed", type=int, default=20261209)
+            command.add_argument("--set", dest="case_set", choices=sorted(SETS), default="dev",
+                                 help="dev: cases the rule was tuned on; heldout: new items and bounds for validation")
         if name == "score":
             command.add_argument("--labels", required=True, nargs=2,
                                  help="labeler files; join one labeler's runs with + (a_run1.csv+a_run2.restored.csv)")
             command.add_argument("--consensus", type=Path)
     args = parser.parse_args()
     if args.command == "sheet":
-        write_sheet(args.out, args.seed)
+        write_sheet(args.out, args.seed, args.case_set)
     elif args.command == "measure":
         measure(args.out)
     elif args.command == "rules":
