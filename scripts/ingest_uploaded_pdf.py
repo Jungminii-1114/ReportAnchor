@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT))
 import pymupdf
 from pdf_extract import extract_pdf, save_result
 from rag_data import prepare_dataset
+from rag.ingest.limits import MAX_PDF_PAGES, page_limit_message
 
 
 def ingest(pdf: Path, output: Path, final_pdf: Path | None = None, *,
@@ -25,8 +26,8 @@ def ingest(pdf: Path, output: Path, final_pdf: Path | None = None, *,
     with pymupdf.open(pdf) as document:
         if not document.is_pdf or document.needs_pass:
             raise ValueError("암호가 없는 PDF 파일을 사용하세요.")
-        if not 1 <= document.page_count <= 300:
-            raise ValueError("PDF는 1~300페이지까지 업로드할 수 있습니다.")
+        if not 1 <= document.page_count <= MAX_PDF_PAGES:
+            raise ValueError(page_limit_message())
         page_count = document.page_count
     result = extract_pdf(pdf, ocr_language=ocr_language, ocr_tessdata=ocr_tessdata)
     ocr_pages = [p.pdf_page for p in result.pages if p.metadata["extraction_status"] == "ocr_text_extracted"]
@@ -73,8 +74,8 @@ def ingest_vlm(pdf: Path, output: Path, pipeline_args: list[str], timeout: float
     with pymupdf.open(pdf) as document:
         if not document.is_pdf or document.needs_pass:
             raise ValueError("암호가 없는 PDF 파일을 사용하세요.")
-        if not 1 <= document.page_count <= 300:
-            raise ValueError("PDF는 1~300페이지까지 업로드할 수 있습니다.")
+        if not 1 <= document.page_count <= MAX_PDF_PAGES:
+            raise ValueError(page_limit_message())
     run = output / "vlm_run"
     command = [sys.executable, str(ROOT / "vlm/reportanchor_pipeline/run_pipeline.py"),
                "--pdf", str(pdf), "--output", str(run), "--vlm-base-url", "http://127.0.0.1:11434",

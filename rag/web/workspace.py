@@ -18,6 +18,7 @@ import threading
 import time
 from uuid import uuid4
 
+from rag.ingest.limits import MAX_PDF_PAGES
 from rag.contracts import ComparisonTask, ContextExpansionConfig, CriteriaReviewTask, DocumentRef, RetrievalRequest, RoutedTask
 from rag.nodes.draft_answer import DraftAnswerNode
 from rag.nodes.get_source_context import anchored_table_cells, anchored_table_unit, build_chunk_lookup, get_source_context, load_block_lookup
@@ -157,7 +158,7 @@ class Workspace:
             visible = [self._public(row) for key, row in self.records.items()
                        if row["kind"] == "upload" or key == self.seed_key]
         return dict(documents=visible, generation=self.generation_info(),
-                    upload=dict(enabled=bool(self.pdf_python), max_bytes=MAX_UPLOAD_BYTES, max_pages=300),
+                    upload=dict(enabled=bool(self.pdf_python), max_bytes=MAX_UPLOAD_BYTES, max_pages=MAX_PDF_PAGES),
                     context_config=asdict(self.context_config))
 
     @staticmethod

@@ -632,3 +632,36 @@ def test_nw_pipeline_timeout_registers_native_fallback(tmp_path, monkeypatch, ca
     assert report["data"]["extractor"] == "pymupdf"
     assert "VLM 전체 처리 시간이 초과" in report["data"]["extraction_notice"]
     assert report["data"]["chunk_count"] > 0
+
+
+def _pages_pdf(path, count):
+    import pymupdf
+
+    doc = pymupdf.open()
+    for number in range(count):
+        doc.new_page().insert_text((72, 100), f"Budget page {number + 1}", fontsize=11)
+    doc.save(path)
+    doc.close()
+
+
+def test_upload_accepts_more_than_the_old_300_page_cap(tmp_path):
+    from rag.ingest.limits import MAX_PDF_PAGES
+    from scripts import ingest_uploaded_pdf
+
+    assert MAX_PDF_PAGES == 1000
+    pdf = tmp_path / "long.pdf"
+    _pages_pdf(pdf, 461)
+    data = ingest_uploaded_pdf.ingest(pdf, tmp_path / "out")
+    assert data["page_count"] == 461 and data["chunk_count"] > 0
+
+
+def test_upload_rejects_pdfs_over_the_page_cap_on_both_paths(tmp_path):
+    from scripts import ingest_uploaded_pdf
+
+    pdf = tmp_path / "huge.pdf"
+    _pages_pdf(pdf, 1001)
+    message = "PDF는 1~1,000페이지까지 업로드할 수 있습니다."
+    with pytest.raises(ValueError, match=message):
+        ingest_uploaded_pdf.ingest(pdf, tmp_path / "out")
+    with pytest.raises(ValueError, match=message):  # VLM 경로도 파이프라인을 띄우기 전에 막는다
+        ingest_uploaded_pdf.ingest_vlm(pdf, tmp_path / "vlm", [], timeout=1)
