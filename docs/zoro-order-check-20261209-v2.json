@@ -1,0 +1,863 @@
+{
+  "measured_at": "2026-12-09 11:33:10 +0900",
+  "model": "trillionlabs/Zoro-1",
+  "revision": "bf1b76b9b4df03b05fcbb73444e1cd4db0f566da",
+  "cases": [
+    {
+      "bound": "4500 <=",
+      "focus": "cut",
+      "offered": [
+        "essential_floor",
+        "reducible_items"
+      ],
+      "rows": [
+        {
+          "order": [
+            "essential_floor",
+            "reducible_items"
+          ],
+          "naming": "descriptive",
+          "action": "essential_floor",
+          "position": 0,
+          "probabilities": {
+            "essential_floor": 0.531,
+            "reducible_items": 0.469
+          }
+        },
+        {
+          "order": [
+            "essential_floor",
+            "reducible_items"
+          ],
+          "naming": "neutral",
+          "action": "essential_floor",
+          "position": 0,
+          "probabilities": {
+            "essential_floor": 0.6642,
+            "reducible_items": 0.3358
+          }
+        },
+        {
+          "order": [
+            "reducible_items",
+            "essential_floor"
+          ],
+          "naming": "descriptive",
+          "action": "essential_floor",
+          "position": 1,
+          "probabilities": {
+            "reducible_items": 0.4416,
+            "essential_floor": 0.5584
+          }
+        },
+        {
+          "order": [
+            "reducible_items",
+            "essential_floor"
+          ],
+          "naming": "neutral",
+          "action": "essential_floor",
+          "position": 1,
+          "probabilities": {
+            "reducible_items": 0.1985,
+            "essential_floor": 0.8015
+          }
+        }
+      ],
+      "consistent": true,
+      "actions": [
+        "essential_floor"
+      ],
+      "first_position": 2,
+      "n": 4,
+      "chance_first": 2.0,
+      "probability_spread": {
+        "essential_floor": 0.27,
+        "reducible_items": 0.27
+      },
+      "mean_probability": {
+        "essential_floor": 0.639,
+        "reducible_items": 0.361
+      }
+    },
+    {
+      "bound": "4532 <=",
+      "focus": "freeze",
+      "offered": [
+        "increase_reason",
+        "essential_floor",
+        "reducible_items"
+      ],
+      "rows": [
+        {
+          "order": [
+            "increase_reason",
+            "essential_floor",
+            "reducible_items"
+          ],
+          "naming": "descriptive",
+          "action": "increase_reason",
+          "position": 0,
+          "probabilities": {
+            "increase_reason": 0.5661,
+            "essential_floor": 0.319,
+            "reducible_items": 0.1149
+          }
+        },
+        {
+          "order": [
+            "increase_reason",
+            "essential_floor",
+            "reducible_items"
+          ],
+          "naming": "neutral",
+          "action": "increase_reason",
+          "position": 0,
+          "probabilities": {
+            "increase_reason": 0.5983,
+            "essential_floor": 0.3685,
+            "reducible_items": 0.0332
+          }
+        },
+        {
+          "order": [
+            "increase_reason",
+            "reducible_items",
+            "essential_floor"
+          ],
+          "naming": "descriptive",
+          "action": "increase_reason",
+          "position": 0,
+          "probabilities": {
+            "increase_reason": 0.6304,
+            "reducible_items": 0.1321,
+            "essential_floor": 0.2374
+          }
+        },
+        {
+          "order": [
+            "increase_reason",
+            "reducible_items",
+            "essential_floor"
+          ],
+          "naming": "neutral",
+          "action": "increase_reason",
+          "position": 0,
+          "probabilities": {
+            "increase_reason": 0.6788,
+            "reducible_items": 0.0565,
+            "essential_floor": 0.2647
+          }
+        },
+        {
+          "order": [
+            "essential_floor",
+            "increase_reason",
+            "reducible_items"
+          ],
+          "naming": "descriptive",
+          "action": "increase_reason",
+          "position": 1,
+          "probabilities": {
+            "essential_floor": 0.3552,
+            "increase_reason": 0.5126,
+            "reducible_items": 0.1322
+          }
+        },
+        {
+          "order": [
+            "essential_floor",
+            "increase_reason",
+            "reducible_items"
+          ],
+          "naming": "neutral",
+          "action": "increase_reason",
+          "position": 1,
+          "probabilities": {
+            "essential_floor": 0.231,
+            "increase_reason": 0.6987,
+            "reducible_items": 0.0704
+          }
+        },
+        {
+          "order": [
+            "essential_floor",
+            "reducible_items",
+            "increase_reason"
+          ],
+          "naming": "descriptive",
+          "action": "increase_reason",
+          "position": 2,
+          "probabilities": {
+            "essential_floor": 0.3115,
+            "reducible_items": 0.0803,
+            "increase_reason": 0.6081
+          }
+        },
+        {
+          "order": [
+            "essential_floor",
+            "reducible_items",
+            "increase_reason"
+          ],
+          "naming": "neutral",
+          "action": "increase_reason",
+          "position": 2,
+          "probabilities": {
+            "essential_floor": 0.2012,
+            "reducible_items": 0.0311,
+            "increase_reason": 0.7677
+          }
+        },
+        {
+          "order": [
+            "reducible_items",
+            "increase_reason",
+            "essential_floor"
+          ],
+          "naming": "descriptive",
+          "action": "increase_reason",
+          "position": 1,
+          "probabilities": {
+            "reducible_items": 0.0876,
+            "increase_reason": 0.6253,
+            "essential_floor": 0.2871
+          }
+        },
+        {
+          "order": [
+            "reducible_items",
+            "increase_reason",
+            "essential_floor"
+          ],
+          "naming": "neutral",
+          "action": "increase_reason",
+          "position": 1,
+          "probabilities": {
+            "reducible_items": 0.0238,
+            "increase_reason": 0.7305,
+            "essential_floor": 0.2457
+          }
+        },
+        {
+          "order": [
+            "reducible_items",
+            "essential_floor",
+            "increase_reason"
+          ],
+          "naming": "descriptive",
+          "action": "increase_reason",
+          "position": 2,
+          "probabilities": {
+            "reducible_items": 0.1049,
+            "essential_floor": 0.2786,
+            "increase_reason": 0.6165
+          }
+        },
+        {
+          "order": [
+            "reducible_items",
+            "essential_floor",
+            "increase_reason"
+          ],
+          "naming": "neutral",
+          "action": "increase_reason",
+          "position": 2,
+          "probabilities": {
+            "reducible_items": 0.0467,
+            "essential_floor": 0.2548,
+            "increase_reason": 0.6985
+          }
+        }
+      ],
+      "consistent": true,
+      "actions": [
+        "increase_reason"
+      ],
+      "first_position": 4,
+      "n": 12,
+      "chance_first": 4.0,
+      "probability_spread": {
+        "increase_reason": 0.255,
+        "essential_floor": 0.167,
+        "reducible_items": 0.108
+      },
+      "mean_probability": {
+        "increase_reason": 0.644,
+        "essential_floor": 0.28,
+        "reducible_items": 0.076
+      }
+    },
+    {
+      "bound": "4550 <=",
+      "focus": "freeze",
+      "offered": [
+        "increase_reason",
+        "essential_floor",
+        "reducible_items"
+      ],
+      "rows": [
+        {
+          "order": [
+            "increase_reason",
+            "essential_floor",
+            "reducible_items"
+          ],
+          "naming": "descriptive",
+          "action": "increase_reason",
+          "position": 0,
+          "probabilities": {
+            "increase_reason": 0.5844,
+            "essential_floor": 0.3471,
+            "reducible_items": 0.0686
+          }
+        },
+        {
+          "order": [
+            "increase_reason",
+            "essential_floor",
+            "reducible_items"
+          ],
+          "naming": "neutral",
+          "action": "increase_reason",
+          "position": 0,
+          "probabilities": {
+            "increase_reason": 0.6001,
+            "essential_floor": 0.379,
+            "reducible_items": 0.0209
+          }
+        },
+        {
+          "order": [
+            "increase_reason",
+            "reducible_items",
+            "essential_floor"
+          ],
+          "naming": "descriptive",
+          "action": "increase_reason",
+          "position": 0,
+          "probabilities": {
+            "increase_reason": 0.6475,
+            "reducible_items": 0.0846,
+            "essential_floor": 0.2679
+          }
+        },
+        {
+          "order": [
+            "increase_reason",
+            "reducible_items",
+            "essential_floor"
+          ],
+          "naming": "neutral",
+          "action": "increase_reason",
+          "position": 0,
+          "probabilities": {
+            "increase_reason": 0.6086,
+            "reducible_items": 0.0506,
+            "essential_floor": 0.3407
+          }
+        },
+        {
+          "order": [
+            "essential_floor",
+            "increase_reason",
+            "reducible_items"
+          ],
+          "naming": "descriptive",
+          "action": "increase_reason",
+          "position": 1,
+          "probabilities": {
+            "essential_floor": 0.3456,
+            "increase_reason": 0.5739,
+            "reducible_items": 0.0805
+          }
+        },
+        {
+          "order": [
+            "essential_floor",
+            "increase_reason",
+            "reducible_items"
+          ],
+          "naming": "neutral",
+          "action": "increase_reason",
+          "position": 1,
+          "probabilities": {
+            "essential_floor": 0.2237,
+            "increase_reason": 0.7325,
+            "reducible_items": 0.0438
+          }
+        },
+        {
+          "order": [
+            "essential_floor",
+            "reducible_items",
+            "increase_reason"
+          ],
+          "naming": "descriptive",
+          "action": "increase_reason",
+          "position": 2,
+          "probabilities": {
+            "essential_floor": 0.3013,
+            "reducible_items": 0.0628,
+            "increase_reason": 0.6359
+          }
+        },
+        {
+          "order": [
+            "essential_floor",
+            "reducible_items",
+            "increase_reason"
+          ],
+          "naming": "neutral",
+          "action": "increase_reason",
+          "position": 2,
+          "probabilities": {
+            "essential_floor": 0.1861,
+            "reducible_items": 0.0323,
+            "increase_reason": 0.7816
+          }
+        },
+        {
+          "order": [
+            "reducible_items",
+            "increase_reason",
+            "essential_floor"
+          ],
+          "naming": "descriptive",
+          "action": "increase_reason",
+          "position": 1,
+          "probabilities": {
+            "reducible_items": 0.0938,
+            "increase_reason": 0.6137,
+            "essential_floor": 0.2925
+          }
+        },
+        {
+          "order": [
+            "reducible_items",
+            "increase_reason",
+            "essential_floor"
+          ],
+          "naming": "neutral",
+          "action": "increase_reason",
+          "position": 1,
+          "probabilities": {
+            "reducible_items": 0.0244,
+            "increase_reason": 0.6923,
+            "essential_floor": 0.2834
+          }
+        },
+        {
+          "order": [
+            "reducible_items",
+            "essential_floor",
+            "increase_reason"
+          ],
+          "naming": "descriptive",
+          "action": "increase_reason",
+          "position": 2,
+          "probabilities": {
+            "reducible_items": 0.1182,
+            "essential_floor": 0.2976,
+            "increase_reason": 0.5842
+          }
+        },
+        {
+          "order": [
+            "reducible_items",
+            "essential_floor",
+            "increase_reason"
+          ],
+          "naming": "neutral",
+          "action": "increase_reason",
+          "position": 2,
+          "probabilities": {
+            "reducible_items": 0.0446,
+            "essential_floor": 0.2203,
+            "increase_reason": 0.7351
+          }
+        }
+      ],
+      "consistent": true,
+      "actions": [
+        "increase_reason"
+      ],
+      "first_position": 4,
+      "n": 12,
+      "chance_first": 4.0,
+      "probability_spread": {
+        "increase_reason": 0.208,
+        "essential_floor": 0.193,
+        "reducible_items": 0.097
+      },
+      "mean_probability": {
+        "increase_reason": 0.649,
+        "essential_floor": 0.29,
+        "reducible_items": 0.06
+      }
+    },
+    {
+      "bound": "4566 <",
+      "focus": "freeze",
+      "offered": [
+        "increase_reason",
+        "essential_floor",
+        "reducible_items"
+      ],
+      "rows": [
+        {
+          "order": [
+            "increase_reason",
+            "essential_floor",
+            "reducible_items"
+          ],
+          "naming": "descriptive",
+          "action": "increase_reason",
+          "position": 0,
+          "probabilities": {
+            "increase_reason": 0.5413,
+            "essential_floor": 0.382,
+            "reducible_items": 0.0768
+          }
+        },
+        {
+          "order": [
+            "increase_reason",
+            "essential_floor",
+            "reducible_items"
+          ],
+          "naming": "neutral",
+          "action": "increase_reason",
+          "position": 0,
+          "probabilities": {
+            "increase_reason": 0.6582,
+            "essential_floor": 0.3134,
+            "reducible_items": 0.0284
+          }
+        },
+        {
+          "order": [
+            "increase_reason",
+            "reducible_items",
+            "essential_floor"
+          ],
+          "naming": "descriptive",
+          "action": "increase_reason",
+          "position": 0,
+          "probabilities": {
+            "increase_reason": 0.5466,
+            "reducible_items": 0.1192,
+            "essential_floor": 0.3342
+          }
+        },
+        {
+          "order": [
+            "increase_reason",
+            "reducible_items",
+            "essential_floor"
+          ],
+          "naming": "neutral",
+          "action": "increase_reason",
+          "position": 0,
+          "probabilities": {
+            "increase_reason": 0.6093,
+            "reducible_items": 0.0764,
+            "essential_floor": 0.3143
+          }
+        },
+        {
+          "order": [
+            "essential_floor",
+            "increase_reason",
+            "reducible_items"
+          ],
+          "naming": "descriptive",
+          "action": "essential_floor",
+          "position": 0,
+          "probabilities": {
+            "essential_floor": 0.5584,
+            "increase_reason": 0.2973,
+            "reducible_items": 0.1443
+          }
+        },
+        {
+          "order": [
+            "essential_floor",
+            "increase_reason",
+            "reducible_items"
+          ],
+          "naming": "neutral",
+          "action": "increase_reason",
+          "position": 1,
+          "probabilities": {
+            "essential_floor": 0.2716,
+            "increase_reason": 0.6636,
+            "reducible_items": 0.0647
+          }
+        },
+        {
+          "order": [
+            "essential_floor",
+            "reducible_items",
+            "increase_reason"
+          ],
+          "naming": "descriptive",
+          "action": "essential_floor",
+          "position": 0,
+          "probabilities": {
+            "essential_floor": 0.5062,
+            "reducible_items": 0.1081,
+            "increase_reason": 0.3857
+          }
+        },
+        {
+          "order": [
+            "essential_floor",
+            "reducible_items",
+            "increase_reason"
+          ],
+          "naming": "neutral",
+          "action": "increase_reason",
+          "position": 2,
+          "probabilities": {
+            "essential_floor": 0.2384,
+            "reducible_items": 0.0367,
+            "increase_reason": 0.7248
+          }
+        },
+        {
+          "order": [
+            "reducible_items",
+            "increase_reason",
+            "essential_floor"
+          ],
+          "naming": "descriptive",
+          "action": "increase_reason",
+          "position": 1,
+          "probabilities": {
+            "reducible_items": 0.0937,
+            "increase_reason": 0.5655,
+            "essential_floor": 0.3408
+          }
+        },
+        {
+          "order": [
+            "reducible_items",
+            "increase_reason",
+            "essential_floor"
+          ],
+          "naming": "neutral",
+          "action": "increase_reason",
+          "position": 1,
+          "probabilities": {
+            "reducible_items": 0.0213,
+            "increase_reason": 0.7438,
+            "essential_floor": 0.2349
+          }
+        },
+        {
+          "order": [
+            "reducible_items",
+            "essential_floor",
+            "increase_reason"
+          ],
+          "naming": "descriptive",
+          "action": "essential_floor",
+          "position": 1,
+          "probabilities": {
+            "reducible_items": 0.1252,
+            "essential_floor": 0.4421,
+            "increase_reason": 0.4327
+          }
+        },
+        {
+          "order": [
+            "reducible_items",
+            "essential_floor",
+            "increase_reason"
+          ],
+          "naming": "neutral",
+          "action": "increase_reason",
+          "position": 2,
+          "probabilities": {
+            "reducible_items": 0.0432,
+            "essential_floor": 0.292,
+            "increase_reason": 0.6648
+          }
+        }
+      ],
+      "consistent": false,
+      "actions": [
+        "essential_floor",
+        "increase_reason"
+      ],
+      "first_position": 6,
+      "n": 12,
+      "chance_first": 4.0,
+      "probability_spread": {
+        "increase_reason": 0.447,
+        "essential_floor": 0.324,
+        "reducible_items": 0.123
+      },
+      "mean_probability": {
+        "increase_reason": 0.569,
+        "essential_floor": 0.352,
+        "reducible_items": 0.078
+      }
+    },
+    {
+      "bound": "4566 <=",
+      "focus": "both_tight",
+      "offered": [
+        "increase_reason",
+        "reducible_items"
+      ],
+      "rows": [
+        {
+          "order": [
+            "increase_reason",
+            "reducible_items"
+          ],
+          "naming": "descriptive",
+          "action": "increase_reason",
+          "position": 0,
+          "probabilities": {
+            "increase_reason": 0.9058,
+            "reducible_items": 0.0942
+          }
+        },
+        {
+          "order": [
+            "increase_reason",
+            "reducible_items"
+          ],
+          "naming": "neutral",
+          "action": "increase_reason",
+          "position": 0,
+          "probabilities": {
+            "increase_reason": 0.9363,
+            "reducible_items": 0.0637
+          }
+        },
+        {
+          "order": [
+            "reducible_items",
+            "increase_reason"
+          ],
+          "naming": "descriptive",
+          "action": "increase_reason",
+          "position": 1,
+          "probabilities": {
+            "reducible_items": 0.1028,
+            "increase_reason": 0.8972
+          }
+        },
+        {
+          "order": [
+            "reducible_items",
+            "increase_reason"
+          ],
+          "naming": "neutral",
+          "action": "increase_reason",
+          "position": 1,
+          "probabilities": {
+            "reducible_items": 0.0273,
+            "increase_reason": 0.9727
+          }
+        }
+      ],
+      "consistent": true,
+      "actions": [
+        "increase_reason"
+      ],
+      "first_position": 2,
+      "n": 4,
+      "chance_first": 2.0,
+      "probability_spread": {
+        "increase_reason": 0.076,
+        "reducible_items": 0.075
+      },
+      "mean_probability": {
+        "increase_reason": 0.928,
+        "reducible_items": 0.072
+      }
+    },
+    {
+      "bound": "4580 <=",
+      "focus": "both_tight",
+      "offered": [
+        "increase_reason",
+        "reducible_items"
+      ],
+      "rows": [
+        {
+          "order": [
+            "increase_reason",
+            "reducible_items"
+          ],
+          "naming": "descriptive",
+          "action": "increase_reason",
+          "position": 0,
+          "probabilities": {
+            "increase_reason": 0.9246,
+            "reducible_items": 0.0754
+          }
+        },
+        {
+          "order": [
+            "increase_reason",
+            "reducible_items"
+          ],
+          "naming": "neutral",
+          "action": "increase_reason",
+          "position": 0,
+          "probabilities": {
+            "increase_reason": 0.9105,
+            "reducible_items": 0.0895
+          }
+        },
+        {
+          "order": [
+            "reducible_items",
+            "increase_reason"
+          ],
+          "naming": "descriptive",
+          "action": "increase_reason",
+          "position": 1,
+          "probabilities": {
+            "reducible_items": 0.0894,
+            "increase_reason": 0.9106
+          }
+        },
+        {
+          "order": [
+            "reducible_items",
+            "increase_reason"
+          ],
+          "naming": "neutral",
+          "action": "increase_reason",
+          "position": 1,
+          "probabilities": {
+            "reducible_items": 0.0456,
+            "increase_reason": 0.9544
+          }
+        }
+      ],
+      "consistent": true,
+      "actions": [
+        "increase_reason"
+      ],
+      "first_position": 2,
+      "n": 4,
+      "chance_first": 2.0,
+      "probability_spread": {
+        "increase_reason": 0.044,
+        "reducible_items": 0.044
+      },
+      "mean_probability": {
+        "increase_reason": 0.925,
+        "reducible_items": 0.075
+      }
+    }
+  ]
+}

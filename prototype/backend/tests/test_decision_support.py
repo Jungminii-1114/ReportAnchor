@@ -123,7 +123,7 @@ def test_budget_pilot_routes_with_real_workspace_and_checks_source_and_boundary(
     def choose(state, question, actions):
         # 모델에는 중립 ID만 간다. 기록은 설명문으로 원래 정보 ID를 되찾아 남긴다.
         assert set(actions) <= set(NEUTRAL_IDS)
-        by_text = {text: info for info, text in INFO.items()}
+        by_text = {text.format(metric=state["metric"]): info for info, text in INFO.items()}
         requests.append((state, {by_text[text]: name for name, text in actions.items()}))
         if weak:
             name = {by_text[text]: name for name, text in actions.items()}
@@ -202,7 +202,7 @@ def test_budget_pilot_routes_with_real_workspace_and_checks_source_and_boundary(
         weak = False
         assert hesitant["thread_status"] == "complete"
         low = [n for n in hesitant["answer"]["notices"] if n["code"] == "decision_low_confidence"]
-        assert len(low) == 1 and "필수 고정 운영비 내역" in low[0]["text"] and "증감 사유" in low[0]["text"]
+        assert len(low) == 1 and "필수 지출 내역" in low[0]["text"] and "증감 사유" in low[0]["text"]
 
         fail = True
         fallback = run_query(client, question="의사결정: " + QUESTION, document_ids=[public_id])
@@ -445,3 +445,15 @@ def test_document_reason_is_cited_and_sent_to_the_model(tmp_path, monkeypatch):
     # 사유가 이미 적혀 있으면 약한 선택 안내도 사유를 다시 묻지 않고 항목별 금액을 후보로 적는다.
     low = [n["text"] for n in review["answer"]["notices"] if n["code"] == "decision_low_confidence"]
     assert len(low) == 1 and "문서에 적힌 사유의 항목별 금액" in low[0] and "증감 사유" not in low[0]
+
+
+@pytest.mark.parametrize("metric", ["경상운영비", "인건비", "시설비"])
+def test_essential_floor_names_the_requested_item_without_item_specific_examples(metric):
+    """모델 설명과 사용자 안내가 같은 문구를 쓰고, 비목마다 틀릴 수 있는 예시(인건비 등)를 넣지 않는다."""
+    request = BudgetRequest(metric, (2024, 2025), Decimal("4500"), "백만원", "<=")
+    options = candidates({2024: Decimal("4532"), 2025: Decimal("4566")}, request)
+    phrase = f"{metric} 가운데 줄이거나 미룰 수 없는 필수 지출(이미 맺은 계약, 법정·의무 지출 등) 내역"
+    assert options.allowed["essential_floor"].startswith(phrase + " 확인.")
+    assert phrase in next_step("essential_floor", options, request)
+    assert "{metric}" not in "".join(options.allowed.values())
+    assert "고정 운영비" not in options.allowed["essential_floor"] and "임차료" not in options.allowed["essential_floor"]
