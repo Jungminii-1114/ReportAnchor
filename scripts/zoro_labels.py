@@ -64,6 +64,11 @@ FOCUS_TEXT = {
 LABEL_COLUMNS = ("허용(A,B,C 중 복수)", "최선(1개)", "확신도(높음/보통/낮음)", "이유(한 줄)", "규칙 동의(예/아니오)",
                  "원문 메모")
 CONFIDENCE = {"높음", "보통", "낮음"}
+PASS_RATE = 0.8  # 모델 1순위가 합의 허용 범위에 드는 비율의 합격선(고정)
+WIDE_SHARE = 0.5  # 한 라벨러가 이 비율을 넘는 사례에서 모든 후보를 허용하면 변별력 경고
+# 참고 기준선: 문서 사유가 있으면 필수 지출부터, 없으면 사유부터 묻는 단순 규칙
+RULE_ORDER = {True: ("essential_floor", "reducible_items", "increase_reason", "increase_basis"),
+              False: ("increase_reason", "essential_floor", "reducible_items", "increase_basis")}
 
 
 def request_for(case: dict) -> ds.BudgetRequest:
@@ -174,8 +179,9 @@ GUIDE = """# Zoro-1 의사결정 정답 라벨링 안내
 ## 합격 기준 (초안, 팀 확정 전)
 
 - 제약 위반·승인 전 근거 사용·잘못된 인용 0건
-- 모델 1순위가 합의 허용 범위에 드는 비율 ≥ max(80%, 두 사람의 허용 범위 상호 적중률)
-- 최선 일치율, 판단 약함과 사람 확신도 `낮음`의 겹침, 확률 구간별 적중률은 기록만 한다
+- 모델 1순위가 합의 허용 범위에 드는 비율 ≥ 80%
+- 무작위로 골라도 80% 이상 맞는 허용 범위(대부분의 사례에서 모든 후보를 허용)라면 통과·미달 대신 판정 불가로 본다
+- 상호 적중률, 최선 일치율, 단순 규칙 적중률, 판단 약함과 사람 확신도 `낮음`의 겹침, 확률 구간별 적중률은 기록만 한다
 """
 
 
@@ -258,6 +264,34 @@ def kappa(pairs: list[tuple[str, str]]) -> float | None:
     return 1.0 if expected == 1 else round((observed - expected) / (1 - expected), 3)
 
 
+def chance_rate(cases: dict[str, dict], usable: dict[str, dict], scored: list[str]) -> float | None:
+    """Expected hit rate of picking one offered candidate uniformly at random, over the scored cases."""
+    if not scored:
+        return None
+    return sum(len(usable[cid]["allowed"]) / len(cases[cid]["letters"]) for cid in scored) / len(scored)
+
+
+def rule_pick(case: dict) -> str:
+    offered = set(case["letters"].values())
+    return next(info for info in RULE_ORDER[bool(case.get("reason"))] if info in offered)
+
+
+def verdict(hits: int, scored: int, chance: float | None, violations: int) -> str:
+    """Pass needs no violations and a fixed 80% hit rate, and only counts when the labels can tell choices apart.
+
+    The bar used to be max(80%, the labelers' mutual hit rate). A labeler who allows every candidate makes the
+    mutual rate 100% and the bar unreachable, while the same wide labels let any pick hit. So the bar is now fixed,
+    and when random picks would already reach it the run is reported as undecidable instead of pass or fail.
+    """
+    if not scored:
+        return "-"
+    if violations:
+        return "**미달** (제약 위반)"
+    if chance is not None and chance >= PASS_RATE:
+        return f"**판정 불가** (허용 범위가 넓어 무작위로 골라도 {chance:.0%} 적중)"
+    return "**통과**" if hits / scored >= PASS_RATE else "**미달**"
+
+
 def score(out: Path, label_paths: list[Path], consensus_path: Path | None) -> None:
     cases = {case["case_id"]: case for case in json.loads((out / "cases.json").read_text(encoding="utf-8"))["cases"]}
     a, b = (read_labels(path, cases) for path in label_paths)
@@ -281,8 +315,10 @@ def score(out: Path, label_paths: list[Path], consensus_path: Path | None) -> No
     hit = [cid for cid in scored if model[cid]["action"] in usable[cid]["allowed"]]
     best_scored = [cid for cid in scored if usable[cid]["best"]]
     best_hit = [cid for cid in best_scored if model[cid]["action"] == usable[cid]["best"]]
-    mutual_rate = len(mutual) / len(both) if both else None
-    bar = max(0.8, mutual_rate or 0)
+    chance = chance_rate(cases, usable, scored)
+    rule_hit = [cid for cid in scored if rule_pick(cases[cid]) in usable[cid]["allowed"]]
+    wide = {path.name: sum(len(labels[cid]["allowed"]) == len(cases[cid]["letters"]) for cid in model_ids if cid in labels)
+            for path, labels in zip(label_paths, (a, b))}
     bins = {"< 0.5": [], "0.5–0.7": [], "≥ 0.7": []}
     for cid in scored:
         top = max(model[cid]["probabilities"].values())
@@ -299,12 +335,18 @@ def score(out: Path, label_paths: list[Path], consensus_path: Path | None) -> No
              f"- 모델 결과: {'model_choices.json' if model else '없음(measure 먼저 실행)'}", "",
              "## 사람 사이 일치", "",
              f"- 최선 일치 κ = {kappa([(a[c]['best'], b[c]['best']) for c in both])} (n={len(both)})",
-             f"- 허용 범위 상호 적중: {pct(len(mutual), len(both))}",
+             f"- 허용 범위 상호 적중(기록용): {pct(len(mutual), len(both))}",
+             "- 모든 후보를 허용한 사례: " + ", ".join(f"{name} {n}/{len(model_ids)}" for name, n in wide.items()),
+             *[f"- ⚠ {name}의 허용 범위가 넓어요. 상호 적중률이 일치도를 부풀려요." for name, n in wide.items()
+               if n > WIDE_SHARE * len(model_ids)],
              f"- 최선이 다른 사례 {len(disagreements)}건: {', '.join(disagreements) or '없음'}", "",
              "## 모델 채점", "",
              f"- 제약 위반: {violations}건 (기준 0)",
-             f"- 1순위가 허용 범위 안: {pct(len(hit), len(scored))} · 합격선 {bar:.0%} → "
-             + ("**통과**" if scored and len(hit) / len(scored) >= bar and violations == 0 else "**미달**" if scored else "-"),
+             f"- 1순위가 허용 범위 안: {pct(len(hit), len(scored))} · 합격선 {PASS_RATE:.0%} → "
+             + verdict(len(hit), len(scored), chance, violations),
+             f"- 무작위로 골랐을 때 기대 적중: {f'{chance:.0%}' if chance is not None else '-'}"
+             + (f" (모델 {len(hit) / len(scored) - chance:+.0%}p)" if scored else ""),
+             f"- 참고: 단순 규칙(사유 있으면 필수 지출, 없으면 사유부터) 적중 {pct(len(rule_hit), len(scored))}",
              f"- 최선 일치(기록용): {pct(len(best_hit), len(best_scored))}",
              f"- 애매·허용 범위 없음으로 제외: {len(final) - len(usable)}건",
              f"- 모델 판단 약함 {len(low_model)}건 중 사람 확신도 '낮음' 포함 {len(low_human)}건", "",
