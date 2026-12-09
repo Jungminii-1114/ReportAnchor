@@ -57,7 +57,7 @@
     <div class="scope-caption" id="scope-caption">검색할 자료를 선택하세요.</div>
     <button id="show-archived" class="archive-toggle" aria-expanded="false">제외한 자료 보기 <span id="archive-count">0</span></button>
     <div id="archived-list" class="document-list archived-list" hidden></div>
-    <div id="drop-zone" class="drop-zone"><svg><use href="#i-upload"/></svg><p>PDF를 여기에 놓으세요</p><small>파일당 30MB · 최대 300페이지</small></div>
+    <div id="drop-zone" class="drop-zone"><svg><use href="#i-upload"/></svg><p>PDF를 여기에 놓으세요</p><small>파일당 30MB · 최대 1,000페이지</small></div>
     <details class="model-settings" id="model-settings"><summary><svg><use href="#i-settings"/></svg>모델 설정<span id="model-summary">검색 전용</span></summary>
       <form id="model-form"><label for="provider">실행 환경</label><select id="provider"><option value="local">로컬 Ollama</option><option value="cloud">Ollama Cloud</option></select><label for="model-input">모델 이름</label><input id="model-input" placeholder="설치한 모델 이름" maxlength="200" autocomplete="off"><button id="model-apply" class="secondary-button" type="submit">모델 적용</button><p id="model-state" role="status">질의·검증을 사용하려면 모델을 설정하세요.</p></form>
     </details>

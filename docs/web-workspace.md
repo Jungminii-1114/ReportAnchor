@@ -30,7 +30,7 @@ python scripts/run_rag_demo.py
 
 ## PDF 업로드 범위
 
-업로드는 파일당 30MB·300페이지 이하의 암호가 없는 PDF를 지원한다. 기존 pdf_extract.extract_pdf → rag_data.prepare_dataset → BM25 색인으로 연결하며 manifest.json, pages.jsonl, blocks.jsonl, chunks.jsonl과 chunking_report.json을 로컬 자료함에 보존한다. 업로드한 파일의 SHA-256과 추출 버전을 대조한다.
+업로드는 파일당 30MB·1,000페이지 이하의 암호가 없는 PDF를 지원한다. 기존 pdf_extract.extract_pdf → rag_data.prepare_dataset → BM25 색인으로 연결하며 manifest.json, pages.jsonl, blocks.jsonl, chunks.jsonl과 chunking_report.json을 로컬 자료함에 보존한다. 업로드한 파일의 SHA-256과 추출 버전을 대조한다.
 
 현재는 native text 기반이다. 스캔·사진만 있는 PDF는 텍스트가 없다는 안내로 종료하며 자동 OCR·VLM·HWP 처리를 수행하지 않는다. 일부 페이지만 텍스트가 없는 문서는 검색 가능한 부분을 색인하고 목록 메타데이터의 no_native_text_pages에 해당 페이지를 남긴다. 원본 PDF는 전체 페이지를 볼 수 있다.
 
