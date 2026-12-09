@@ -40,19 +40,22 @@ MISSING_TEXT = {
 SCALARS = {"원": 0, "천원": 3, "백만원": 6, "억원": 8, "조원": 12}
 OPERATORS = {"이하": "<=", "미만": "<", "이상": ">=", "초과": ">"}
 MAX_CANDIDATES = 3  # PRD 파일럿 범위: 검토 후보는 최대 3개
+# 필수 지출 문구는 모델 설명(INFO)과 사용자 안내(next_step)·라벨 시트가 함께 쓴다. 항목 이름을 넣고, 비목마다
+# 틀릴 수 있는 예시(인건비·임차료 등)는 넣지 않는다. 계약·법정 의무는 어느 비목에서도 줄이기 어려운 지출의 공통 성격이다.
+ESSENTIAL_FLOOR = "{metric} 가운데 줄이거나 미룰 수 없는 필수 지출(이미 맺은 계약, 법정·의무 지출 등) 내역"
 # 다음에 확인할 정보(Zoro-1의 선택지). 어느 예산 수준 가정을 볼지(초점)는 코드가 조건 검사로 정한다.
+# '{metric}'은 candidates()가 요청 항목 이름으로 채운다.
 INFO = {
     "increase_reason": "두 연도 사이 예산 변동이 어떤 항목에서 왜 생겼는지 확인. 꼭 필요한 비용 때문인지에 따라 "
                        "유지안과 동결안의 타당성이 달라짐",
-    "essential_floor": "줄일 수 없는 고정 운영비(인건비·임차료·유지보수 계약 등) 내역 확인. 검토 중인 예산 수준에서 "
-                       "필수 운영이 가능한지 판단",
+    "essential_floor": ESSENTIAL_FLOOR + " 확인. 검토 중인 예산 수준에서 필수 운영이 가능한지 판단",
     "reducible_items": "줄이거나 미룰 수 있는 비용 항목과 금액 확인. 기준값 초과분을 메울 수 있는지 판단",
     "increase_basis": "하한을 맞추는 데 필요한 추가 소요의 근거와 재원 확인. 증액이 가능한지 판단",
 }
 # 문서에 변동 사유가 적혀 있으면 사유를 다시 묻지 않고, 묶어 적힌 사유의 항목별 금액을 묻는다.
 INFO_STATED = {**INFO, "increase_reason": "문서에 적힌 변동 사유의 항목별 금액 확인. 여러 항목을 묶어 적은 사유에서 "
                                           "줄이기 어려운 비용이 얼마인지 판단"}
-INFO_LABELS = {"increase_reason": "증감 사유", "essential_floor": "필수 고정 운영비 내역",
+INFO_LABELS = {"increase_reason": "증감 사유", "essential_floor": "필수 지출 내역",
                "reducible_items": "조정 가능 비용 항목", "increase_basis": "증액 근거와 재원"}
 INFO_LABELS_STATED = {**INFO_LABELS, "increase_reason": "문서에 적힌 사유의 항목별 금액"}
 # 보류는 모델이 고르는 행동이 아니다. 근거·질문·상태·모델 문제를 코드가 아래 사유로 기록하고 안내한다.
@@ -314,7 +317,7 @@ def candidates(amounts: dict[int, Decimal], request: BudgetRequest,
     assert len(offered) <= MAX_CANDIDATES
     gaps = [abs(Decimal(scenario["difference_from_bound"])) for scenario in scenarios if not scenario["eligible"]]
     texts = INFO_STATED if reason else INFO
-    return Options({info: texts[info] for info in offered}, scenarios, focus, change, min(gaps) if gaps else None,
+    return Options({info: texts[info].format(metric=request.metric) for info in offered}, scenarios, focus, change, min(gaps) if gaps else None,
                    slack, closest, reason)
 
 
@@ -365,7 +368,7 @@ def next_step(info: str | None, options: Options, request: BudgetRequest) -> str
                             (f"{cause} 확인하면 현행 예산안이 타당한지 판단할 수 있어요." if options.focus == "both_ample"
                              else f"{cause}에 따라 유지안과 동결안 중 어느 쪽이 타당한지 달라져요."
                              if options.focus == "both_tight" else f"{cause} 확인하면 이 안이 타당한지 판단할 수 있어요.")),
-        "essential_floor": ("줄일 수 없는 고정 운영비(인건비·임차료·유지보수 계약 등) 내역",
+        "essential_floor": (ESSENTIAL_FLOOR.format(metric=request.metric),
                             "기준값까지 줄여도 필수 운영이 가능한지 판단하는 근거가 돼요." if options.focus == "cut"
                             else f"{floor} 필수 운영이 가능한지 판단하는 근거가 돼요."),
         "reducible_items": ("줄이거나 미룰 수 있는 비용 항목과 금액",
