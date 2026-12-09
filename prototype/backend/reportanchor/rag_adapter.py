@@ -166,9 +166,15 @@ def chunk_detail(demo: Any, chunk: dict[str, Any], document_id: str) -> dict[str
 
 
 def page_text(demo: Any, page: int) -> str:
-    blocks = demo.page_blocks.get((demo.doc_id, demo.version, page), [])
+    from rag.workflows.document_summary import include_table_figure_block
+
+    blocks = [block for block in demo.page_blocks.get((demo.doc_id, demo.version, page), [])
+              if not is_search_only(block)]
+    has_native_text = any(block["text"].strip() and not block.get("review_required")
+                          for block in blocks if not is_table_figure_layer(block))
     return "\n\n".join(block["text"] for block in blocks
-                       if not is_table_figure_layer(block) and not is_search_only(block))
+                       if not is_table_figure_layer(block)
+                       or include_table_figure_block(block, has_native_text=has_native_text))
 
 
 def document_item(row: dict[str, Any]) -> dict[str, Any]:
@@ -441,6 +447,22 @@ class RagAdapter:
                               sources=view["sources"], answer=view["answer"])
         return {**review, "evidence_audit": project_evidence_audit(result.get("evidence_report"), compose_text(""), docs)}
 
+    def _related_figures(self, question: str, ids: list[str]) -> list[dict]:
+        try:
+            search = self.workspace.search(question, MAX_ENGINE_TOP_K, ids, include_search_only=True)
+            figures = []
+            for source in search.get("sources") or []:
+                if not is_search_only(source):
+                    continue
+                chunk = self.workspace.demo(source["document_key"]).lookup.get(source["chunk_id"])
+                if chunk and chunk.get("figure_context"):
+                    figures.append(source)
+                    if len(figures) == 3:
+                        break
+            return figures
+        except Exception:
+            return []
+
     def _route(self, job_id: str, question: str, titles: list[str], cfg: Any, nodes: list[dict[str, Any]],
                history: list[dict[str, str]], *, comparison_reference: bool) -> router.RouteDecision | ModelError:
         """N-10. 사전 검증 → (모델 설정 시) AI 1회 분류 → Fail-closed 후처리. 결과는 H-02 노드로만 남긴다."""
@@ -585,7 +607,10 @@ class RagAdapter:
         result = job["result"]
         kind = result.get("kind")
         if kind == "workflow":
-            view = project_t01(result, docs, self._rejected_texts(captured))
+            table_check_texts, table_refs = self._table_check_details(captured)
+            figures = self._related_figures(question, ids) if result["workflow_result"]["status"] != "error" else []
+            view = project_t01(result, docs, self._rejected_texts(captured), table_check_texts=table_check_texts,
+                               table_refs=table_refs, related_figures=figures)
         elif kind == "criteria_review":
             view = project_t02(result, docs, self._criteria_labels(captured))
         elif kind == "comparison":
@@ -618,6 +643,21 @@ class RagAdapter:
                 return job
             time.sleep(0.05)
         return None
+
+    @staticmethod
+    def _table_check_details(captured: dict[str, Any] | None) -> tuple[dict[str, str], set[str]]:
+        """Workspace가 반환 전에 지운 표 확인 문장과 N-02 표 근거 ID를 가져온다."""
+        state = (captured or {}).get("state") or {}
+        items = (state.get("result") or {}).get("unconfirmed_items") or []
+        texts = {item["claim_id"]: item["claim_text"] for item in items
+                 if item.get("reason_code") == "table_check_needed" and isinstance(item.get("claim_id"), str)
+                 and isinstance(item.get("claim_text"), str)}
+        if not texts:
+            return texts, set()
+        evidence = ((state.get("n02") or {}).get("data") or {}).get("evidence_items") or []
+        table_refs = {item["chunk_id"] for item in evidence if not is_search_only(item)
+                      and any(is_table_figure_layer(ref) for ref in item.get("source_refs") or [])}
+        return texts, table_refs
 
     @staticmethod
     def _rejected_texts(captured: dict[str, Any] | None) -> frozenset[str]:

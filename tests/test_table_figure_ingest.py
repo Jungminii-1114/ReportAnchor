@@ -172,14 +172,23 @@ class TableFigureIngestTests(unittest.TestCase):
         with self.assertRaises(ValueError) as empty_error:
             self.extract(regions)
         self.assertEqual(str(empty_error.exception), str(native_error.exception))
+        # The CLI now runs local OCR for table-figure like `auto`; expect the error `auto` gives in this environment.
+        try:
+            ingest_uploaded_pdf.ingest(self.pdf, self.root / "native_ocr", ocr_language="kor+eng")
+        except ValueError as error:
+            ocr_error = str(error)
+        else:
+            ocr_error = None  # OCR is installed and read text, so the upload is no longer empty.
         argv = ["ingest_uploaded_pdf.py", "--pdf", str(self.pdf), "--out", str(self.output), "--extractor", "table-figure"]
         for runner in (Mock(return_value=(regions, {})), Mock(side_effect=DoclingUnavailable())):
             with self.subTest(docling_failed=runner.side_effect is not None):
+                if ocr_error is None:
+                    continue
                 output = StringIO()
                 with patch("sys.argv", argv), redirect_stdout(output), patch.object(engine, "run_docling", runner):
                     with patch.object(engine, "make_vlm_client_from_env", return_value=None):
                         self.assertEqual(ingest_uploaded_pdf.main(), 2)
-                self.assertEqual(json.loads(output.getvalue()), {"status": "error", "error": str(native_error.exception)})
+                self.assertEqual(json.loads(output.getvalue()), {"status": "error", "error": ocr_error})
 
         client = MockVlmClient({"image_table": lambda _request: {"html": IMAGE_TABLE}})
         result, chunks, blocks = self.extract(regions, vlm_client=client)

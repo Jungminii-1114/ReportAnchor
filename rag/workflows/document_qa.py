@@ -22,7 +22,10 @@ from rag.contracts import (
     StepDiagnostic, UnconfirmedItem, VerificationReport, VerifiedClaim, Verdict, WorkflowError,
     WorkflowResult,
 )
-from rag.nodes._claim_guards import asks_for_whole_document, conflicting_claims, is_request_not_statement
+from rag.nodes._claim_guards import (
+    asks_for_whole_document, conflicting_claims, is_request_not_statement, is_table_figure_item,
+    table_amount_withhold_reason,
+)
 from rag.nodes.draft_answer import DraftAnswerNode
 from rag.nodes.get_source_context import build_chunk_lookup, get_source_context, load_block_lookup
 from rag.nodes.retrieve_evidence import retrieve_evidence
@@ -325,6 +328,11 @@ class DocumentQAWorkflow:
                             code, reason = "revision_failed", "자료와 충돌하는 주장의 보정 실행에 실패했다."
                         elif state.get("revision_attempted") and original.claim_id not in corrections:
                             code, reason = "revision_unavailable", "자료와 충돌하는 주장을 확보한 근거로 보정하지 못했다."
+                    elif check.verdict == Verdict.INSUFFICIENT:
+                        evidence = [sources[ref] for ref in check.evidence_refs]
+                        if any(is_table_figure_item(item) and not item.search_only for item in evidence):
+                            if table_reason := table_amount_withhold_reason(claim.claim_text, evidence):
+                                code, reason = "table_check_needed", table_reason
                     unconfirmed.append(UnconfirmedItem("N-03", code, reason, claim.claim_id,
                         None if check.verdict == Verdict.CONTRADICTED else claim.claim_text,
                         list(check.evidence_refs)))

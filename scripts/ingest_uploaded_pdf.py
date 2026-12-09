@@ -40,14 +40,15 @@ def _require_searchable_pdf(block_count: int, *, chunk_count: int | None = None,
 
 
 def ingest(pdf: Path, output: Path, final_pdf: Path | None = None, *,
-           ocr_language: str | None = None, ocr_tessdata: str | None = None, allow_empty: bool = False) -> dict:
+           ocr_language: str | None = None, ocr_tessdata: str | None = None,
+           ocr_deadline: float | None = None, allow_empty: bool = False) -> dict:
     with pymupdf.open(pdf) as document:
         if not document.is_pdf or document.needs_pass:
             raise ValueError("암호가 없는 PDF 파일을 사용하세요.")
         if not 1 <= document.page_count <= MAX_PDF_PAGES:
             raise ValueError(page_limit_message())
         page_count = document.page_count
-    result = extract_pdf(pdf, ocr_language=ocr_language, ocr_tessdata=ocr_tessdata)
+    result = extract_pdf(pdf, ocr_language=ocr_language, ocr_tessdata=ocr_tessdata, ocr_deadline=ocr_deadline)
     ocr_pages = [p.pdf_page for p in result.pages if p.metadata["extraction_status"] == "ocr_text_extracted"]
     ocr_unavailable_pages = [p.pdf_page for p in result.pages if p.metadata["extraction_status"] == "ocr_unavailable"]
     if final_pdf is not None:
@@ -68,13 +69,16 @@ def ingest(pdf: Path, output: Path, final_pdf: Path | None = None, *,
         (output / "rag/chunking_report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
     if not allow_empty:
         _require_searchable_pdf(report["block_count"], chunk_count=report["chunk_count"])
-    return dict(chunks="rag/chunks.jsonl", blocks=str((parsed / "blocks.jsonl").relative_to(output)),
-                page_count=page_count, chunk_count=report["chunk_count"],
-                block_count=report["block_count"], doc_id=report["doc_id"],
-                version=report["version_sha256"],
-                no_native_text_pages=[p.pdf_page for p in result.pages if not p.metadata["native_char_count"]],
-                extractor="pymupdf-ocr" if ocr_pages else "pymupdf",
-                ocr_pages=ocr_pages, ocr_unavailable_pages=ocr_unavailable_pages)
+    upload = dict(chunks="rag/chunks.jsonl", blocks=str((parsed / "blocks.jsonl").relative_to(output)),
+                  page_count=page_count, chunk_count=report["chunk_count"],
+                  block_count=report["block_count"], doc_id=report["doc_id"],
+                  version=report["version_sha256"],
+                  no_native_text_pages=[p.pdf_page for p in result.pages if not p.metadata["native_char_count"]],
+                  extractor="pymupdf-ocr" if ocr_pages else "pymupdf",
+                  ocr_pages=ocr_pages, ocr_unavailable_pages=ocr_unavailable_pages)
+    if result.ocr_skipped_page_count:
+        upload["ocr_skipped_page_count"] = result.ocr_skipped_page_count
+    return upload
 
 
 class VlmIngestError(RuntimeError):
@@ -145,7 +149,8 @@ def main() -> int:
 
             # 업로드 작업의 바깥 제한 안에 데이터셋 작성 여유(30초)를 남긴다.
             deadline = started + max(args.vlm_timeout - 30, 1)
-            result = ingest_table_figure(args.pdf, args.out, args.final_pdf, vlm_client=make_vlm_client_from_env(),
+            result = ingest_table_figure(args.pdf, args.out, args.final_pdf, ocr_language=args.ocr_language,
+                                         ocr_tessdata=args.ocr_tessdata, vlm_client=make_vlm_client_from_env(),
                                          deadline=deadline)
         else:
             result = ingest(args.pdf, args.out, args.final_pdf, ocr_tessdata=args.ocr_tessdata,

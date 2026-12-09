@@ -22,8 +22,8 @@ from starlette.datastructures import UploadFile
 from . import VERSION
 from .config import DEV_UI_ORIGINS, MAX_UPLOAD_BYTES, Settings
 from .llm import ModelError, ModelManager
-from .rag_adapter import MAX_ENGINE_TOP_K, RagAdapter, chunk_bboxes, chunk_detail, page_text, render_page_png
 from .public_view import MAX_CITATION_BLOCKS
+from .rag_adapter import MAX_ENGINE_TOP_K, RagAdapter, chunk_bboxes, chunk_detail, page_text, render_page_png
 from .credentials import CredentialError
 from .store import Store
 

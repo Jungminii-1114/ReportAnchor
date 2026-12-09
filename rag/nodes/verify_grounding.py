@@ -28,7 +28,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 
 
-from rag.nodes._claim_guards import withhold_reason
+from rag.nodes._claim_guards import table_amount_withhold_reason, withhold_reason
 from rag.nodes._source_amounts import verify_source_amount
 from rag.nodes._table_evidence import table_year_rows
 from rag.contracts import (
@@ -160,6 +160,8 @@ class VerifyGroundingNode:
                 continue
 
             if check := verify_source_amount(claim, evidence, self.source_blocks):
+                if check.verdict == Verdict.SUPPORTED and (hold := table_amount_withhold_reason(claim.claim_text, evidence)):
+                    check = ClaimVerification(check.claim_id, Verdict.INSUFFICIENT, hold, check.evidence_refs)
                 checks.append(check)
                 source_amount_checks += 1
                 continue

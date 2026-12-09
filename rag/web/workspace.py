@@ -314,7 +314,7 @@ class Workspace:
             use_vlm_fallback = self.extractor == "vlm" and self.vlm_fallback
             if use_vlm_fallback:
                 command.append("--vlm-fallback")
-            if self.extractor == "auto" or use_vlm_fallback:
+            if self.extractor in ("auto", "table-figure") or use_vlm_fallback:
                 command += ["--ocr-language", self.ocr_language]
                 if self.ocr_tessdata:
                     command += ["--ocr-tessdata", self.ocr_tessdata]

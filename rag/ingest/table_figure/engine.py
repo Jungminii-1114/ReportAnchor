@@ -48,6 +48,7 @@ def make_vlm_client_from_env() -> OllamaCloudVlmClient | None:
 
 
 def ingest_table_figure(pdf: Path, output: Path, final_pdf: Path | None = None, *,
+                        ocr_language: str | None = None, ocr_tessdata: str | None = None,
                         vlm_client: VlmClient | None = None, docling_runner=None, concurrency: int = 3,
                         docling_cache_dir: Path | None = None, deadline: float | None = None) -> dict:
     """Ingest without reading VLM settings from the environment."""
@@ -58,14 +59,20 @@ def ingest_table_figure(pdf: Path, output: Path, final_pdf: Path | None = None, 
     pdf = Path(pdf)
     output = Path(output).expanduser().resolve()
     with _PDF_LOCK:
-        native = ingest(pdf, output, final_pdf, allow_empty=True)
+        native = ingest(pdf, output, final_pdf, ocr_language=ocr_language, ocr_tessdata=ocr_tessdata,
+                        ocr_deadline=deadline, allow_empty=True)
         with pymupdf.open(pdf) as document:
             page_geometry = {number: page.derotation_matrix for number, page in enumerate(document, 1)}
     pages = list(page_geometry)
+    ocr_skipped_page_count = native.pop("ocr_skipped_page_count", 0)
     fallback = dict(native, review_chunks=0, table_count=0, figure_count=0, vlm="off")
 
     def upload_result(result, notice):
-        _require_searchable_pdf(native["block_count"], chunk_count=result["chunk_count"])
+        _require_searchable_pdf(native["block_count"], chunk_count=result["chunk_count"],
+                                ocr_language=ocr_language, ocr_unavailable=bool(native["ocr_unavailable_pages"]))
+        if ocr_skipped_page_count:
+            ocr_notice = f"시간이 부족해 스캔한 페이지 {ocr_skipped_page_count}개의 글자를 읽지 못했습니다."
+            notice = f"{notice} {ocr_notice}" if notice else ocr_notice
         return dict(result, extraction_notice=notice)
 
     if deadline is not None and deadline <= time.monotonic():

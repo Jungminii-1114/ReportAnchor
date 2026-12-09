@@ -215,11 +215,14 @@ class TableFigureAuditRoundTwoTests(unittest.TestCase):
         self.assertIsNotNone(withhold_reason("2025년 경상운영비는 4,566백만원이에요.", [item]))
         self.assertIsNotNone(withhold_reason("2024년 대비 2025년 운영비는 4,532백만원이에요.", [item]))
 
-    def test_one_table_amount_per_claim_with_every_year_on_that_cell(self):
+    def test_each_table_amount_must_match_every_year_in_its_segment(self):
         item = self.item(headers=("2024년", "2025년"))
         self.assertIsNone(withhold_reason("2025년 운영비는 4,566백만원이에요.", [item]))
-        for claim in ("2024년 운영비는 4,532백만원, 2025년 운영비는 4,566백만원이에요.",
-                      "운영비는 2024년과 2025년에 각각 4,532백만원과 4,566백만원이에요.",
+        self.assertIsNone(withhold_reason(
+            "2024년 운영비는 4,532백만원, 2025년 운영비는 4,566백만원이에요.", [item]))
+        # 연도와 금액을 같은 순서로 나열한 '각각' 문장은 칸마다 연결된다(PR #55 UX 정리).
+        self.assertIsNone(withhold_reason("운영비는 2024년과 2025년에 각각 4,532백만원과 4,566백만원이에요.", [item]))
+        for claim in ("운영비는 2024년과 2025년에 각각 4,566백만원과 4,532백만원이에요.",
                       "2024년 대비 2025년 운영비는 4,532백만원이고 4,566백만원은 한도였어요.",
                       "2024년 운영비는 4,532백만원이고 2025년 인건비는 4,566백만원이에요.",
                       "2025년 운영비는 -4,566백만원이에요.",
@@ -296,11 +299,11 @@ class TableFigureAuditRoundFourTests(unittest.TestCase):
         self.assertTrue(item.table_context["exact_cell_positions"])
         return item
 
-    def test_every_number_in_the_claim_must_come_from_one_cell(self):
+    def test_each_table_amount_must_match_its_cell(self):
         item = self.item(headers=("2024년", "2025년"))
         self.assertIsNone(withhold_reason("2025년 운영비는 4,566백만 원이에요.", [item]))
+        self.assertIsNone(withhold_reason("운영비는 2025년 4,566과 2024년 4,532백만원이에요.", [item]))
         for claim in ("2024년 운영비는 4,566백만 원이에요.",
-                      "운영비는 2025년 4,566과 2024년 4,532백만원이에요.",
                       "2025년 운영비는 4,566억원이에요.",
                       "2024~2025년 운영비는 4,566백만원이에요.",
                       "2025년 운영비지원금은 4,566백만원이에요.",
