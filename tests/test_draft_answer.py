@@ -184,6 +184,16 @@ class DraftAnswerTests(unittest.TestCase):
                 self.assertEqual(result.diagnostics["call_ollama"].status, "success")
                 self.assertEqual(result.diagnostics["parse_and_validate_draft"].error_code, "INVALID_DRAFT_RESPONSE")
 
+    def test_one_claim_with_an_unknown_source_keeps_the_others(self):
+        # 이슈 #58-2: 출처 번호가 틀린 주장만 근거 없는 주장으로 돌리고 나머지는 그대로 검증에 넘긴다.
+        data = deepcopy(self.payload)
+        data["claims"].append(dict(claim_text="2025년 인건비는 1,000백만원이다.", evidence_refs=["c1", "unknown"]))
+        result = self.run_with_response(json.dumps(data, ensure_ascii=False))
+        self.assertEqual(result.status, "success")
+        self.assertEqual([c.evidence_refs for c in result.data.claims], [["c1"], []])
+        diagnostic = result.diagnostics["parse_and_validate_draft"]
+        self.assertEqual((diagnostic.status, diagnostic.excluded_refs), ("success", ["claim_0002"]))
+
     def test_real_transport_shape_and_auth_with_fake_server(self):
         self.node = DraftAnswerNode("test-model", "https://ollama.com", provider="cloud", api_key="mock-key")
         self.transport.side_effect = None

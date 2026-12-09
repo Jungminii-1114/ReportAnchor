@@ -653,6 +653,8 @@ class ReportedComparisonChange:
     calculation_at_reported_precision: str
     matches: bool
     source_ref: dict
+    # 원문 수치와 계산값이 인쇄된 마지막 자리에서 딱 1만큼만 다르면 반올림·절사 차이로 본다(이슈 #59).
+    rounding_only: bool = False
 
 
 @dataclass(frozen=True)

@@ -13,6 +13,7 @@ from reportanchor.config import Settings
 from reportanchor.decision_support import (DECISION_QUESTION, DECISION_QUESTION_STATED, NEUTRAL_IDS, BudgetRequest, Decision, StatedReason,
                                            analyze, augment, candidates, decide, decision_question, find_stated_reason, model_state,
                                            next_step, parse, route_hint, rule_choice, rule_order)
+from reportanchor.decision_support import reported_change_mismatch as decision_support_mismatch
 from reportanchor.public_view import compose_text
 from rag.llm.zoro import Choice, ZoroClient, ZoroError
 
@@ -494,3 +495,25 @@ def test_rule_order_puts_the_rule_choice_first_and_keeps_every_candidate():
     assert rule_order(options) == ["reducible_items", "increase_reason", "essential_floor"]
     assert rule_order(candidates(AMOUNTS, budget("5000"))) == ["increase_reason"]
     assert rule_order(candidates({2024: Decimal("4566"), 2025: Decimal("4566")}, budget("5000"))) == []
+
+
+
+@pytest.mark.parametrize("changes, held", [
+    ([{"matches": True}], False),
+    ([{"matches": False, "rounding_only": True}], False),
+    ([{"matches": False, "rounding_only": False}], True),
+    ([{"matches": False}], True),
+    ([{"matches": False, "rounding_only": True}, {"matches": False, "rounding_only": False}], True),
+])
+def test_only_a_real_printed_change_mismatch_holds_the_decision_card(changes, held):
+    # 이슈 #59: 원문 증감률이 계산값과 마지막 자리만 다르면(0.75% → 0.7%) 금액 기준 카드는 보류하지 않는다.
+    assert decision_support_mismatch(changes) is held
+
+
+def test_rounding_notice_names_both_figures_and_says_the_amounts_were_used():
+    from reportanchor.public_view import reported_rounding_notice
+
+    text = reported_rounding_notice([{"matches": False, "rounding_only": True, "reported_text": "+0.7%",
+                                      "calculation_at_reported_precision": "0.8%"}])
+    assert "+0.7% → 0.8%" in text and "원문 금액 기준" in text
+    assert reported_rounding_notice([{"matches": True}]) is None

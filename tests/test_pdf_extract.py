@@ -115,6 +115,49 @@ class PdfExtractionTests(unittest.TestCase):
         self.assertEqual(result.pages[0].metadata["extraction_status"], "no_native_text")
         self.assertEqual(result.blocks, [])
 
+    def _scan_with_page_number(self, body):
+        with pymupdf.open() as source:
+            page = source.new_page()
+            page.insert_text((72, 120), body, fontsize=30)
+            png = page.get_pixmap(matrix=pymupdf.Matrix(2, 2)).tobytes("png")
+        scanned = self.root / "scanned_with_number.pdf"
+        with pymupdf.open() as document:
+            page = document.new_page()
+            page.insert_image(page.rect, stream=png)
+            page.insert_text((290, 820), "- 3 -")  # 본문은 이미지, 쪽 번호만 텍스트
+            document.save(scanned)
+        return scanned
+
+    def test_scan_page_with_only_a_page_number_as_text_is_ocred(self):
+        # 이슈 #58-6
+        try:
+            tessdata = pymupdf.get_tessdata()
+        except RuntimeError:
+            self.skipTest("Tesseract language data not installed")
+        if not (Path(tessdata) / "eng.traineddata").is_file():
+            self.skipTest("Tesseract English language data not installed")
+        scanned = self._scan_with_page_number("RESEARCH TARGET 50")
+        native = extract_pdf(scanned)
+        self.assertEqual(native.pages[0].metadata["extraction_status"], "low_text")
+        result = extract_pdf(scanned, ocr_language="eng", ocr_tessdata=tessdata)
+        page = result.pages[0]
+        self.assertEqual((page.metadata["extraction_method"], page.metadata["extraction_status"]),
+                         ("ocr", "ocr_text_extracted"))
+        self.assertIn("TARGET 50", page.text)
+
+    def test_large_image_with_short_native_text_and_no_ocr_gain_keeps_native_text(self):
+        try:
+            tessdata = pymupdf.get_tessdata()
+        except RuntimeError:
+            self.skipTest("Tesseract language data not installed")
+        if not (Path(tessdata) / "eng.traineddata").is_file():
+            self.skipTest("Tesseract English language data not installed")
+        scanned = self._scan_with_page_number(" ")  # 이미지에 읽을 글자가 없다(표지 사진 같은 경우)
+        page = extract_pdf(scanned, ocr_language="eng", ocr_tessdata=tessdata).pages[0]
+        self.assertEqual((page.metadata["extraction_method"], page.metadata["extraction_status"]),
+                         ("native_text", "low_text"))
+        self.assertIn("- 3 -", page.text)
+
     def test_batch_continues_after_bad_pdf_and_supports_uppercase_extension(self):
         folder = self.root / "input"
         folder.mkdir()

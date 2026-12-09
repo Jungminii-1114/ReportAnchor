@@ -508,6 +508,11 @@ def _cite(citations: list[Citation], stated: StatedReason, chunk_id: str, docume
     return n
 
 
+def reported_change_mismatch(changes: Iterable[dict]) -> bool:
+    """원문 증감 수치가 계산과 실제로 다른지. 마지막 자리 1 차이(반올림·절사)는 불일치로 보지 않는다(이슈 #59)."""
+    return any(not change["matches"] and not change.get("rounding_only") for change in changes)
+
+
 def augment(result: dict[str, Any], view: dict[str, Any], request: BudgetRequest, version: str,
             document_key: str, page_blocks: Callable[[int], list[dict[str, Any]]] | None = None,
             chunk_for_block: Callable[[str], str | None] | None = None) -> dict[str, Any]:
@@ -546,7 +551,7 @@ def augment(result: dict[str, Any], view: dict[str, Any], request: BudgetRequest
     confirmed = view["status"] == "complete" and comparison.get("outcome") == "comparison_confirmed"
     if (not (confirmed or zero_base)
             or set(by_year) != set(request.years) or len(targets) != 2
-            or any(not change["matches"] for change in comparison.get("reported_changes", []))):
+            or reported_change_mismatch(comparison.get("reported_changes", []))):
         answer.notices.append(AnswerNotice(code="decision_withheld",
             text="원문 비교와 인용을 모두 확인한 뒤 대안을 검토할 수 있어요. 대안 추천을 보류했어요."))
         if view["status"] == "complete":

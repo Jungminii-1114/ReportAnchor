@@ -250,7 +250,7 @@ class DraftAnswerNode:
         diagnostics["call_ollama"] = StepDiagnostic(status="success")
 
         try:
-            draft = self._parse_and_validate_draft(
+            draft, invalid_refs = self._parse_and_validate_draft(
                 response_text, evidence_bundle, request_ref, revision_targets,
             )
         except json.JSONDecodeError:
@@ -262,6 +262,7 @@ class DraftAnswerNode:
                           "답변의 JSON 형식, 필수 필드 또는 원문 인용 검사를 통과하지 못했습니다.")
         diagnostics["parse_and_validate_draft"] = StepDiagnostic(
             status="success", count=len(draft.claims),
+            excluded_refs=invalid_refs,
         )
         return NodeResult(
             status="success", data=draft, diagnostics=diagnostics,
@@ -354,16 +355,24 @@ class DraftAnswerNode:
         if target_ids is None and not rows and not unanswered:
             raise ValueError('주장이 없으면 미응답 항목이 필요합니다.')
         allowed_refs = {item.chunk_id for item in evidence_bundle.evidence_items}
-        claims, seen = [], set()
+        claims, seen, invalid_refs = [], set(), []
         for number, row in enumerate(rows, 1):
             if not isinstance(row, dict):
                 raise ValueError('주장은 객체여야 합니다.')
             sentence, refs = row.get('claim_text'), row.get('evidence_refs')
             if not isinstance(sentence, str) or not sentence.strip() or not isinstance(refs, list):
                 raise ValueError('주장 문장과 근거 참조 목록이 필요합니다.')
-            if any(not isinstance(ref, str) or ref not in allowed_refs for ref in refs):
-                raise ValueError('제공되지 않은 근거 참조입니다.')
+            if any(not isinstance(ref, str) for ref in refs):
+                raise ValueError('근거 참조는 문자열이어야 합니다.')
             claim_id = f'claim_{number:04d}' if target_ids is None else row.get('claim_id')
+            if any(ref not in allowed_refs for ref in refs):
+                # 이슈 #58-2: 출처 번호가 틀린 주장 하나 때문에 나머지 정상 주장까지 버리지 않는다.
+                # 틀린 주장은 근거 참조를 모두 비워 검증 대상에서 빼고, 워크플로가 근거 없는 주장으로 보류한다.
+                # 보정 호출에서는 고친 주장을 버리고 원래 주장의 판정을 유지한다.
+                invalid_refs.append(claim_id if isinstance(claim_id, str) else f'row_{number:04d}')
+                if target_ids is not None:
+                    continue
+                refs = []
             if (not isinstance(claim_id, str) or claim_id in seen
                     or (target_ids is not None and claim_id not in target_ids)):
                 raise ValueError('주장 ID가 중복됐거나 보정 대상 밖입니다.')
@@ -373,7 +382,9 @@ class DraftAnswerNode:
             claims.append(DraftClaim(claim_id, sentence, list(dict.fromkeys(refs))))
         if claims and not any(c.evidence_refs for c in claims):
             raise ValueError('생성한 모든 주장에 근거 참조가 없습니다.')
-        return ReviewDraft(request_ref, claims, unanswered)
+        if target_ids is not None and rows and not claims:
+            raise ValueError('고친 주장이 모두 제공되지 않은 근거를 참조합니다.')
+        return ReviewDraft(request_ref, claims, unanswered), invalid_refs
 
 
 

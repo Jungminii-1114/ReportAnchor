@@ -287,7 +287,8 @@ class ComparativeAnalysisWorkflow:
         if report.comparability == "comparable":
             outcome = (built.outcome or "comparison_confirmed") if publish else "comparison_withheld"
         reported_changes = audit_reported_changes(spec, finding, self.block_lookup) if publish else []
-        if any(not change.matches for change in reported_changes):
+        # 마지막 자리 1 차이(반올림)는 원문 금액 기준 계산을 그대로 보여 주고 안내만 붙인다.
+        if any(not change.matches and not change.rounding_only for change in reported_changes):
             publish, outcome = False, "comparison_withheld"
             issues.append(ComparisonIssue("reported_change", "REPORTED_CHANGE_MISMATCH",
                                           [target.target_id for target in spec.targets]))

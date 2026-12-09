@@ -104,6 +104,17 @@ def build_manifest(
     )
 
 
+SCAN_IMAGE_COVERAGE = 0.8  # 이미지가 페이지 넓이의 이만큼 이상을 덮으면 스캔 페이지로 본다.
+
+
+def _image_coverage(page) -> float:
+    area = abs(page.rect)
+    if not area:
+        return 0.0
+    covered = sum(abs(pymupdf.Rect(info["bbox"]) & page.rect) for info in page.get_image_info())
+    return min(1.0, covered / area)
+
+
 def extract_pdf(
     pdf_path: str | Path,
     source_url: str | None = None,
@@ -144,7 +155,13 @@ def extract_pdf(
             status = "no_native_text" if not native_char_count else (
                 "low_text" if native_char_count < low_text_threshold else "native_text_extracted"
             )
-            if ocr_language and not native_char_count and page.get_image_info():
+            # 이슈 #58-6: 쪽 번호·머리글 몇 글자만 텍스트이고 본문은 스캔 이미지인 페이지도 OCR한다.
+            # 표지 사진처럼 이미지가 커도 원래 글자가 짧은 정상 페이지가 있으므로, OCR 결과가 원래 글자보다
+            # 길 때만 OCR 결과를 쓴다.
+            scanned_with_stray_text = (0 < native_char_count < low_text_threshold
+                                       and _image_coverage(page) >= SCAN_IMAGE_COVERAGE)
+            native_textpage, native_text = textpage, text
+            if ocr_language and (scanned_with_stray_text or (not native_char_count and page.get_image_info())):
                 if tessdata is None and not ocr_setup_failed:
                     try:
                         tessdata = Path(pymupdf.get_tessdata(ocr_tessdata))
@@ -160,8 +177,10 @@ def extract_pdf(
                         text = page.get_text("text", textpage=textpage, sort=True)
                         extraction_method = "ocr"
                         status = "ocr_text_extracted" if text.strip() else "ocr_no_text"
+                        if native_char_count and len(text.strip()) <= native_char_count:
+                            textpage, text, extraction_method, status = native_textpage, native_text, "native_text", "low_text"
                     except (RuntimeError, ValueError):
-                        pass
+                        textpage, text = native_textpage, native_text
             char_count = len(text.strip())
             pages.append(PageManifest(
                 doc_id=manifest.doc_id,

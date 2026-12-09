@@ -568,11 +568,25 @@ class ComparisonWorkflowTests(unittest.TestCase):
         self.assertEqual(result.calculations, [])
         self.assertEqual([value.parsed_decimal_str for value in result.verified_values], ["4532", "4566"])
         disagree, = [change for change in result.reported_changes if not change.matches]
-        self.assertEqual((disagree.reported_text, disagree.calculation_at_reported_precision),
-                         ("+0.5%", "0.8%"))
+        self.assertEqual((disagree.reported_text, disagree.calculation_at_reported_precision, disagree.rounding_only),
+                         ("+0.5%", "0.8%", False))
         self.assertEqual([issue.code for issue in result.issues], ["REPORTED_CHANGE_MISMATCH"])
 
 
+
+    def test_last_digit_rate_difference_is_rounding_and_keeps_the_calculation(self):
+        # 이슈 #59: 0.75%를 원문이 0.7%로 적은 경우처럼 마지막 자리 1 차이는 보류하지 않는다.
+        workflow = self._workflow(Client())
+        workflow.block_lookup["audit-heading"] = block("audit-heading", METRIC, 3)
+        raw = "❍2024년 4,532백만원 → 2025년 4,566백만원(+34백만원, +0.7% 증)"
+        workflow.block_lookup["audit-value"] = block("audit-value", raw, 3)
+        result = workflow.run(ComparisonTask("test", QUESTION, [DocumentRef("doc", "v1")]))
+        self.assertEqual(result.outcome, "comparison_confirmed")
+        self.assertTrue(result.calculations)
+        rate, = [change for change in result.reported_changes if change.operation == "percent_change"]
+        self.assertEqual((rate.reported_text, rate.calculation_at_reported_precision, rate.matches, rate.rounding_only),
+                         ("+0.7%", "0.8%", False, True))
+        self.assertNotIn("REPORTED_CHANGE_MISMATCH", [issue.code for issue in result.issues])
 
     def test_kistep_disbursement_uses_same_table_not_income_amount(self):
         key = "kistep_2025_plan_0530d100e085"
