@@ -407,6 +407,29 @@ class Decision:
 SMALL_GAP_SHARE = Decimal("0.5")
 
 
+def rule_order(options: Options) -> list[str]:
+    """All offered information in the rule's order: rule_choice() first, the rest in the order they were offered."""
+    first = rule_choice(options)
+    return [first, *(info for info in options.allowed if info != first)] if first else []
+
+
+MARKS = "①②③④"
+
+
+def checklist(order: list[str], options: Options, request: BudgetRequest) -> tuple[str, str]:
+    """(notice, summary) listing every candidate. 2026-12-09 검증에서 '먼저 물을 정보 하나'는 라벨러끼리도
+    절반만 일치해, 하나를 추천하지 않고 후보 전체를 함께 안내한다. 순서는 규칙 순서지만 우선순위로 내세우지 않는다."""
+    if len(order) <= 1:
+        message = next_step(order[0] if order else None, options, request)
+        return message, message
+    lead = next_step(order[0], options, request).split(" 먼저 이 정보를 요청해 보세요 — ", 1)[0]
+    items = " ".join(f"{MARKS[n]} {candidate_text(info, options, request)}" for n, info in enumerate(order))
+    labels = INFO_LABELS_STATED if options.reason else INFO_LABELS
+    notice = f"{lead} 다음 정보를 함께 요청해 보세요(어느 것을 먼저 볼지는 상황에 따라 달라요). {items}"
+    summary = f"{lead} 다음 정보를 함께 요청해 보세요: {', '.join(labels[info] for info in order)}."
+    return notice, summary
+
+
 def rule_choice(options: Options) -> str | None:
     """Pick what to confirm next from the code-checked facts alone (the budget pilot no longer calls a model).
 
@@ -563,19 +586,17 @@ def augment(result: dict[str, Any], view: dict[str, Any], request: BudgetRequest
 
     # 2026-12-09부터 확인할 정보는 규칙(rule_choice)이 정한다. Zoro-1은 LLM 라벨 대비 단순 규칙보다 낫지 않았다
     # (docs/zoro-pilot-implementation.md). decide()와 모델 경로는 오프라인 평가 스크립트용으로만 남긴다.
-    action = rule_choice(options)
-    message = next_step(action, options, request)
-    trace: dict[str, Any] = {"status": "rule", "decided_by": "rule", "action": action, "focus": options.focus,
-                             "offered_actions": list(allowed), "change_reason": "stated" if reason else "unknown"}
-    extra = [AnswerNotice(code="decision_rule", text="확인할 정보는 조건 검사 결과에 따라 코드 규칙으로 정했어요.")]
-    others = [info for info in allowed if info != action]
-    if others:
-        labels = INFO_LABELS_STATED if reason else INFO_LABELS
-        extra.append(AnswerNotice(code="decision_alternatives",
-            text=f"함께 확인해 볼 수 있는 정보: {', '.join(labels[info] for info in others)}."))
+    # 확인할 정보 후보는 규칙이 정하고 모두 함께 보여 준다. 하나만 고르는 규칙은 2026-12-09 검증 세트에서
+    # 합격선에 못 미쳤다(docs/zoro-labels-heldout/RESULTS.md). rule_choice()는 목록의 순서에만 쓴다.
+    order = rule_order(options)
+    message, summary = checklist(order, options, request)
+    trace: dict[str, Any] = {"status": "rule", "decided_by": "rule", "action": order[0] if order else None,
+                             "order": order, "focus": options.focus, "offered_actions": list(allowed),
+                             "change_reason": "stated" if reason else "unknown"}
     answer.notices.append(AnswerNotice(code="decision_next_action", text=message))
-    answer.notices.extend(extra)
+    answer.notices.append(AnswerNotice(code="decision_rule",
+        text="확인할 정보 후보는 조건 검사 결과에 따라 코드 규칙으로 정했어요."))
     answer.notices.append(AnswerNotice(code="decision_unknown_impact",
         text="차년도 금액은 입력한 가정이에요. 문서에서 차년도 확정액이나 운영 효과를 확인한 것은 아니에요."))
-    view["summary"] += " " + message
+    view["summary"] += " " + summary
     return trace
