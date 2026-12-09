@@ -12,7 +12,7 @@ from reportanchor.app import create_app
 from reportanchor.config import Settings
 from reportanchor.decision_support import (DECISION_QUESTION, DECISION_QUESTION_STATED, NEUTRAL_IDS, BudgetRequest, Decision, StatedReason,
                                            analyze, augment, candidates, decide, decision_question, find_stated_reason, model_state,
-                                           next_step, parse, route_hint, rule_choice)
+                                           next_step, parse, route_hint, rule_choice, rule_order)
 from reportanchor.public_view import compose_text
 from rag.llm.zoro import Choice, ZoroClient, ZoroError
 
@@ -175,33 +175,38 @@ def test_budget_pilot_routes_with_real_workspace_and_checks_source_and_boundary(
         options = requests[-1]
         assert options.focus == "freeze" and "maintain" not in options.allowed
         assert list(options.allowed) == ["increase_reason", "essential_floor", "reducible_items"]
-        # 유지안 초과폭 16은 변동폭 34의 절반보다 작아 '조금만 줄이면 되는' 경우 → 줄일 항목부터
-        assert "동결안이 조건을 충족해요" in review["summary_text"] and "줄이거나 미룰 수 있는 비용" in review["summary_text"]
+        # 하나를 추천하지 않고 후보 셋을 모두 안내한다. 순서는 규칙 순서(초과폭 16 < 변동폭 34의 절반 → 줄일 항목 먼저).
+        assert review["summary_text"].endswith(
+            "동결안이 조건을 충족해요. 이 안을 검토하려면 다음 정보를 함께 요청해 보세요: 조정 가능 비용 항목, 증감 사유, 필수 지출 내역.")
         codes = {notice["code"]: notice["text"] for notice in review["answer"]["notices"]}
-        assert "decision_rule" in codes and codes["decision_alternatives"] == "함께 확인해 볼 수 있는 정보: 증감 사유, 필수 지출 내역."
+        listed = codes["decision_next_action"]
+        assert "어느 것을 먼저 볼지는 상황에 따라 달라요" in listed and "먼저 이 정보를" not in listed
+        assert listed.index("① 줄이거나 미룰 수 있는 비용") < listed.index("② 2025년 증가분") < listed.index("③ 경상운영비 가운데")
+        assert "decision_rule" in codes and "decision_alternatives" not in codes
         for expression, expected in (("이하", "met"), ("미만", "not_met")):
             query = "의사결정: 2024년과 2025년 경상운영비를 비교하고, 차년도 상한은 4,566백만원 " + expression
             result = run_query(client, question=query, document_ids=[public_id])
             assert result["answer"]["blocks"][1]["items"][0]["verdict"] == expected, result
 
-        # 두 가정이 모두 충족하고 여유가 넉넉하면 현행 예산안 기준으로 증감 사유만 안내한다(후보 하나, 대안 안내 없음).
+        # 두 가정이 모두 충족하고 여유가 넉넉하면 후보가 하나라 목록 없이 증감 사유만 안내한다.
         both_eligible = run_query(client, question=QUESTION.replace("4,550백만원", "5,000백만원"),
                                   document_ids=[public_id])
         assert both_eligible["thread_status"] == "complete"
         both_codes = [notice["code"] for notice in both_eligible["answer"]["notices"]]
-        assert "decision_rule" in both_codes and "decision_alternatives" not in both_codes
+        assert "decision_rule" in both_codes
+        assert "먼저 이 정보를 요청해 보세요" in both_eligible["summary_text"] and "①" not in both_eligible["summary_text"]
         assert "증가분 34백만원" in both_eligible["summary_text"]
         assert "현행 예산안(최근 예산 수준 유지안)을 기준으로" in both_eligible["summary_text"]
 
-        # 두 가정 모두 상한을 넘고 초과폭(동결안 32)이 변동폭의 절반(17)보다 크면 필수 지출부터 묻는다.
+        # 두 가정 모두 상한을 넘고 초과폭(동결안 32)이 변동폭의 절반(17)보다 크면 필수 지출이 목록 맨 앞이다.
         none_eligible = run_query(client, question=QUESTION.replace("4,550백만원", "4,500백만원"),
                                   document_ids=[public_id])
         assert none_eligible["thread_status"] == "complete"
         assert requests[-1].focus == "cut"
         assert list(requests[-1].allowed) == ["essential_floor", "reducible_items"]
-        assert "추가 절감이 필요해요" in none_eligible["summary_text"] and "필수 지출" in none_eligible["summary_text"]
+        assert none_eligible["summary_text"].endswith("다음 정보를 함께 요청해 보세요: 필수 지출 내역, 조정 가능 비용 항목.")
         codes = [notice["code"] for notice in none_eligible["answer"]["notices"]]
-        assert "decision_low_confidence" not in codes and "decision_alternatives" in codes
+        assert "decision_low_confidence" not in codes and "decision_alternatives" not in codes
 
         revoke_during_choice = True
         stale = run_query(client, question="의사결정: " + QUESTION, document_ids=[public_id])
@@ -427,10 +432,11 @@ def test_document_reason_is_cited_and_used_by_the_rule(tmp_path, monkeypatch):
     options = seen[-1]
     assert options.reason is not None and options.reason.text.startswith("신규인력(5명)")
     assert options.allowed["increase_reason"].startswith("문서에 적힌 증가 사유(‘신규인력(5명)")
-    # 초과폭 16 < 변동폭 34의 절반 → 줄일 항목부터. 대안 안내는 사유를 다시 묻지 않고 항목별 금액을 적는다.
-    assert "줄이거나 미룰 수 있는 비용" in review["summary_text"]
-    alternatives = [n["text"] for n in review["answer"]["notices"] if n["code"] == "decision_alternatives"]
-    assert alternatives == ["함께 확인해 볼 수 있는 정보: 문서에 적힌 사유의 항목별 금액, 필수 지출 내역."]
+    # 사유가 적혀 있으면 목록은 사유를 다시 묻지 않고 그 사유의 항목별 금액을 적는다.
+    assert review["summary_text"].endswith(
+        "다음 정보를 함께 요청해 보세요: 조정 가능 비용 항목, 문서에 적힌 사유의 항목별 금액, 필수 지출 내역.")
+    listed = next(n["text"] for n in review["answer"]["notices"] if n["code"] == "decision_next_action")
+    assert "② 문서에 적힌 증가 사유(‘신규인력(5명)" in listed
 
 
 @pytest.mark.parametrize("metric", ["경상운영비", "인건비", "시설비"])
@@ -481,3 +487,10 @@ def test_rule_choice_follows_the_size_of_the_gap_and_the_stated_reason(limit, op
 def test_rule_choice_takes_the_only_candidate_or_none():
     assert rule_choice(candidates(AMOUNTS, budget("5000"))) == "increase_reason"
     assert rule_choice(candidates({2024: Decimal("4566"), 2025: Decimal("4566")}, budget("5000"))) is None
+
+
+def test_rule_order_puts_the_rule_choice_first_and_keeps_every_candidate():
+    options = candidates(AMOUNTS, budget("4558"))
+    assert rule_order(options) == ["reducible_items", "increase_reason", "essential_floor"]
+    assert rule_order(candidates(AMOUNTS, budget("5000"))) == ["increase_reason"]
+    assert rule_order(candidates({2024: Decimal("4566"), 2025: Decimal("4566")}, budget("5000"))) == []

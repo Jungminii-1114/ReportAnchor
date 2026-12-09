@@ -1,0 +1,1733 @@
+{
+  "seed": 20261211,
+  "unit": "백만원",
+  "years": [
+    2024,
+    2025
+  ],
+  "set": "heldout",
+  "cases": [
+    {
+      "case_id": "direct-upper_mid_r30",
+      "metric": "연구직접비",
+      "earlier": "32750",
+      "later": "35997",
+      "bound": "35023",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.111, p.112",
+      "note": "",
+      "reason": {
+        "text": "IRIS 고도화 등 정부수탁사업 증액",
+        "page": 112,
+        "block_id": "heldout:p0112",
+        "start": 0,
+        "end": 20
+      },
+      "kind": "model",
+      "focus": "freeze",
+      "letters": {
+        "A": "reducible_items",
+        "B": "increase_reason",
+        "C": "essential_floor"
+      }
+    },
+    {
+      "case_id": "direct-upper_mid_r45",
+      "metric": "연구직접비",
+      "earlier": "32750",
+      "later": "35997",
+      "bound": "34536",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.111, p.112",
+      "note": "",
+      "reason": {
+        "text": "IRIS 고도화 등 정부수탁사업 증액",
+        "page": 112,
+        "block_id": "heldout:p0112",
+        "start": 0,
+        "end": 20
+      },
+      "kind": "model",
+      "focus": "freeze",
+      "letters": {
+        "A": "reducible_items",
+        "B": "essential_floor",
+        "C": "increase_reason"
+      }
+    },
+    {
+      "case_id": "direct-upper_mid_r55",
+      "metric": "연구직접비",
+      "earlier": "32750",
+      "later": "35997",
+      "bound": "34211",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.111, p.112",
+      "note": "",
+      "reason": {
+        "text": "IRIS 고도화 등 정부수탁사업 증액",
+        "page": 112,
+        "block_id": "heldout:p0112",
+        "start": 0,
+        "end": 20
+      },
+      "kind": "model",
+      "focus": "freeze",
+      "letters": {
+        "A": "increase_reason",
+        "B": "reducible_items",
+        "C": "essential_floor"
+      }
+    },
+    {
+      "case_id": "direct-upper_mid_r70",
+      "metric": "연구직접비",
+      "earlier": "32750",
+      "later": "35997",
+      "bound": "33724",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.111, p.112",
+      "note": "",
+      "reason": {
+        "text": "IRIS 고도화 등 정부수탁사업 증액",
+        "page": 112,
+        "block_id": "heldout:p0112",
+        "start": 0,
+        "end": 20
+      },
+      "kind": "model",
+      "focus": "freeze",
+      "letters": {
+        "A": "increase_reason",
+        "B": "essential_floor",
+        "C": "reducible_items"
+      }
+    },
+    {
+      "case_id": "direct-upper_cut_r30",
+      "metric": "연구직접비",
+      "earlier": "32750",
+      "later": "35997",
+      "bound": "31776",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.111, p.112",
+      "note": "",
+      "reason": {
+        "text": "IRIS 고도화 등 정부수탁사업 증액",
+        "page": 112,
+        "block_id": "heldout:p0112",
+        "start": 0,
+        "end": 20
+      },
+      "kind": "model",
+      "focus": "cut",
+      "letters": {
+        "A": "reducible_items",
+        "B": "essential_floor"
+      }
+    },
+    {
+      "case_id": "direct-upper_cut_r55",
+      "metric": "연구직접비",
+      "earlier": "32750",
+      "later": "35997",
+      "bound": "30964",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.111, p.112",
+      "note": "",
+      "reason": {
+        "text": "IRIS 고도화 등 정부수탁사업 증액",
+        "page": 112,
+        "block_id": "heldout:p0112",
+        "start": 0,
+        "end": 20
+      },
+      "kind": "model",
+      "focus": "cut",
+      "letters": {
+        "A": "reducible_items",
+        "B": "essential_floor"
+      }
+    },
+    {
+      "case_id": "direct-upper_cut_r150",
+      "metric": "연구직접비",
+      "earlier": "32750",
+      "later": "35997",
+      "bound": "27880",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.111, p.112",
+      "note": "",
+      "reason": {
+        "text": "IRIS 고도화 등 정부수탁사업 증액",
+        "page": 112,
+        "block_id": "heldout:p0112",
+        "start": 0,
+        "end": 20
+      },
+      "kind": "model",
+      "focus": "cut",
+      "letters": {
+        "A": "essential_floor",
+        "B": "reducible_items"
+      }
+    },
+    {
+      "case_id": "direct-upper_tight",
+      "metric": "연구직접비",
+      "earlier": "32750",
+      "later": "35997",
+      "bound": "36971",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.111, p.112",
+      "note": "",
+      "reason": {
+        "text": "IRIS 고도화 등 정부수탁사업 증액",
+        "page": 112,
+        "block_id": "heldout:p0112",
+        "start": 0,
+        "end": 20
+      },
+      "kind": "model",
+      "focus": "both_tight",
+      "letters": {
+        "A": "reducible_items",
+        "B": "increase_reason"
+      }
+    },
+    {
+      "case_id": "direct-upper_ample",
+      "metric": "연구직접비",
+      "earlier": "32750",
+      "later": "35997",
+      "bound": "45738",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.111, p.112",
+      "note": "",
+      "reason": {
+        "text": "IRIS 고도화 등 정부수탁사업 증액",
+        "page": 112,
+        "block_id": "heldout:p0112",
+        "start": 0,
+        "end": 20
+      },
+      "kind": "rule",
+      "focus": "both_ample",
+      "letters": {
+        "A": "increase_reason"
+      }
+    },
+    {
+      "case_id": "direct-lower_raise",
+      "metric": "연구직접비",
+      "earlier": "32750",
+      "later": "35997",
+      "bound": "37621",
+      "operator": ">=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.111, p.112",
+      "note": "",
+      "reason": {
+        "text": "IRIS 고도화 등 정부수탁사업 증액",
+        "page": 112,
+        "block_id": "heldout:p0112",
+        "start": 0,
+        "end": 20
+      },
+      "kind": "rule",
+      "focus": "raise",
+      "letters": {
+        "A": "increase_basis"
+      }
+    },
+    {
+      "case_id": "direct-lower_mid",
+      "metric": "연구직접비",
+      "earlier": "32750",
+      "later": "35997",
+      "bound": "34374",
+      "operator": ">=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.111, p.112",
+      "note": "",
+      "reason": {
+        "text": "IRIS 고도화 등 정부수탁사업 증액",
+        "page": 112,
+        "block_id": "heldout:p0112",
+        "start": 0,
+        "end": 20
+      },
+      "kind": "rule",
+      "focus": "maintain",
+      "letters": {
+        "A": "increase_reason"
+      }
+    },
+    {
+      "case_id": "direct_noreason-upper_mid_r30",
+      "metric": "연구직접비",
+      "earlier": "32750",
+      "later": "35997",
+      "bound": "35023",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.111, p.112",
+      "note": "변형: 문서 사유를 시스템이 찾지 못했다고 가정",
+      "reason": null,
+      "kind": "model",
+      "focus": "freeze",
+      "letters": {
+        "A": "reducible_items",
+        "B": "increase_reason",
+        "C": "essential_floor"
+      }
+    },
+    {
+      "case_id": "direct_noreason-upper_mid_r45",
+      "metric": "연구직접비",
+      "earlier": "32750",
+      "later": "35997",
+      "bound": "34536",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.111, p.112",
+      "note": "변형: 문서 사유를 시스템이 찾지 못했다고 가정",
+      "reason": null,
+      "kind": "model",
+      "focus": "freeze",
+      "letters": {
+        "A": "increase_reason",
+        "B": "essential_floor",
+        "C": "reducible_items"
+      }
+    },
+    {
+      "case_id": "direct_noreason-upper_mid_r55",
+      "metric": "연구직접비",
+      "earlier": "32750",
+      "later": "35997",
+      "bound": "34211",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.111, p.112",
+      "note": "변형: 문서 사유를 시스템이 찾지 못했다고 가정",
+      "reason": null,
+      "kind": "model",
+      "focus": "freeze",
+      "letters": {
+        "A": "essential_floor",
+        "B": "increase_reason",
+        "C": "reducible_items"
+      }
+    },
+    {
+      "case_id": "direct_noreason-upper_mid_r70",
+      "metric": "연구직접비",
+      "earlier": "32750",
+      "later": "35997",
+      "bound": "33724",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.111, p.112",
+      "note": "변형: 문서 사유를 시스템이 찾지 못했다고 가정",
+      "reason": null,
+      "kind": "model",
+      "focus": "freeze",
+      "letters": {
+        "A": "increase_reason",
+        "B": "reducible_items",
+        "C": "essential_floor"
+      }
+    },
+    {
+      "case_id": "direct_noreason-upper_cut_r30",
+      "metric": "연구직접비",
+      "earlier": "32750",
+      "later": "35997",
+      "bound": "31776",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.111, p.112",
+      "note": "변형: 문서 사유를 시스템이 찾지 못했다고 가정",
+      "reason": null,
+      "kind": "model",
+      "focus": "cut",
+      "letters": {
+        "A": "reducible_items",
+        "B": "essential_floor"
+      }
+    },
+    {
+      "case_id": "direct_noreason-upper_cut_r55",
+      "metric": "연구직접비",
+      "earlier": "32750",
+      "later": "35997",
+      "bound": "30964",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.111, p.112",
+      "note": "변형: 문서 사유를 시스템이 찾지 못했다고 가정",
+      "reason": null,
+      "kind": "model",
+      "focus": "cut",
+      "letters": {
+        "A": "reducible_items",
+        "B": "essential_floor"
+      }
+    },
+    {
+      "case_id": "direct_noreason-upper_cut_r150",
+      "metric": "연구직접비",
+      "earlier": "32750",
+      "later": "35997",
+      "bound": "27880",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.111, p.112",
+      "note": "변형: 문서 사유를 시스템이 찾지 못했다고 가정",
+      "reason": null,
+      "kind": "model",
+      "focus": "cut",
+      "letters": {
+        "A": "essential_floor",
+        "B": "reducible_items"
+      }
+    },
+    {
+      "case_id": "direct_noreason-upper_tight",
+      "metric": "연구직접비",
+      "earlier": "32750",
+      "later": "35997",
+      "bound": "36971",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.111, p.112",
+      "note": "변형: 문서 사유를 시스템이 찾지 못했다고 가정",
+      "reason": null,
+      "kind": "model",
+      "focus": "both_tight",
+      "letters": {
+        "A": "increase_reason",
+        "B": "reducible_items"
+      }
+    },
+    {
+      "case_id": "direct_noreason-upper_ample",
+      "metric": "연구직접비",
+      "earlier": "32750",
+      "later": "35997",
+      "bound": "45738",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.111, p.112",
+      "note": "변형: 문서 사유를 시스템이 찾지 못했다고 가정",
+      "reason": null,
+      "kind": "rule",
+      "focus": "both_ample",
+      "letters": {
+        "A": "increase_reason"
+      }
+    },
+    {
+      "case_id": "direct_noreason-lower_raise",
+      "metric": "연구직접비",
+      "earlier": "32750",
+      "later": "35997",
+      "bound": "37621",
+      "operator": ">=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.111, p.112",
+      "note": "변형: 문서 사유를 시스템이 찾지 못했다고 가정",
+      "reason": null,
+      "kind": "rule",
+      "focus": "raise",
+      "letters": {
+        "A": "increase_basis"
+      }
+    },
+    {
+      "case_id": "direct_noreason-lower_mid",
+      "metric": "연구직접비",
+      "earlier": "32750",
+      "later": "35997",
+      "bound": "34374",
+      "operator": ">=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.111, p.112",
+      "note": "변형: 문서 사유를 시스템이 찾지 못했다고 가정",
+      "reason": null,
+      "kind": "rule",
+      "focus": "maintain",
+      "letters": {
+        "A": "increase_reason"
+      }
+    },
+    {
+      "case_id": "contract_personnel-upper_mid_r30",
+      "metric": "수탁사업 재원 인건비",
+      "earlier": "9067",
+      "later": "9680",
+      "bound": "9496",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.105",
+      "note": "",
+      "reason": {
+        "text": "수탁사업 인건비 흡수율 증액(+613)",
+        "page": 105,
+        "block_id": "heldout:p0105",
+        "start": 0,
+        "end": 21
+      },
+      "kind": "model",
+      "focus": "freeze",
+      "letters": {
+        "A": "increase_reason",
+        "B": "reducible_items",
+        "C": "essential_floor"
+      }
+    },
+    {
+      "case_id": "contract_personnel-upper_mid_r45",
+      "metric": "수탁사업 재원 인건비",
+      "earlier": "9067",
+      "later": "9680",
+      "bound": "9404",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.105",
+      "note": "",
+      "reason": {
+        "text": "수탁사업 인건비 흡수율 증액(+613)",
+        "page": 105,
+        "block_id": "heldout:p0105",
+        "start": 0,
+        "end": 21
+      },
+      "kind": "model",
+      "focus": "freeze",
+      "letters": {
+        "A": "reducible_items",
+        "B": "essential_floor",
+        "C": "increase_reason"
+      }
+    },
+    {
+      "case_id": "contract_personnel-upper_mid_r55",
+      "metric": "수탁사업 재원 인건비",
+      "earlier": "9067",
+      "later": "9680",
+      "bound": "9343",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.105",
+      "note": "",
+      "reason": {
+        "text": "수탁사업 인건비 흡수율 증액(+613)",
+        "page": 105,
+        "block_id": "heldout:p0105",
+        "start": 0,
+        "end": 21
+      },
+      "kind": "model",
+      "focus": "freeze",
+      "letters": {
+        "A": "increase_reason",
+        "B": "reducible_items",
+        "C": "essential_floor"
+      }
+    },
+    {
+      "case_id": "contract_personnel-upper_mid_r70",
+      "metric": "수탁사업 재원 인건비",
+      "earlier": "9067",
+      "later": "9680",
+      "bound": "9251",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.105",
+      "note": "",
+      "reason": {
+        "text": "수탁사업 인건비 흡수율 증액(+613)",
+        "page": 105,
+        "block_id": "heldout:p0105",
+        "start": 0,
+        "end": 21
+      },
+      "kind": "model",
+      "focus": "freeze",
+      "letters": {
+        "A": "essential_floor",
+        "B": "increase_reason",
+        "C": "reducible_items"
+      }
+    },
+    {
+      "case_id": "contract_personnel-upper_cut_r30",
+      "metric": "수탁사업 재원 인건비",
+      "earlier": "9067",
+      "later": "9680",
+      "bound": "8883",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.105",
+      "note": "",
+      "reason": {
+        "text": "수탁사업 인건비 흡수율 증액(+613)",
+        "page": 105,
+        "block_id": "heldout:p0105",
+        "start": 0,
+        "end": 21
+      },
+      "kind": "model",
+      "focus": "cut",
+      "letters": {
+        "A": "reducible_items",
+        "B": "essential_floor"
+      }
+    },
+    {
+      "case_id": "contract_personnel-upper_cut_r55",
+      "metric": "수탁사업 재원 인건비",
+      "earlier": "9067",
+      "later": "9680",
+      "bound": "8730",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.105",
+      "note": "",
+      "reason": {
+        "text": "수탁사업 인건비 흡수율 증액(+613)",
+        "page": 105,
+        "block_id": "heldout:p0105",
+        "start": 0,
+        "end": 21
+      },
+      "kind": "model",
+      "focus": "cut",
+      "letters": {
+        "A": "reducible_items",
+        "B": "essential_floor"
+      }
+    },
+    {
+      "case_id": "contract_personnel-upper_cut_r150",
+      "metric": "수탁사업 재원 인건비",
+      "earlier": "9067",
+      "later": "9680",
+      "bound": "8148",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.105",
+      "note": "",
+      "reason": {
+        "text": "수탁사업 인건비 흡수율 증액(+613)",
+        "page": 105,
+        "block_id": "heldout:p0105",
+        "start": 0,
+        "end": 21
+      },
+      "kind": "model",
+      "focus": "cut",
+      "letters": {
+        "A": "reducible_items",
+        "B": "essential_floor"
+      }
+    },
+    {
+      "case_id": "contract_personnel-upper_tight",
+      "metric": "수탁사업 재원 인건비",
+      "earlier": "9067",
+      "later": "9680",
+      "bound": "9864",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.105",
+      "note": "",
+      "reason": {
+        "text": "수탁사업 인건비 흡수율 증액(+613)",
+        "page": 105,
+        "block_id": "heldout:p0105",
+        "start": 0,
+        "end": 21
+      },
+      "kind": "model",
+      "focus": "both_tight",
+      "letters": {
+        "A": "increase_reason",
+        "B": "reducible_items"
+      }
+    },
+    {
+      "case_id": "contract_personnel-upper_ample",
+      "metric": "수탁사업 재원 인건비",
+      "earlier": "9067",
+      "later": "9680",
+      "bound": "11519",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.105",
+      "note": "",
+      "reason": {
+        "text": "수탁사업 인건비 흡수율 증액(+613)",
+        "page": 105,
+        "block_id": "heldout:p0105",
+        "start": 0,
+        "end": 21
+      },
+      "kind": "rule",
+      "focus": "both_ample",
+      "letters": {
+        "A": "increase_reason"
+      }
+    },
+    {
+      "case_id": "contract_personnel-lower_raise",
+      "metric": "수탁사업 재원 인건비",
+      "earlier": "9067",
+      "later": "9680",
+      "bound": "9987",
+      "operator": ">=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.105",
+      "note": "",
+      "reason": {
+        "text": "수탁사업 인건비 흡수율 증액(+613)",
+        "page": 105,
+        "block_id": "heldout:p0105",
+        "start": 0,
+        "end": 21
+      },
+      "kind": "rule",
+      "focus": "raise",
+      "letters": {
+        "A": "increase_basis"
+      }
+    },
+    {
+      "case_id": "contract_personnel-lower_mid",
+      "metric": "수탁사업 재원 인건비",
+      "earlier": "9067",
+      "later": "9680",
+      "bound": "9374",
+      "operator": ">=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.105",
+      "note": "",
+      "reason": {
+        "text": "수탁사업 인건비 흡수율 증액(+613)",
+        "page": 105,
+        "block_id": "heldout:p0105",
+        "start": 0,
+        "end": 21
+      },
+      "kind": "rule",
+      "focus": "maintain",
+      "letters": {
+        "A": "increase_reason"
+      }
+    },
+    {
+      "case_id": "fixedterm_personnel-upper_mid_r30",
+      "metric": "무기계약직 인건비",
+      "earlier": "4174",
+      "later": "4380",
+      "bound": "4318",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.105",
+      "note": "",
+      "reason": {
+        "text": "신규인력(2명) 인건비 및 처우개선분 증액(+206)",
+        "page": 105,
+        "block_id": "heldout:p0105",
+        "start": 0,
+        "end": 29
+      },
+      "kind": "model",
+      "focus": "freeze",
+      "letters": {
+        "A": "increase_reason",
+        "B": "reducible_items",
+        "C": "essential_floor"
+      }
+    },
+    {
+      "case_id": "fixedterm_personnel-upper_mid_r45",
+      "metric": "무기계약직 인건비",
+      "earlier": "4174",
+      "later": "4380",
+      "bound": "4287",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.105",
+      "note": "",
+      "reason": {
+        "text": "신규인력(2명) 인건비 및 처우개선분 증액(+206)",
+        "page": 105,
+        "block_id": "heldout:p0105",
+        "start": 0,
+        "end": 29
+      },
+      "kind": "model",
+      "focus": "freeze",
+      "letters": {
+        "A": "increase_reason",
+        "B": "essential_floor",
+        "C": "reducible_items"
+      }
+    },
+    {
+      "case_id": "fixedterm_personnel-upper_mid_r55",
+      "metric": "무기계약직 인건비",
+      "earlier": "4174",
+      "later": "4380",
+      "bound": "4267",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.105",
+      "note": "",
+      "reason": {
+        "text": "신규인력(2명) 인건비 및 처우개선분 증액(+206)",
+        "page": 105,
+        "block_id": "heldout:p0105",
+        "start": 0,
+        "end": 29
+      },
+      "kind": "model",
+      "focus": "freeze",
+      "letters": {
+        "A": "increase_reason",
+        "B": "reducible_items",
+        "C": "essential_floor"
+      }
+    },
+    {
+      "case_id": "fixedterm_personnel-upper_mid_r70",
+      "metric": "무기계약직 인건비",
+      "earlier": "4174",
+      "later": "4380",
+      "bound": "4236",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.105",
+      "note": "",
+      "reason": {
+        "text": "신규인력(2명) 인건비 및 처우개선분 증액(+206)",
+        "page": 105,
+        "block_id": "heldout:p0105",
+        "start": 0,
+        "end": 29
+      },
+      "kind": "model",
+      "focus": "freeze",
+      "letters": {
+        "A": "reducible_items",
+        "B": "increase_reason",
+        "C": "essential_floor"
+      }
+    },
+    {
+      "case_id": "fixedterm_personnel-upper_cut_r30",
+      "metric": "무기계약직 인건비",
+      "earlier": "4174",
+      "later": "4380",
+      "bound": "4112",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.105",
+      "note": "",
+      "reason": {
+        "text": "신규인력(2명) 인건비 및 처우개선분 증액(+206)",
+        "page": 105,
+        "block_id": "heldout:p0105",
+        "start": 0,
+        "end": 29
+      },
+      "kind": "model",
+      "focus": "cut",
+      "letters": {
+        "A": "essential_floor",
+        "B": "reducible_items"
+      }
+    },
+    {
+      "case_id": "fixedterm_personnel-upper_cut_r55",
+      "metric": "무기계약직 인건비",
+      "earlier": "4174",
+      "later": "4380",
+      "bound": "4061",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.105",
+      "note": "",
+      "reason": {
+        "text": "신규인력(2명) 인건비 및 처우개선분 증액(+206)",
+        "page": 105,
+        "block_id": "heldout:p0105",
+        "start": 0,
+        "end": 29
+      },
+      "kind": "model",
+      "focus": "cut",
+      "letters": {
+        "A": "essential_floor",
+        "B": "reducible_items"
+      }
+    },
+    {
+      "case_id": "fixedterm_personnel-upper_cut_r150",
+      "metric": "무기계약직 인건비",
+      "earlier": "4174",
+      "later": "4380",
+      "bound": "3865",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.105",
+      "note": "",
+      "reason": {
+        "text": "신규인력(2명) 인건비 및 처우개선분 증액(+206)",
+        "page": 105,
+        "block_id": "heldout:p0105",
+        "start": 0,
+        "end": 29
+      },
+      "kind": "model",
+      "focus": "cut",
+      "letters": {
+        "A": "reducible_items",
+        "B": "essential_floor"
+      }
+    },
+    {
+      "case_id": "fixedterm_personnel-upper_tight",
+      "metric": "무기계약직 인건비",
+      "earlier": "4174",
+      "later": "4380",
+      "bound": "4442",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.105",
+      "note": "",
+      "reason": {
+        "text": "신규인력(2명) 인건비 및 처우개선분 증액(+206)",
+        "page": 105,
+        "block_id": "heldout:p0105",
+        "start": 0,
+        "end": 29
+      },
+      "kind": "model",
+      "focus": "both_tight",
+      "letters": {
+        "A": "increase_reason",
+        "B": "reducible_items"
+      }
+    },
+    {
+      "case_id": "fixedterm_personnel-upper_ample",
+      "metric": "무기계약직 인건비",
+      "earlier": "4174",
+      "later": "4380",
+      "bound": "4998",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.105",
+      "note": "",
+      "reason": {
+        "text": "신규인력(2명) 인건비 및 처우개선분 증액(+206)",
+        "page": 105,
+        "block_id": "heldout:p0105",
+        "start": 0,
+        "end": 29
+      },
+      "kind": "rule",
+      "focus": "both_ample",
+      "letters": {
+        "A": "increase_reason"
+      }
+    },
+    {
+      "case_id": "fixedterm_personnel-lower_raise",
+      "metric": "무기계약직 인건비",
+      "earlier": "4174",
+      "later": "4380",
+      "bound": "4483",
+      "operator": ">=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.105",
+      "note": "",
+      "reason": {
+        "text": "신규인력(2명) 인건비 및 처우개선분 증액(+206)",
+        "page": 105,
+        "block_id": "heldout:p0105",
+        "start": 0,
+        "end": 29
+      },
+      "kind": "rule",
+      "focus": "raise",
+      "letters": {
+        "A": "increase_basis"
+      }
+    },
+    {
+      "case_id": "fixedterm_personnel-lower_mid",
+      "metric": "무기계약직 인건비",
+      "earlier": "4174",
+      "later": "4380",
+      "bound": "4277",
+      "operator": ">=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.105",
+      "note": "",
+      "reason": {
+        "text": "신규인력(2명) 인건비 및 처우개선분 증액(+206)",
+        "page": 105,
+        "block_id": "heldout:p0105",
+        "start": 0,
+        "end": 29
+      },
+      "kind": "rule",
+      "focus": "maintain",
+      "letters": {
+        "A": "increase_reason"
+      }
+    },
+    {
+      "case_id": "grant_opex-upper_mid_r30",
+      "metric": "출연금 재원 경상운영비",
+      "earlier": "2607",
+      "later": "2638",
+      "bound": "2629",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.109",
+      "note": "",
+      "reason": {
+        "text": "공공요금 인상 등 경상경비 31백만원 증액",
+        "page": 109,
+        "block_id": "heldout:p0109",
+        "start": 0,
+        "end": 23
+      },
+      "kind": "model",
+      "focus": "freeze",
+      "letters": {
+        "A": "reducible_items",
+        "B": "increase_reason",
+        "C": "essential_floor"
+      }
+    },
+    {
+      "case_id": "grant_opex-upper_mid_r45",
+      "metric": "출연금 재원 경상운영비",
+      "earlier": "2607",
+      "later": "2638",
+      "bound": "2624",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.109",
+      "note": "",
+      "reason": {
+        "text": "공공요금 인상 등 경상경비 31백만원 증액",
+        "page": 109,
+        "block_id": "heldout:p0109",
+        "start": 0,
+        "end": 23
+      },
+      "kind": "model",
+      "focus": "freeze",
+      "letters": {
+        "A": "essential_floor",
+        "B": "increase_reason",
+        "C": "reducible_items"
+      }
+    },
+    {
+      "case_id": "grant_opex-upper_mid_r55",
+      "metric": "출연금 재원 경상운영비",
+      "earlier": "2607",
+      "later": "2638",
+      "bound": "2621",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.109",
+      "note": "",
+      "reason": {
+        "text": "공공요금 인상 등 경상경비 31백만원 증액",
+        "page": 109,
+        "block_id": "heldout:p0109",
+        "start": 0,
+        "end": 23
+      },
+      "kind": "model",
+      "focus": "freeze",
+      "letters": {
+        "A": "increase_reason",
+        "B": "reducible_items",
+        "C": "essential_floor"
+      }
+    },
+    {
+      "case_id": "grant_opex-upper_mid_r70",
+      "metric": "출연금 재원 경상운영비",
+      "earlier": "2607",
+      "later": "2638",
+      "bound": "2616",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.109",
+      "note": "",
+      "reason": {
+        "text": "공공요금 인상 등 경상경비 31백만원 증액",
+        "page": 109,
+        "block_id": "heldout:p0109",
+        "start": 0,
+        "end": 23
+      },
+      "kind": "model",
+      "focus": "freeze",
+      "letters": {
+        "A": "reducible_items",
+        "B": "increase_reason",
+        "C": "essential_floor"
+      }
+    },
+    {
+      "case_id": "grant_opex-upper_cut_r30",
+      "metric": "출연금 재원 경상운영비",
+      "earlier": "2607",
+      "later": "2638",
+      "bound": "2598",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.109",
+      "note": "",
+      "reason": {
+        "text": "공공요금 인상 등 경상경비 31백만원 증액",
+        "page": 109,
+        "block_id": "heldout:p0109",
+        "start": 0,
+        "end": 23
+      },
+      "kind": "model",
+      "focus": "cut",
+      "letters": {
+        "A": "essential_floor",
+        "B": "reducible_items"
+      }
+    },
+    {
+      "case_id": "grant_opex-upper_cut_r55",
+      "metric": "출연금 재원 경상운영비",
+      "earlier": "2607",
+      "later": "2638",
+      "bound": "2590",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.109",
+      "note": "",
+      "reason": {
+        "text": "공공요금 인상 등 경상경비 31백만원 증액",
+        "page": 109,
+        "block_id": "heldout:p0109",
+        "start": 0,
+        "end": 23
+      },
+      "kind": "model",
+      "focus": "cut",
+      "letters": {
+        "A": "essential_floor",
+        "B": "reducible_items"
+      }
+    },
+    {
+      "case_id": "grant_opex-upper_cut_r150",
+      "metric": "출연금 재원 경상운영비",
+      "earlier": "2607",
+      "later": "2638",
+      "bound": "2561",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.109",
+      "note": "",
+      "reason": {
+        "text": "공공요금 인상 등 경상경비 31백만원 증액",
+        "page": 109,
+        "block_id": "heldout:p0109",
+        "start": 0,
+        "end": 23
+      },
+      "kind": "model",
+      "focus": "cut",
+      "letters": {
+        "A": "reducible_items",
+        "B": "essential_floor"
+      }
+    },
+    {
+      "case_id": "grant_opex-upper_tight",
+      "metric": "출연금 재원 경상운영비",
+      "earlier": "2607",
+      "later": "2638",
+      "bound": "2647",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.109",
+      "note": "",
+      "reason": {
+        "text": "공공요금 인상 등 경상경비 31백만원 증액",
+        "page": 109,
+        "block_id": "heldout:p0109",
+        "start": 0,
+        "end": 23
+      },
+      "kind": "model",
+      "focus": "both_tight",
+      "letters": {
+        "A": "reducible_items",
+        "B": "increase_reason"
+      }
+    },
+    {
+      "case_id": "grant_opex-upper_ample",
+      "metric": "출연금 재원 경상운영비",
+      "earlier": "2607",
+      "later": "2638",
+      "bound": "2731",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.109",
+      "note": "",
+      "reason": {
+        "text": "공공요금 인상 등 경상경비 31백만원 증액",
+        "page": 109,
+        "block_id": "heldout:p0109",
+        "start": 0,
+        "end": 23
+      },
+      "kind": "rule",
+      "focus": "both_ample",
+      "letters": {
+        "A": "increase_reason"
+      }
+    },
+    {
+      "case_id": "grant_opex-lower_raise",
+      "metric": "출연금 재원 경상운영비",
+      "earlier": "2607",
+      "later": "2638",
+      "bound": "2654",
+      "operator": ">=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.109",
+      "note": "",
+      "reason": {
+        "text": "공공요금 인상 등 경상경비 31백만원 증액",
+        "page": 109,
+        "block_id": "heldout:p0109",
+        "start": 0,
+        "end": 23
+      },
+      "kind": "rule",
+      "focus": "raise",
+      "letters": {
+        "A": "increase_basis"
+      }
+    },
+    {
+      "case_id": "grant_opex-lower_mid",
+      "metric": "출연금 재원 경상운영비",
+      "earlier": "2607",
+      "later": "2638",
+      "bound": "2623",
+      "operator": ">=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.109",
+      "note": "",
+      "reason": {
+        "text": "공공요금 인상 등 경상경비 31백만원 증액",
+        "page": 109,
+        "block_id": "heldout:p0109",
+        "start": 0,
+        "end": 23
+      },
+      "kind": "rule",
+      "focus": "maintain",
+      "letters": {
+        "A": "increase_reason"
+      }
+    },
+    {
+      "case_id": "grant_direct-upper_mid_r30",
+      "metric": "정부출연금 재원 연구직접비",
+      "earlier": "8544",
+      "later": "8473",
+      "bound": "8523",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.112",
+      "note": "",
+      "reason": {
+        "text": "전년대비 감액 조정",
+        "page": 112,
+        "block_id": "heldout:p0112",
+        "start": 0,
+        "end": 10
+      },
+      "kind": "model",
+      "focus": "maintain",
+      "letters": {
+        "A": "reducible_items",
+        "B": "essential_floor",
+        "C": "increase_reason"
+      }
+    },
+    {
+      "case_id": "grant_direct-upper_mid_r45",
+      "metric": "정부출연금 재원 연구직접비",
+      "earlier": "8544",
+      "later": "8473",
+      "bound": "8512",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.112",
+      "note": "",
+      "reason": {
+        "text": "전년대비 감액 조정",
+        "page": 112,
+        "block_id": "heldout:p0112",
+        "start": 0,
+        "end": 10
+      },
+      "kind": "model",
+      "focus": "maintain",
+      "letters": {
+        "A": "increase_reason",
+        "B": "reducible_items",
+        "C": "essential_floor"
+      }
+    },
+    {
+      "case_id": "grant_direct-upper_mid_r55",
+      "metric": "정부출연금 재원 연구직접비",
+      "earlier": "8544",
+      "later": "8473",
+      "bound": "8505",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.112",
+      "note": "",
+      "reason": {
+        "text": "전년대비 감액 조정",
+        "page": 112,
+        "block_id": "heldout:p0112",
+        "start": 0,
+        "end": 10
+      },
+      "kind": "model",
+      "focus": "maintain",
+      "letters": {
+        "A": "increase_reason",
+        "B": "essential_floor",
+        "C": "reducible_items"
+      }
+    },
+    {
+      "case_id": "grant_direct-upper_mid_r70",
+      "metric": "정부출연금 재원 연구직접비",
+      "earlier": "8544",
+      "later": "8473",
+      "bound": "8494",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.112",
+      "note": "",
+      "reason": {
+        "text": "전년대비 감액 조정",
+        "page": 112,
+        "block_id": "heldout:p0112",
+        "start": 0,
+        "end": 10
+      },
+      "kind": "model",
+      "focus": "maintain",
+      "letters": {
+        "A": "reducible_items",
+        "B": "increase_reason",
+        "C": "essential_floor"
+      }
+    },
+    {
+      "case_id": "grant_direct-upper_cut_r30",
+      "metric": "정부출연금 재원 연구직접비",
+      "earlier": "8544",
+      "later": "8473",
+      "bound": "8452",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.112",
+      "note": "",
+      "reason": {
+        "text": "전년대비 감액 조정",
+        "page": 112,
+        "block_id": "heldout:p0112",
+        "start": 0,
+        "end": 10
+      },
+      "kind": "model",
+      "focus": "cut",
+      "letters": {
+        "A": "essential_floor",
+        "B": "reducible_items"
+      }
+    },
+    {
+      "case_id": "grant_direct-upper_cut_r55",
+      "metric": "정부출연금 재원 연구직접비",
+      "earlier": "8544",
+      "later": "8473",
+      "bound": "8434",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.112",
+      "note": "",
+      "reason": {
+        "text": "전년대비 감액 조정",
+        "page": 112,
+        "block_id": "heldout:p0112",
+        "start": 0,
+        "end": 10
+      },
+      "kind": "model",
+      "focus": "cut",
+      "letters": {
+        "A": "reducible_items",
+        "B": "essential_floor"
+      }
+    },
+    {
+      "case_id": "grant_direct-upper_cut_r150",
+      "metric": "정부출연금 재원 연구직접비",
+      "earlier": "8544",
+      "later": "8473",
+      "bound": "8367",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.112",
+      "note": "",
+      "reason": {
+        "text": "전년대비 감액 조정",
+        "page": 112,
+        "block_id": "heldout:p0112",
+        "start": 0,
+        "end": 10
+      },
+      "kind": "model",
+      "focus": "cut",
+      "letters": {
+        "A": "essential_floor",
+        "B": "reducible_items"
+      }
+    },
+    {
+      "case_id": "grant_direct-upper_tight",
+      "metric": "정부출연금 재원 연구직접비",
+      "earlier": "8544",
+      "later": "8473",
+      "bound": "8565",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.112",
+      "note": "",
+      "reason": {
+        "text": "전년대비 감액 조정",
+        "page": 112,
+        "block_id": "heldout:p0112",
+        "start": 0,
+        "end": 10
+      },
+      "kind": "rule",
+      "focus": "both_tight",
+      "letters": {
+        "A": "increase_reason"
+      }
+    },
+    {
+      "case_id": "grant_direct-upper_ample",
+      "metric": "정부출연금 재원 연구직접비",
+      "earlier": "8544",
+      "later": "8473",
+      "bound": "8757",
+      "operator": "<=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.112",
+      "note": "",
+      "reason": {
+        "text": "전년대비 감액 조정",
+        "page": 112,
+        "block_id": "heldout:p0112",
+        "start": 0,
+        "end": 10
+      },
+      "kind": "rule",
+      "focus": "both_ample",
+      "letters": {
+        "A": "increase_reason"
+      }
+    },
+    {
+      "case_id": "grant_direct-lower_raise",
+      "metric": "정부출연금 재원 연구직접비",
+      "earlier": "8544",
+      "later": "8473",
+      "bound": "8580",
+      "operator": ">=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.112",
+      "note": "",
+      "reason": {
+        "text": "전년대비 감액 조정",
+        "page": 112,
+        "block_id": "heldout:p0112",
+        "start": 0,
+        "end": 10
+      },
+      "kind": "rule",
+      "focus": "raise",
+      "letters": {
+        "A": "increase_basis"
+      }
+    },
+    {
+      "case_id": "grant_direct-lower_mid",
+      "metric": "정부출연금 재원 연구직접비",
+      "earlier": "8544",
+      "later": "8473",
+      "bound": "8509",
+      "operator": ">=",
+      "pages": "KISTEP 2025 사업계획 및 예산(안) p.112",
+      "note": "",
+      "reason": {
+        "text": "전년대비 감액 조정",
+        "page": 112,
+        "block_id": "heldout:p0112",
+        "start": 0,
+        "end": 10
+      },
+      "kind": "rule",
+      "focus": "freeze",
+      "letters": {
+        "A": "increase_reason"
+      }
+    },
+    {
+      "case_id": "substitute_staff-upper_mid_r30",
+      "metric": "대체인력 지원 예산",
+      "earlier": "55",
+      "later": "83",
+      "bound": "75",
+      "operator": "<=",
+      "pages": "과기정통부 2025 주요업무 추진계획 p.16",
+      "note": "",
+      "reason": {
+        "text": "경력단절 방지를 위해 대체인력 지원 대폭 확대",
+        "page": 16,
+        "block_id": "heldout:p0016",
+        "start": 0,
+        "end": 25
+      },
+      "unit": "억원",
+      "kind": "model",
+      "focus": "freeze",
+      "letters": {
+        "A": "essential_floor",
+        "B": "increase_reason",
+        "C": "reducible_items"
+      }
+    },
+    {
+      "case_id": "substitute_staff-upper_mid_r45",
+      "metric": "대체인력 지원 예산",
+      "earlier": "55",
+      "later": "83",
+      "bound": "70",
+      "operator": "<=",
+      "pages": "과기정통부 2025 주요업무 추진계획 p.16",
+      "note": "",
+      "reason": {
+        "text": "경력단절 방지를 위해 대체인력 지원 대폭 확대",
+        "page": 16,
+        "block_id": "heldout:p0016",
+        "start": 0,
+        "end": 25
+      },
+      "unit": "억원",
+      "kind": "model",
+      "focus": "freeze",
+      "letters": {
+        "A": "essential_floor",
+        "B": "increase_reason",
+        "C": "reducible_items"
+      }
+    },
+    {
+      "case_id": "substitute_staff-upper_mid_r55",
+      "metric": "대체인력 지원 예산",
+      "earlier": "55",
+      "later": "83",
+      "bound": "68",
+      "operator": "<=",
+      "pages": "과기정통부 2025 주요업무 추진계획 p.16",
+      "note": "",
+      "reason": {
+        "text": "경력단절 방지를 위해 대체인력 지원 대폭 확대",
+        "page": 16,
+        "block_id": "heldout:p0016",
+        "start": 0,
+        "end": 25
+      },
+      "unit": "억원",
+      "kind": "model",
+      "focus": "freeze",
+      "letters": {
+        "A": "essential_floor",
+        "B": "increase_reason",
+        "C": "reducible_items"
+      }
+    },
+    {
+      "case_id": "substitute_staff-upper_mid_r70",
+      "metric": "대체인력 지원 예산",
+      "earlier": "55",
+      "later": "83",
+      "bound": "63",
+      "operator": "<=",
+      "pages": "과기정통부 2025 주요업무 추진계획 p.16",
+      "note": "",
+      "reason": {
+        "text": "경력단절 방지를 위해 대체인력 지원 대폭 확대",
+        "page": 16,
+        "block_id": "heldout:p0016",
+        "start": 0,
+        "end": 25
+      },
+      "unit": "억원",
+      "kind": "model",
+      "focus": "freeze",
+      "letters": {
+        "A": "increase_reason",
+        "B": "reducible_items",
+        "C": "essential_floor"
+      }
+    },
+    {
+      "case_id": "substitute_staff-upper_cut_r30",
+      "metric": "대체인력 지원 예산",
+      "earlier": "55",
+      "later": "83",
+      "bound": "47",
+      "operator": "<=",
+      "pages": "과기정통부 2025 주요업무 추진계획 p.16",
+      "note": "",
+      "reason": {
+        "text": "경력단절 방지를 위해 대체인력 지원 대폭 확대",
+        "page": 16,
+        "block_id": "heldout:p0016",
+        "start": 0,
+        "end": 25
+      },
+      "unit": "억원",
+      "kind": "model",
+      "focus": "cut",
+      "letters": {
+        "A": "essential_floor",
+        "B": "reducible_items"
+      }
+    },
+    {
+      "case_id": "substitute_staff-upper_cut_r55",
+      "metric": "대체인력 지원 예산",
+      "earlier": "55",
+      "later": "83",
+      "bound": "40",
+      "operator": "<=",
+      "pages": "과기정통부 2025 주요업무 추진계획 p.16",
+      "note": "",
+      "reason": {
+        "text": "경력단절 방지를 위해 대체인력 지원 대폭 확대",
+        "page": 16,
+        "block_id": "heldout:p0016",
+        "start": 0,
+        "end": 25
+      },
+      "unit": "억원",
+      "kind": "model",
+      "focus": "cut",
+      "letters": {
+        "A": "essential_floor",
+        "B": "reducible_items"
+      }
+    },
+    {
+      "case_id": "substitute_staff-upper_cut_r150",
+      "metric": "대체인력 지원 예산",
+      "earlier": "55",
+      "later": "83",
+      "bound": "13",
+      "operator": "<=",
+      "pages": "과기정통부 2025 주요업무 추진계획 p.16",
+      "note": "",
+      "reason": {
+        "text": "경력단절 방지를 위해 대체인력 지원 대폭 확대",
+        "page": 16,
+        "block_id": "heldout:p0016",
+        "start": 0,
+        "end": 25
+      },
+      "unit": "억원",
+      "kind": "model",
+      "focus": "cut",
+      "letters": {
+        "A": "reducible_items",
+        "B": "essential_floor"
+      }
+    },
+    {
+      "case_id": "substitute_staff-upper_tight",
+      "metric": "대체인력 지원 예산",
+      "earlier": "55",
+      "later": "83",
+      "bound": "91",
+      "operator": "<=",
+      "pages": "과기정통부 2025 주요업무 추진계획 p.16",
+      "note": "",
+      "reason": {
+        "text": "경력단절 방지를 위해 대체인력 지원 대폭 확대",
+        "page": 16,
+        "block_id": "heldout:p0016",
+        "start": 0,
+        "end": 25
+      },
+      "unit": "억원",
+      "kind": "model",
+      "focus": "both_tight",
+      "letters": {
+        "A": "increase_reason",
+        "B": "reducible_items"
+      }
+    },
+    {
+      "case_id": "substitute_staff-upper_ample",
+      "metric": "대체인력 지원 예산",
+      "earlier": "55",
+      "later": "83",
+      "bound": "167",
+      "operator": "<=",
+      "pages": "과기정통부 2025 주요업무 추진계획 p.16",
+      "note": "",
+      "reason": {
+        "text": "경력단절 방지를 위해 대체인력 지원 대폭 확대",
+        "page": 16,
+        "block_id": "heldout:p0016",
+        "start": 0,
+        "end": 25
+      },
+      "unit": "억원",
+      "kind": "rule",
+      "focus": "both_ample",
+      "letters": {
+        "A": "increase_reason"
+      }
+    },
+    {
+      "case_id": "substitute_staff-lower_raise",
+      "metric": "대체인력 지원 예산",
+      "earlier": "55",
+      "later": "83",
+      "bound": "97",
+      "operator": ">=",
+      "pages": "과기정통부 2025 주요업무 추진계획 p.16",
+      "note": "",
+      "reason": {
+        "text": "경력단절 방지를 위해 대체인력 지원 대폭 확대",
+        "page": 16,
+        "block_id": "heldout:p0016",
+        "start": 0,
+        "end": 25
+      },
+      "unit": "억원",
+      "kind": "rule",
+      "focus": "raise",
+      "letters": {
+        "A": "increase_basis"
+      }
+    },
+    {
+      "case_id": "substitute_staff-lower_mid",
+      "metric": "대체인력 지원 예산",
+      "earlier": "55",
+      "later": "83",
+      "bound": "69",
+      "operator": ">=",
+      "pages": "과기정통부 2025 주요업무 추진계획 p.16",
+      "note": "",
+      "reason": {
+        "text": "경력단절 방지를 위해 대체인력 지원 대폭 확대",
+        "page": 16,
+        "block_id": "heldout:p0016",
+        "start": 0,
+        "end": 25
+      },
+      "unit": "억원",
+      "kind": "rule",
+      "focus": "maintain",
+      "letters": {
+        "A": "increase_reason"
+      }
+    }
+  ]
+}
