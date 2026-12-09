@@ -360,7 +360,7 @@ def get_source_context(
 
     diagnostics['validate_source_context_input'] = StepDiagnostic('success')
     items, failed_items, excluded, seen, pages = [], [], [], set(), {}
-    used_chars, duplicates, budget_closed = 0, 0, False
+    used_chars, duplicates = 0, 0
     for candidate in sorted(retrieval.candidates, key=lambda c: c.rank):
         if candidate.chunk_id in seen:
             duplicates += 1
@@ -416,8 +416,8 @@ def get_source_context(
                 context_text, context_spans = _join_context(list(by_page.values()), block_lookup)
                 expansions = []
                 truncated = True
-            if budget_closed or used_chars + len(context_text) > config.max_total_chars:
-                budget_closed = True
+            if used_chars + len(context_text) > config.max_total_chars:
+                # 한도를 넘는 후보만 뺀다. 뒤에 오는 짧은 근거(마감일·한도 금액 등)는 남은 한도 안에서 계속 넣는다.
                 excluded.append(candidate.chunk_id)
                 continue
             table_context = chunk.get("table_context")

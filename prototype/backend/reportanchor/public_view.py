@@ -318,6 +318,16 @@ UNPROCESSED_NOTICE = "처리하지 못한 기준이 있습니다. 기준을 더 
 PARTIAL_CRITERIA_NOTICE = "일부 기준은 근거 확인을 끝내지 못했습니다."
 COMPARISON_WITHHELD_NOTICE = "원문 수치는 확인했지만 계산 결과는 확정하지 않았습니다."
 REPORTED_CHANGE_NOTICE = "문서에 적힌 증감 수치와 계산 결과가 달라 계산 결과를 확정하지 않았습니다."
+
+
+def reported_rounding_notice(changes) -> str | None:
+    """원문 증감 수치가 계산값과 마지막 자리만 다를 때의 안내. 계산은 원문 금액 기준이다."""
+    pairs = [f"{c['reported_text']} → {c['calculation_at_reported_precision']}" for c in changes or []
+             if not c.get("matches", True) and c.get("rounding_only")]
+    if not pairs:
+        return None
+    return (f"문서에 적힌 증감 수치와 금액으로 계산한 값이 마지막 자리만 달라요({', '.join(pairs)}). "
+            "원문이 반올림·절사한 차이로 보고, 계산은 원문 금액 기준으로 했어요.")
 COMPARISON_CLARIFY = "비교할 지표와 두 연도를 질문에 함께 적어 주세요. 증감률은 기준연도도 알려 주세요."
 COMPARISON_UNSUPPORTED = "이 비교 요청은 지원하지 않습니다. 두 시점의 같은 지표 금액 차이나 증감률을 물어 주세요."
 NO_COMPARISON_VALUE = "비교할 원문 수치를 확인하지 못했습니다."
@@ -761,8 +771,11 @@ def project_t03(result: dict, docs: dict, *, distinct_targets: bool = False) -> 
         notices.append(AnswerNotice(code="comparison_withheld", text=text))
     else:
         status = "insufficient"
-    if any(not change.get("matches", True) for change in comparison.get("reported_changes") or []):
+    changes = comparison.get("reported_changes") or []
+    if any(not change.get("matches", True) and not change.get("rounding_only") for change in changes):
         notices.append(AnswerNotice(code="reported_change_mismatch", text=REPORTED_CHANGE_NOTICE))
+    elif rounding := reported_rounding_notice(changes):
+        notices.append(AnswerNotice(code="reported_change_rounding", text=rounding))
     value_citations: dict[str, list[int]] = {}
     if status in ("complete", "partial"):
         answer = compose_comparison(parts, formula, evidence, docs, distinct_targets=distinct_targets)

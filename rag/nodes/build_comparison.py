@@ -205,8 +205,10 @@ def audit_reported_changes(spec, finding, source_blocks):
         number = re.match(r"[+−△-]?[\d,]+(?:\.\d+)?", printed).group()
         scale = len(number.partition(".")[2])
         rounded = _rounded(computed, scale)
+        matches = Fraction(rounded) == reported
+        rounding_only = not matches and abs(Fraction(rounded) - reported) == Fraction(1, 10 ** scale)
         results.append(ReportedComparisonChange(operation, printed, f"{rounded}{suffix}",
-                                                Fraction(rounded) == reported, source))
+                                                matches, source, rounding_only))
     return results
 
 

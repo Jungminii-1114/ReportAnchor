@@ -128,6 +128,14 @@ class SourceContextTests(unittest.TestCase):
         r=self.run_node([cand('c2',2),cand()],Config(0,0,3),build_chunk_lookup([self.c1,c]))
         self.assertEqual(r.status,'success');self.assertEqual(r.data.evidence_items[0].chunk_id,'c1')
         self.assertEqual(r.diagnostics['context_budget'].excluded_refs,['c2']);self.check_roundtrip(r.data)
+    def test_budget_skips_only_the_oversized_candidate(self):
+        # 이슈 #58-1: 긴 근거 하나가 한도를 넘어도 뒤의 짧은 근거는 계속 읽는다.
+        long=chunk('long',self.blocks,[('b900',0,5),('b002',0,5),('b001',0,5)])
+        short=chunk('short',self.blocks,[('p2',0,3)])
+        r=self.run_node([cand(),cand('long',2),cand('short',3)],Config(0,0,7),build_chunk_lookup([self.c1,long,short]))
+        self.assertEqual(r.status,'success')
+        self.assertEqual([i.chunk_id for i in r.data.evidence_items],['c1','short'])
+        self.assertEqual(r.diagnostics['context_budget'].excluded_refs,['long']);self.check_roundtrip(r.data)
     def test_empty_candidates_outcome(self):
         r=self.run_node([]);self.assertEqual(r.status,'success');self.assertIsNone(r.outcome)
         self.assertEqual(r.data.evidence_items,[])
