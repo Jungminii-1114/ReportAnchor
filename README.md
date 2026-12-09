@@ -45,7 +45,7 @@ ReportAnchor connects **repeated evidence search, source rechecking, explicit re
   - **T-05 · Document Summary:** Summarize each selected PDF's purpose, structure, and key points, with every excerpt linked to its page and source block, and with unread or review-pending pages listed. See [T-05 design](docs/big-nodes/T-05.md).
 - **Local Web App (`prototype/`) & Source-Inspection UI:** Single local FastAPI daemon + React 19 M3 web workspace alongside the source PDF reader.
 - **Model connection settings:** Choose local Ollama, an allowed intranet server, or (for public documents only) Ollama Cloud in Settings. A Cloud API key entered there is checked against the service, then stored in the operating system's credential vault (macOS Keychain, Windows Credential Manager), never in a file or the database.
-- **Zoro-1 decision-support pilot (optional, off by default):** For T-03 budget comparisons against an upper or lower bound, code computes the allowed scenarios and holds the result when evidence or the request is incomplete. A local [Zoro-1](https://huggingface.co/trillionlabs/Zoro-1) server then picks which piece of information to confirm next. Decisions with a single candidate, and reasons already stated in the document, are handled by rule. See the [pilot PRD](docs/zoro-pilot-prd.md) and [implementation notes](docs/zoro-pilot-implementation.md).
+- **Zoro-1 decision-support pilot (optional, off by default):** For T-03 budget comparisons against an upper or lower bound, code computes the allowed scenarios and holds the result when evidence or the request is incomplete. A code rule then picks which piece of information to confirm next, based on the size of the gap and whether the document states a reason; the other candidates are shown alongside. The pilot first used a local [Zoro-1](https://huggingface.co/trillionlabs/Zoro-1) model for this choice, but it did no better than a simple rule against reference labels, so the model path is kept only for offline evaluation. See the [pilot PRD](docs/zoro-pilot-prd.md) and [implementation notes](docs/zoro-pilot-implementation.md).
 
 ![ReportAnchor retrieval results beside the source PDF](docs/images/rag-demo-source-context.png)
 
@@ -101,7 +101,7 @@ Copy-Item .env.example .env
 
 For public-document cloud experiments, set `REPORTANCHOR_ALLOW_CLOUD=1`, then open Settings, enter your Ollama Cloud API key, and select Cloud. The key is verified before it is saved and is kept in the OS credential vault (macOS and Windows). `OLLAMA_API_KEY` in `.env` still works as a fallback when no key is saved in the vault. Startup stays local unless a Cloud profile was explicitly saved and Cloud is allowed.
 
-The Zoro-1 decision-support pilot stays off unless you set the `REPORTANCHOR_ZORO_*` variables listed in `.env.example` (server URL, model ID, revision, and `REPORTANCHOR_ZORO_BUDGET_PILOT=1`). A local server for Apple Silicon is in [`scripts/zoro_local_server.py`](scripts/zoro_local_server.py); see the [implementation notes](docs/zoro-pilot-implementation.md).
+The decision-support pilot stays off unless you set `REPORTANCHOR_ZORO_BUDGET_PILOT=1` and `REPORTANCHOR_ZORO_PUBLIC_PDF_SHAS`; it no longer needs a Zoro-1 server. The other `REPORTANCHOR_ZORO_*` variables in `.env.example` (server URL, model ID, revision) are for the offline evaluation scripts and the NW shadow review. A local server for Apple Silicon is in [`scripts/zoro_local_server.py`](scripts/zoro_local_server.py); see the [implementation notes](docs/zoro-pilot-implementation.md).
 
 If you use a local Ollama instance (`http://127.0.0.1:11434`) or search-only mode, you can skip this step and select your model inside the web app's Settings dialog.
 
@@ -158,7 +158,7 @@ For example, on the public KISTEP 2025 sample plan (`조달재원 출연금`, PD
 
 - **Claim verification (T-04):** Write a statement such as "The 2025 operating budget grew by 34 million KRW." ReportAnchor shows the evidence that supports or contradicts it.
 - **Document summary (T-05):** Ask "What is this report about?" to get each selected document's purpose, structure, and key points with page links.
-- **Budget decision support (pilot):** With the Zoro-1 pilot enabled, a comparison such as "Can 경상운영비 stay within 4,550 million KRW in 2025?" also shows the scenarios that satisfy the bound, the reason stated in the document if there is one, and the next item to confirm.
+- **Budget decision support (pilot):** With the decision-support pilot enabled, a comparison such as "Can 경상운영비 stay within 4,550 million KRW in 2025?" also shows the scenarios that satisfy the bound, the reason stated in the document if there is one, and the next item to confirm.
 
 ## Documentation
 

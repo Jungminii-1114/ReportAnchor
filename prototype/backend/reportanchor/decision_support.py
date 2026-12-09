@@ -51,7 +51,7 @@ INFO_LABELS = {"increase_reason": "증감 사유", "essential_floor": "필수 �
                "reducible_items": "조정 가능 비용 항목", "increase_basis": "증액 근거와 재원"}
 INFO_LABELS_STATED = {**INFO_LABELS, "increase_reason": "문서에 적힌 사유의 항목별 금액"}
 # 보류는 모델이 고르는 행동이 아니다. 근거·질문·상태·모델 문제를 코드가 아래 사유로 기록하고 안내한다.
-HOLD_REASONS = ("evidence_unconfirmed", "request_incomplete", "state_changed", "model_unavailable")
+HOLD_REASONS = ("evidence_unconfirmed", "request_incomplete", "state_changed")
 # 모델 판단이 약한 기준(초안). 라벨 세트로 다시 맞춘다. 해당하면 제안을 보이되 근거가 약하다고 알린다.
 LOW_CONFIDENCE_TOP = 0.5
 LOW_CONFIDENCE_MARGIN = 0.1
@@ -401,6 +401,35 @@ class Decision:
         return ranked[0] < LOW_CONFIDENCE_TOP or ranked[0] - ranked[1] < LOW_CONFIDENCE_MARGIN
 
 
+# 현행 예산안이 기준값을 넘는 폭이 두 연도 변동폭의 절반보다 작으면 '조금만 줄이면 되는' 경우로 본다.
+# 2026-12-09 LLM 라벨(Codex·Gemini)에서 라벨러들은 이런 사례에서 줄이거나 미룰 항목부터 물었다. 절반은 이 26건을
+# 보고 정한 값이라 새 문서에서 다시 확인해야 한다(docs/zoro-pilot-implementation.md).
+SMALL_GAP_SHARE = Decimal("0.5")
+
+
+def rule_choice(options: Options) -> str | None:
+    """Pick what to confirm next from the code-checked facts alone (the budget pilot no longer calls a model).
+
+    - 두 안 모두 상한 초과(cut): 가까운 안의 초과폭이 작으면 줄일 항목, 아니면 필수 지출부터.
+    - 동결안만 충족(freeze): 현행(유지)안의 초과폭이 작으면 줄일 항목. 아니면 문서에 사유가 있으면 필수 지출,
+      없으면 사유부터.
+    - 둘 다 충족하지만 빠듯함(both_tight): 증감 사유(적혀 있으면 그 항목별 금액)부터.
+    - 그 밖(유지안만 충족, 둘 다 넉넉, 하한 미달): 사유가 있으면 필수 지출, 없으면 사유부터.
+    후보에 없는 정보는 건너뛰고 다음 순서로 간다.
+    """
+    offered = options.allowed
+    if len(offered) <= 1:
+        return next(iter(offered), None)
+    small = options.gap is not None and options.gap < abs(options.change) * SMALL_GAP_SHARE
+    default = ("essential_floor", "increase_reason") if options.reason else ("increase_reason", "essential_floor")
+    order = {
+        "cut": ("reducible_items", "essential_floor") if small else ("essential_floor", "reducible_items"),
+        "freeze": ("reducible_items", *default) if small else (*default, "reducible_items"),
+        "both_tight": ("increase_reason", "reducible_items"),
+    }.get(options.focus, (*default, "reducible_items", "increase_basis"))
+    return next(info for info in (*order, *offered) if info in offered)
+
+
 def decide(client: ZoroClient | None, state: dict[str, Any], allowed: dict[str, str]) -> Decision:
     """Pick what to confirm next. One candidate or none needs no model; otherwise Zoro-1 chooses."""
     if len(allowed) <= 1:
@@ -457,8 +486,7 @@ def _cite(citations: list[Citation], stated: StatedReason, chunk_id: str, docume
 
 
 def augment(result: dict[str, Any], view: dict[str, Any], request: BudgetRequest, version: str,
-            document_key: str, client: ZoroClient | None,
-            page_blocks: Callable[[int], list[dict[str, Any]]] | None = None,
+            document_key: str, page_blocks: Callable[[int], list[dict[str, Any]]] | None = None,
             chunk_for_block: Callable[[str], str | None] | None = None) -> dict[str, Any]:
     """Add a review card to an already verified T-03 answer. Return outcome for private traces."""
     comparison = result["comparison_result"]
@@ -533,29 +561,18 @@ def augment(result: dict[str, Any], view: dict[str, Any], request: BudgetRequest
         answer.blocks.append(ParagraphBlock(segments=[AnswerSegment(
             text=f"문서에 적힌 {request.years[1]}년 {word} 사유: ‘{stated.text}’", cite=[n])]))
 
-    trace: dict[str, Any] = {"status": "scored", "model": client.model if client else None,
-                            "revision": client.revision if client else None,
-                            "focus": options.focus, "offered_actions": list(allowed),
-                            "change_reason": "stated" if reason else "unknown"}
-    extra = []
-    try:
-        decision = decide(client, model_state(request, options), allowed)
-        message = next_step(decision.action, options, request)
-        trace.update(action=decision.action, decided_by=decision.decided_by, probabilities=decision.probabilities,
-                     input_tokens=decision.input_tokens, low_confidence=decision.low_confidence)
-        if decision.decided_by == "rule":
-            trace.update(status="rule", model=None, revision=None)
-            extra.append(AnswerNotice(code="decision_rule",
-                text="이 조건에서는 확인할 정보가 정해져 있어 코드 규칙으로 안내해요."))
-        elif decision.low_confidence:
-            labels = INFO_LABELS_STATED if reason else INFO_LABELS
-            offered = ", ".join(labels[info] for info in allowed)
-            extra.append(AnswerNotice(code="decision_low_confidence",
-                text=f"추천 근거가 약해요. 확인할 정보 후보({offered})를 함께 비교해 주세요."))
-    except ZoroError as exc:
-        message = "다음 검토 제안을 불러오지 못했어요. 위의 조건 검토 결과는 확인할 수 있어요."
-        trace.update(status="withheld", reason="model_unavailable", detail=str(exc))
-        view["status"] = "partial"
+    # 2026-12-09부터 확인할 정보는 규칙(rule_choice)이 정한다. Zoro-1은 LLM 라벨 대비 단순 규칙보다 낫지 않았다
+    # (docs/zoro-pilot-implementation.md). decide()와 모델 경로는 오프라인 평가 스크립트용으로만 남긴다.
+    action = rule_choice(options)
+    message = next_step(action, options, request)
+    trace: dict[str, Any] = {"status": "rule", "decided_by": "rule", "action": action, "focus": options.focus,
+                             "offered_actions": list(allowed), "change_reason": "stated" if reason else "unknown"}
+    extra = [AnswerNotice(code="decision_rule", text="확인할 정보는 조건 검사 결과에 따라 코드 규칙으로 정했어요.")]
+    others = [info for info in allowed if info != action]
+    if others:
+        labels = INFO_LABELS_STATED if reason else INFO_LABELS
+        extra.append(AnswerNotice(code="decision_alternatives",
+            text=f"함께 확인해 볼 수 있는 정보: {', '.join(labels[info] for info in others)}."))
     answer.notices.append(AnswerNotice(code="decision_next_action", text=message))
     answer.notices.extend(extra)
     answer.notices.append(AnswerNotice(code="decision_unknown_impact",
