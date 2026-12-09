@@ -1,0 +1,13 @@
+# 안 B 프로토타입·벤치마크 전용 환경(.venv-vlm, git 무시 대상). torch는 CPU 휠을 먼저 설치한다:
+#   uv venv .venv-vlm --python 3.12
+#   uv pip install --python .venv-vlm/Scripts/python.exe torch torchvision --index-url https://download.pytorch.org/whl/cpu
+#   uv pip install --python .venv-vlm/Scripts/python.exe -r eval/table_vlm_proto/requirements.txt
+docling==2.157.0
+pymupdf==1.28.2
+pyyaml
+pytest
+httpx
+huggingface_hub
+pyarrow
+pandas
+numpy

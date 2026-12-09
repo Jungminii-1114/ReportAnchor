@@ -1,0 +1,533 @@
+# PDF 쪽 번호는 1부터 시작한다. 쪽 유형은 매니페스트의 Quick 지정과 자동 표본을 각각 기록한다.
+# 1 일반 표, 2 복잡한 표, 3 글 속 그림 표·차트, 4 차트, 5 도식·인포그래픽, 6 스캔, 7 순수 글.
+# 자동 표본에서 병합 여부가 없는 표는 1, 벡터 도형이 많은 쪽은 4와 5 후보로 기록한다.
+# holdout 문서는 전체 목록에 포함되며, 실행할 때는 holdout 티어에서만 선택된다.
+version: 1
+checked_at: "2026-12-09"
+note: "성능 측정 전용. 학습에 사용하지 않으며 PDF 원본은 git에 넣지 않는다."
+
+documents:
+  - id: kistep_plan2025
+    title: "2025년도 사업계획 및 예산(안)"
+    org: "KISTEP"
+    domain: "공공 사업계획·예산"
+    url: "https://www.kistep.re.kr/boardDownload.es?bid=0017&list_no=16371&seq=2"
+    sha256: "0530d100e08517b60bb2acb9504d7ead70107f0c23a586738fb37e2191d1add8"
+    bytes: 1736873
+    pages: 117
+    license_note: "공공누리 유형 미확인 — 내려받아 내부 측정에만 사용, 재배포 금지"
+    tiers: [quick, standard, full]
+    page_types:
+      1: [9, 33, 36]
+      3: [6, 8, 20]
+      4: [1]
+      5: [1, 7]
+      7: [3, 15, 21]
+    quick_pages:
+      1: [109, 111]
+      2: [112, 114, 115]
+
+  - id: moef_budget2026_full
+    title: "2026년 나라살림 예산개요"
+    org: "기획예산처"
+    domain: "공공 예산"
+    url: "https://eiec.kdi.re.kr/policy/callDownload.do?num=277073&filenum=2"
+    sha256: "f2da0eafcca1c31c586a5027d04b467a398d6c4dad95cfa960b24b8c690d91d3"
+    bytes: 8680845
+    pages: 312
+    license_note: "공공누리 유형 미확인 — 내려받아 내부 측정에만 사용, 재배포 금지"
+    tiers: [quick, standard, full]
+    page_types:
+      1: [55, 141, 172]
+      3: [160]
+      4: [1]
+      5: [1]
+      6: [305]
+      7: [16, 32, 47]
+    quick_pages:
+      1: [55]
+      2: [141]
+
+  - id: bok_monetary_2609_a
+    title: "통화신용정책보고서(2026.9) 본문"
+    org: "한국은행"
+    domain: "중앙은행·경제"
+    url: "https://eiec.kdi.re.kr/policy/callDownload.do?num=286636&filenum=2"
+    sha256: "4802f1881fe1aa8a804618b7fe96f5db3d3295add25f70f8525dc4ae4cf1f3ad"
+    bytes: 5099362
+    pages: 119
+    license_note: "공공누리 유형 미확인 — 내려받아 내부 측정에만 사용, 재배포 금지"
+    tiers: [quick, standard, full]
+    page_types:
+      1: [15, 21, 24]
+      3: [8, 82]
+      4: [9, 54, 60]
+      5: [2, 3, 9, 13, 54, 60]
+      6: [14, 62, 92]
+      7: [6, 48, 69]
+    quick_pages:
+      2: [15]
+
+  - id: bok_finstab_2606_b
+    title: "금융안정보고서(2026.6) 본문"
+    org: "한국은행"
+    domain: "중앙은행·금융"
+    url: "https://eiec.kdi.re.kr/policy/callDownload.do?num=283152&filenum=3"
+    sha256: "e35154601ce1820760cfb1f5f85d45dc3423d72f43ae31490c47a0d88779b2c1"
+    bytes: 7822126
+    pages: 165
+    license_note: "공공누리 유형 미확인 — 내려받아 내부 측정에만 사용, 재배포 금지"
+    tiers: [quick, standard, full]
+    page_types:
+      1: [42, 58, 71]
+      3: [13, 28, 29]
+      4: [25, 67, 128]
+      5: [2, 3, 8, 25, 67, 128]
+      7: [116, 149, 153]
+    quick_pages:
+      3: [13]
+
+  - id: bok_outlook_2608
+    title: "경제전망(2026.8)"
+    org: "한국은행"
+    domain: "중앙은행·경제"
+    url: "https://eiec.kdi.re.kr/policy/callDownload.do?num=285904&filenum=1"
+    sha256: "10180f96b782e6efc7d218913a9846c782aa6ad5d6259838fc26de0269180bd6"
+    bytes: 1185713
+    pages: 16
+    license_note: "공공누리 유형 미확인 — 내려받아 내부 측정에만 사용, 재배포 금지"
+    tiers: [quick, standard, full]
+    page_types:
+      1: [4, 5, 6]
+      3: [3, 7, 14]
+    quick_pages:
+      4: [3]
+
+  - id: bok_monetary_2609_b
+    title: "통화신용정책보고서 첨부2"
+    org: "한국은행"
+    domain: "중앙은행·경제"
+    url: "https://eiec.kdi.re.kr/policy/callDownload.do?num=286636&filenum=3"
+    sha256: "1cbf5a1aa9f2d642f98084eb94bb7afc8757ba0d8f4e0c7c3aa4743725999c48"
+    bytes: 562937
+    pages: 13
+    license_note: "공공누리 유형 미확인 — 내려받아 내부 측정에만 사용, 재배포 금지"
+    tiers: [standard, full]
+    page_types:
+      1: [5, 6, 7]
+      7: [13]
+
+  - id: bok_finstab_2606_a
+    title: "금융안정보고서 첨부1"
+    org: "한국은행"
+    domain: "중앙은행·금융"
+    url: "https://eiec.kdi.re.kr/policy/callDownload.do?num=283152&filenum=2"
+    sha256: "0e3215cac254b75ec1c933ff1117901494eed48a0be8b39a1e54af6e9e6b93aa"
+    bytes: 889149
+    pages: 8
+    license_note: "공공누리 유형 미확인 — 내려받아 내부 측정에만 사용, 재배포 금지"
+    tiers: [quick, standard, full]
+    page_types:
+      1: [2, 3, 5]
+      3: [1, 4]
+      7: [8]
+    quick_pages:
+      3: [4]
+
+  - id: kostat_household_2026
+    title: "2026년 가계금융복지조사 결과"
+    org: "통계청·한국은행·금감원"
+    domain: "국가통계"
+    url: "https://eiec.kdi.re.kr/policy/callDownload.do?num=290689&filenum=1"
+    sha256: "fccbd38ad1091e24dc5e61e4d3ac3ebf9f7ec089a9e1785284d85f3bc582dd01"
+    bytes: 4307227
+    pages: 58
+    license_note: "공공누리 유형 미확인 — 내려받아 내부 측정에만 사용, 재배포 금지"
+    tiers: [quick, standard, full]
+    page_types:
+      1: [1, 2, 3]
+      3: [8, 9, 10]
+      4: [47]
+      5: [47]
+      6: [5]
+      7: [51]
+    quick_pages:
+      3: [8]
+      4: [9, 10]
+
+  - id: msit_internet_2025_sum
+    title: "2025 인터넷이용실태조사 요약"
+    org: "과학기술정보통신부"
+    domain: "과기·ICT 통계"
+    url: "https://eiec.kdi.re.kr/policy/callDownload.do?num=278744&filenum=2"
+    sha256: "dab99a9cd96fde6ffd32d4249214c7f7f0dee468853d984d47d82174d7353aec"
+    bytes: 4896151
+    pages: 13
+    license_note: "공공누리 유형 미확인 — 내려받아 내부 측정에만 사용, 재배포 금지"
+    tiers: [quick, standard, full]
+    page_types:
+      5: [2, 3, 4]
+    quick_pages:
+      5: [3]
+
+  - id: msit_divide_2025
+    title: "2025 디지털정보격차 등 실태조사 결과"
+    org: "과학기술정보통신부"
+    domain: "과기·ICT 통계"
+    url: "https://eiec.kdi.re.kr/policy/callDownload.do?num=278528&filenum=1"
+    sha256: "9fd59089ea4ef849b37eeeeccdde3bf22e6f75796e8318ac9eae0403491e2fbe"
+    bytes: 611187
+    pages: 5
+    license_note: "공공누리 유형 미확인 — 내려받아 내부 측정에만 사용, 재배포 금지"
+    tiers: [quick, standard, full]
+    page_types:
+      1: [5]
+      4: [1, 2, 3]
+      5: [1, 2, 3]
+    quick_pages:
+      4: [1]
+
+  - id: molit_jeonse_full
+    title: "전세사기 피해 실태조사 결과(국회 현안보고)"
+    org: "국토교통부"
+    domain: "실태조사"
+    url: "https://eiec.kdi.re.kr/policy/callDownload.do?num=268135&filenum=2"
+    sha256: "4d41e4aad28f51b19bc1bde10ecbad50f6da374fef0de7518efe1cf535022095"
+    bytes: 782143
+    pages: 14
+    license_note: "공공누리 유형 미확인 — 내려받아 내부 측정에만 사용, 재배포 금지"
+    tiers: [standard, full]
+    page_types:
+      1: [3, 4, 9]
+      3: [6]
+      4: [1, 2, 5]
+      5: [1, 2, 5]
+
+  - id: moef_open_fiscal_a
+    title: "제3차 재정운용전략협의회"
+    org: "기획예산처"
+    domain: "공공 예산"
+    url: "https://eiec.kdi.re.kr/policy/callDownload.do?num=288541&filenum=2"
+    sha256: "caf969cd7c0768980cb1bc5a86accfb48bbb39b21eb18eba762a70394c1a1d8b"
+    bytes: 1498534
+    pages: 37
+    license_note: "공공누리 유형 미확인 — 내려받아 내부 측정에만 사용, 재배포 금지"
+    tiers: [quick, standard, full]
+    page_types:
+      1: [11, 12, 13]
+      3: [19]
+      4: [5, 9, 10]
+      5: [3, 5, 7, 9, 10]
+    quick_pages:
+      5: [5]
+
+  - id: fsc_invest_guideline_full
+    title: "투자성 상품 설명 가이드라인"
+    org: "금융위원회"
+    domain: "가이드라인·매뉴얼"
+    url: "https://eiec.kdi.re.kr/policy/callDownload.do?num=290905&filenum=2"
+    sha256: "290eb8fe462f2a2f1846b5bce41da82ca729edf7a3c6cd3f381fd7599cc9c6af"
+    bytes: 1296486
+    pages: 26
+    license_note: "공공누리 유형 미확인 — 내려받아 내부 측정에만 사용, 재배포 금지"
+    tiers: [standard, full]
+    page_types:
+      1: [2, 3, 4]
+      3: [8, 9, 17]
+      4: [16, 20, 24]
+      5: [16, 20, 24]
+
+  - id: kcee_grid_impact
+    title: "전력계통영향평가 제도"
+    org: "기후에너지환경부"
+    domain: "기술·제도"
+    url: "https://eiec.kdi.re.kr/policy/callDownload.do?num=289572&filenum=1"
+    sha256: "278b55d1185d469fd17095dc724ef0e890d7602e7e2df41b1729f3a5996f81f8"
+    bytes: 754328
+    pages: 37
+    license_note: "공공누리 유형 미확인 — 내려받아 내부 측정에만 사용, 재배포 금지"
+    tiers: [quick, standard, full]
+    page_types:
+      1: [2, 3, 17]
+      7: [5, 6, 7]
+    quick_pages:
+      7: [5, 6]
+
+  - id: moef_budget2027_press
+    title: "2027 국민예산 확정 보도자료"
+    org: "기획예산처"
+    domain: "공공 예산"
+    url: "https://eiec.kdi.re.kr/policy/callDownload.do?num=290694&filenum=1"
+    sha256: "1fccbdf1e11197aff334adf966fdf035b31018085ed830c55415a3fe16701426"
+    bytes: 526211
+    pages: 13
+    license_note: "공공누리 유형 미확인 — 내려받아 내부 측정에만 사용, 재배포 금지"
+    tiers: [standard, full]
+    page_types:
+      1: [1, 3, 13]
+      4: [2, 4, 10]
+      5: [2, 4, 10]
+      7: [7, 11]
+
+  - id: pps_procure_2025
+    title: "공공조달 규모 통계"
+    org: "재정경제부(조달청)"
+    domain: "공공 통계"
+    url: "https://eiec.kdi.re.kr/policy/callDownload.do?num=283303&filenum=1"
+    sha256: "5b74847122668f3a98302c8cc6e76db7b0f59c5f94bb7bfad0b7dd450b91a1c4"
+    bytes: 660529
+    pages: 11
+    license_note: "공공누리 유형 미확인 — 내려받아 내부 측정에만 사용, 재배포 금지"
+    tiers: [standard, full]
+    page_types:
+      1: [3, 4]
+      5: [5, 6, 7]
+      7: [2]
+
+  - id: samsung_sr2026
+    title: "2026 지속가능경영보고서(국문)"
+    org: "삼성전자"
+    domain: "기업 ESG"
+    url: "https://images.samsung.com/kdp/ir/annual-reports/sustainability_report_2026_kr.pdf"
+    sha256: "ba66c9ee7da21cd28278b0cd8663d95f2d1c61724b648a3a28c38a88983773a9"
+    bytes: 4085624
+    pages: 89
+    license_note: "기업 공개 PDF의 재사용 허락 미확인 — 내려받아 내부 측정에만 사용, 재배포 금지"
+    tiers: [full, holdout]
+    page_types:
+      1: [5, 7, 12]
+      3: [18]
+      4: [56, 65, 67]
+      5: [1, 56, 65, 67, 79, 80]
+      7: [9]
+
+  - id: keis_gri_full
+    title: "2023-2024 ESG 보고서"
+    org: "한국고용정보원"
+    domain: "ESG·공공기관"
+    url: "https://eiec.kdi.re.kr/policy/callDownload.do?num=262272&filenum=2"
+    sha256: "0f167e94ecdef76e5b2b1ac6caa3a72f99e330448574064df086f4ae9929d5cc"
+    bytes: 5448278
+    pages: 82
+    license_note: "공공누리 유형 미확인 — 내려받아 내부 측정에만 사용, 재배포 금지"
+    tiers: [full, holdout]
+    page_types:
+      1: [13, 17, 25]
+      3: [2, 4, 5]
+      4: [19]
+      5: [1, 19]
+      7: [78, 80]
+
+  - id: kihasa_rfp_2026
+    title: "정보시스템 유지관리 사업 제안요청서(2026.11)"
+    org: "한국보건사회연구원"
+    domain: "사업공고·RFP"
+    url: "https://www.kihasa.re.kr/api/kihasa/file/download?seq=34931"
+    sha256: "2a97ff1953f8a6ea84be341edff0cb81b2e0fa16feb0875a868b6c5c385768ea"
+    bytes: 667048
+    pages: 59
+    license_note: "공공누리 유형 미확인 — 내려받아 내부 측정에만 사용, 재배포 금지"
+    tiers: [standard, full]
+    page_types:
+      1: [1, 8, 9]
+      4: [5, 6, 29]
+      5: [5, 6, 29, 58, 59]
+
+  - id: spri_21868
+    title: "홈페이지 유지보수 용역 제안요청서(2018)"
+    org: "소프트웨어정책연구소"
+    domain: "기술·연구 보고서"
+    url: "https://spri.kr/download/21868"
+    sha256: "c6c9cc9e0c38ff04eb80bd4f35c0f21a1702de8bcdaf73891a918f2882ec29a2"
+    bytes: 763959
+    pages: 38
+    license_note: "공공누리 유형 미확인 — 내려받아 내부 측정에만 사용, 재배포 금지"
+    tiers: [quick, standard, full]
+    page_types:
+      1: [8, 9, 10]
+      4: [2, 5, 12]
+      5: [2, 5, 12]
+      7: [4, 7, 11]
+    quick_pages:
+      7: [4]
+
+  - id: etri_30th_history
+    title: "30년사"
+    org: "ETRI"
+    domain: "연사·도식·사진"
+    url: "https://www.etri.re.kr/45th/common/images/ETRI_30th.pdf"
+    sha256: "b1c7c8b8010a32e62095eae0ded0c0a39607012a70d5d51ec3122b2c60fe9b6e"
+    bytes: 53034106
+    pages: 146
+    license_note: "공공누리 유형 미확인 — 내려받아 내부 측정에만 사용, 재배포 금지"
+    tiers: [full]
+    page_types:
+      1: [52, 110, 136]
+      3: [3, 4, 5]
+      4: [1, 8, 48]
+      5: [1, 8, 13, 14, 15, 48]
+      6: [144]
+      7: [55, 143]
+
+  - id: kosci_2008_article
+    title: "「ETRI 비전 2020 미래전략 고찰」(2008)"
+    org: "KoreaScience"
+    domain: "학술 논문(구판)"
+    url: "https://koreascience.kr/article/JAKO200876636032621.pdf"
+    sha256: "1144407e71d7b0ac7a23e209605aa97674dd9bf932f2872f4b81feb66e144779"
+    bytes: 801352
+    pages: 15
+    license_note: "공공누리 유형 미확인 — 내려받아 내부 측정에만 사용, 재배포 금지"
+    tiers: [standard, full]
+    page_types:
+      1: [1, 2, 3]
+      3: [11]
+      7: [4, 15]
+
+  - id: kosci_1996_virology
+    title: "대한바이러스학회지 논문(1996)"
+    org: "KoreaScience"
+    domain: "학술(구판)"
+    url: "https://koreascience.kr/article/JAKO199614364649255.pdf"
+    sha256: "1089b23be25c71f0042fcb25d310b88429e11834dc0de86fdd4ecbacae108f4f"
+    bytes: 725339
+    pages: 14
+    license_note: "공공누리 유형 미확인 — 내려받아 내부 측정에만 사용, 재배포 금지"
+    tiers: [quick, standard, full]
+    page_types:
+      6: [1, 2, 3]
+    quick_pages:
+      6: [1, 2]
+
+  - id: kosci_1996_db
+    title: "데이터베이스 기사(1996)"
+    org: "KoreaScience"
+    domain: "학술(구판)"
+    url: "https://koreascience.kr/article/JAKO199663369726712.pdf"
+    sha256: "eda0650a947da919d16a0de771806b70cf2c118f1656a3873a9fca32cc396116"
+    bytes: 2007645
+    pages: 5
+    license_note: "공공누리 유형 미확인 — 내려받아 내부 측정에만 사용, 재배포 금지"
+    tiers: [quick, standard, full]
+    page_types:
+      6: [1, 2, 3]
+    quick_pages:
+      6: [1]
+
+  - id: moef_open_fiscal
+    title: "제3차 재정운용전략협의회 첨부 1"
+    org: "기획예산처"
+    domain: "공공 예산"
+    url: "https://eiec.kdi.re.kr/policy/callDownload.do?num=288541&filenum=1"
+    sha256: "53517065e287d6dee4a6bd5c44ecf1f800bb1de1e902cc00897a8e3545b72b04"
+    bytes: 290575
+    pages: 5
+    license_note: "공공누리 유형 미확인 — 내려받아 내부 측정에만 사용, 재배포 금지"
+    tiers: [standard, full]
+    page_types:
+      1: [4, 5]
+      7: [2, 3]
+
+  - id: moef_open_fiscal_b
+    title: "제3차 재정운용전략협의회 첨부 3"
+    org: "기획예산처"
+    domain: "공공 예산"
+    url: "https://eiec.kdi.re.kr/policy/callDownload.do?num=288541&filenum=3"
+    sha256: "c8dec24f85bfbd7f4cfdb161875ae2cc0c4c89d9863a205adf3562596bed4d3d"
+    bytes: 110516
+    pages: 5
+    license_note: "공공누리 유형 미확인 — 내려받아 내부 측정에만 사용, 재배포 금지"
+    tiers: [standard, full]
+    page_types:
+      1: [2, 3, 4]
+      7: [1, 5]
+
+datasets:
+  - id: kdoc_ocrbench_v2
+    repo: ONTHEIT/KDoc-OCRBench-V2
+    revision: e94ba5be6b3c6ec4fed85b0789fc73395f6930fb
+    license: "annotations CC-BY-4.0; PDF는 licenses.csv(이용허락 제한없음 677 / 공공누리 1유형 172)"
+    use_note: "평가 전용. 원본 PDF는 licenses.csv의 파일별 조건을 확인한다."
+    files:
+      always: [tables.jsonl, categories.jsonl, licenses.csv]
+      quick:
+        - "pdfs/(대량, good) 해양수산부_해양생태계기본조사정보 198.pdf"
+        - "pdfs/[제1유형] 교육부_특수교육 통계 14.pdf"
+        - "pdfs/경상북도_예천군_통계자료 현황_3 18.pdf"
+        - "pdfs/농림축산식품부_특용작물생산실적 24.pdf"
+        - "pdfs/한국소비자원_소비자 피해구제 연보 및 사례집 331.pdf"
+        - "pdfs/(대량, good) 한국산업인력공단_일학습병행 훈련과정 개발보고서_1 20.pdf"
+        - "pdfs/[제1유형] 통일부_간행물_기타 자료 219.pdf"
+        - "pdfs/대전광역시_대전관광 실태조사 및 발전방향 연구용역 59.pdf"
+        - "pdfs/한국관광공사_빅데이터와 함께하는 똑똑한 컨설팅 104.pdf"
+        - "pdfs/한국소비자원_정책연구 보고서1 437.pdf"
+        - "pdfs/(제1유형)_개인정보보호위원회_개인정보 유출 등 사고 대응 매뉴얼 5.pdf"
+        - "pdfs/경상남도 진주시_관광장소별 관광약자 편의를 위한 관광매뉴얼_01번_49번 1.pdf"
+        - "pdfs/국토교통부_국민주택채권 업무편람 287.pdf"
+        - "pdfs/인사혁신처_공무원 보수등의 업무지침 214.pdf"
+        - "pdfs/한국전기안전공사_발전회사 및 검사기관 전기설비 검사업무 지침 141.pdf"
+        - "pdfs/(제1유형)_한국가스안전공사_가스안전 교육실시 정보 2.pdf"
+        - "pdfs/국토교통부_리츠정보_투자보고서1 40.pdf"
+        - "pdfs/인천도시공사_채용공고DB 1.pdf"
+        - "pdfs/한국토지주택공사_3기신도시 사전청약 모집공고4 28.pdf"
+        - "pdfs/한국토지주택공사_마이홈포털 공공분양주택 입주자모집공고3 5.pdf"
+      standard:
+        index: categories.jsonl
+        sample: 120
+      full: ["pdfs/*"]
+
+  - id: koocr_bench_v2
+    repo: schift-io/koocr-bench-v2
+    revision: 1493187d0a8cfaeb86eb1a51a76b9b1dc2904878
+    license: "other(슬라이스별 출처) — 평가 전용, 학습 금지"
+    use_note: "공개 manifest의 이미지를 평가에 사용한다."
+    files:
+      always: [manifest.jsonl]
+      quick:
+        index: manifest.jsonl
+        ids:
+          - tables/156727208_p004
+          - tables/156747541_p008
+          - tables/156759247_p003
+          - tables/156764321_p005
+          - tables/156771342_p001
+          - kostat_wide/0073_442409_p013
+          - kostat_wide/11817_436616_p022
+          - kostat_wide/204_424356_p008
+          - kostat_wide/204_446625_p026
+          - kostat_wide/210_433605_p025
+          - accounting_table/20150320000974_p006
+          - accounting_table/20170329000769_p006
+          - accounting_table/20190415001022_p007
+          - accounting_table/20220404000129_p078
+          - accounting_table/20240328001657_p011
+      standard:
+        index: manifest.jsonl
+        slices: [tables, kostat_wide, accounting_table]
+        truth_type: table_grid
+        per_slice: 25
+      full:
+        index: manifest.jsonl
+        all_images: true
+
+  - id: sds_kopub_vdr
+    repo: SamsungSDS-Research/SDS-KoPub-VDR-Benchmark
+    revision: 759fcae092aef58436d125e72f74a2b53cdd5640
+    license: CC-BY-SA-4.0
+    use_note: "공공문서 시각·교차 질문과 검색을 평가한다."
+    files:
+      quick: []
+      standard: [SDS-KoPub-QA.parquet, SDS-KoPub-annotations.parquet]
+      # corpus parquet(21.9GB)는 받지 않는다: kopub.py가 HfFileSystem으로 text 열과 필요한 row group의 image 열만
+      # 원격에서 읽어 datasets/sds_kopub_vdr/{text_rg,images}/에 row group 단위로 저장(재개 가능).
+      full: [SDS-KoPub-QA.parquet, SDS-KoPub-annotations.parquet]
+
+  - id: k_dtcbench
+    repo: NCSOFT/K-DTCBench
+    revision: 62128c281b7fcbd5af77593a6b65aa385554cb71
+    license: "CC-BY-NC-4.0 — 비상업 내부 평가만"
+    use_note: "문서·표·차트 이해를 비상업 내부 평가에 사용한다."
+    files:
+      quick: []
+      standard: [K-DTCBench.tsv, License.txt]
+      full: [K-DTCBench.tsv, License.txt]
