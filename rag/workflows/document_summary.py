@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 import re
 
-from rag.contracts import DocumentRef
+from rag.contracts import DocumentRef, is_search_only, is_table_figure_layer
 from rag.nodes.get_source_context import load_block_lookup
 
 _SECTION = re.compile(r"^(?:[Ⅰ-Ⅻ]{1,4}|[IVX]{1,5})[.]?\s+[가-힣A-Za-z0-9].{1,64}$|^붙임\s*\d*\s+[가-힣0-9].{1,60}$")
@@ -182,6 +182,8 @@ def summarize_document(document: SummaryDocument, blocks, chunks=(), approvals=N
     by_page = defaultdict(list)
     native_counts = Counter()
     for block in blocks.values():
+        if is_table_figure_layer(block) or is_search_only(block):
+            continue
         if (block.get("doc_id"), block.get("version_sha256")) != (doc.document_id, doc.document_version):
             continue
         page = block["pdf_page"]
@@ -194,6 +196,8 @@ def summarize_document(document: SummaryDocument, blocks, chunks=(), approvals=N
             native_counts[page] += 1
     approved_spans = set()
     for chunk in chunks:
+        if is_table_figure_layer(chunk) or is_search_only(chunk):
+            continue
         if (chunk["doc_id"], chunk["version_sha256"]) != (doc.document_id, doc.document_version):
             continue
         if not chunk.get("review_required") or chunk["chunk_id"] not in (approvals or {}):
@@ -204,7 +208,8 @@ def summarize_document(document: SummaryDocument, blocks, chunks=(), approvals=N
         for span in chunk["source_spans"]:
             key = span["block_id"], span["start_char"], span["end_char"]
             block = blocks[key[0]]
-            if key in approved_spans or not block.get("review_required"):
+            if (key in approved_spans or not block.get("review_required")
+                    or is_table_figure_layer(block) or is_search_only(block)):
                 continue
             if ((block["doc_id"], block["version_sha256"], block["pdf_page"])
                     != (doc.document_id, doc.document_version, span["pdf_page"])

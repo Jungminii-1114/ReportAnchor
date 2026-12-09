@@ -14,6 +14,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
+from rag.contracts import is_search_only
+
 EXCERPT_CHARS = 300
 STATUS_LABELS = {"complete": "답변 완료", "partial": "일부 확인", "insufficient": "근거 부족",
                  "clarification": "확인 필요", "unsupported": "미지원", "error": "오류"}
@@ -199,6 +201,7 @@ class ReviewSource(BaseModel):
     expanded_pages: list[int]
     block_only: bool = False
     highlight_block_ids: list[str] = Field(default_factory=list)
+    search_only: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class PublicAnswer(BaseModel):
@@ -235,8 +238,11 @@ MAX_CITATION_BLOCKS = 32
 
 
 class CitationRegistry:
-    def __init__(self, ev_by_id: dict[str, dict], docs: dict, *, distinct_targets: bool = False):
+    def __init__(self, ev_by_id: dict[str, dict], docs: dict, *, distinct_targets: bool = False,
+                 allow_search_only: bool = False):
         self._evidence = ev_by_id
+        # 검색 결과 목록만 검색 전용 원문을 출처로 보여 준다. 답변 주장의 근거로는 쓰지 않는다.
+        self._allow_search_only = allow_search_only
         self._docs = docs
         self._distinct_targets = distinct_targets
         self._by_key: dict[tuple[str, int, str, tuple[str, ...], str], Citation] = {}
@@ -245,7 +251,7 @@ class CitationRegistry:
         numbers: dict[int, None] = {}
         for ref in refs:
             ev = self._evidence.get(ref)
-            if ev is None:
+            if ev is None or (is_search_only(ev) and not self._allow_search_only):
                 continue
             document_id, page, chunk_id = ev["document_id"], ev["pages"][0], ev["chunk_id"]
             blocks = list(dict.fromkeys(ref["block_id"] for ref in ev["source_refs"]))[:MAX_CITATION_BLOCKS]
@@ -268,8 +274,9 @@ class CitationRegistry:
         return list(self._by_key.values())
 
 
-def compose_paragraph(parts: list[tuple[str, list[str]]], ev_by_id: dict[str, dict], docs: dict) -> AnswerView:
-    registry = CitationRegistry(ev_by_id, docs)
+def compose_paragraph(parts: list[tuple[str, list[str]]], ev_by_id: dict[str, dict], docs: dict, *,
+                      allow_search_only: bool = False) -> AnswerView:
+    registry = CitationRegistry(ev_by_id, docs, allow_search_only=allow_search_only)
     segments = [AnswerSegment(text=text, cite=registry.numbers(refs)) for text, refs in parts]
     return AnswerView(blocks=[ParagraphBlock(segments=segments)], citations=registry.citations(), notices=[])
 
@@ -292,7 +299,9 @@ def compose_search(sources: list[dict], docs: dict) -> AnswerView:
     if not sources:
         return compose_text("선택한 문서에서 관련 원문을 찾지 못했습니다.")
     ev_by_id = {ev["chunk_id"]: ev for ev in sources}
-    return compose_paragraph([(f"관련 원문 {len(sources)}건을 찾았습니다.", list(ev_by_id))], ev_by_id, docs)
+    kind = "검색 결과" if any(is_search_only(source) for source in sources) else "관련 원문"
+    return compose_paragraph([(f"{kind} {len(sources)}건을 찾았습니다.", list(ev_by_id))], ev_by_id, docs,
+                             allow_search_only=True)
 
 
 def compose_checklist(summary: str, items: list[dict], ev_by_id: dict[str, dict], docs: dict) -> AnswerView:
@@ -365,12 +374,18 @@ def build_review(request_ref: str, mode: str, status: str, *, summary: str, answ
     }
 
 
-def _evidence_entry(source: dict, docs: dict, *, summary: bool = False) -> dict | None:
+def _evidence_entry(source: dict, docs: dict, *, summary: bool = False, include_search_only: bool = False) -> dict | None:
     chunk_id, key = source.get("chunk_id"), source.get("document_key")
     pages = [p for p in source.get("pages") or [] if type(p) is int and p >= 1]
     if (not isinstance(chunk_id, str) or key not in docs or not pages
             or bool(source.get("summary_passage")) != summary or source.get("reported_change") is not None):
         return None
+    if is_search_only(source):
+        if not include_search_only:
+            return None
+        return {"chunk_id": chunk_id, "document_id": key, "document_version": docs[key]["document_version"],
+                "pages": pages, "chunk_text": source["context_text"], "expanded_pages": [],
+                "review_required": True, "source_refs": [], "search_only": True}
     spans = source.get("source_spans") or source.get("context_source_spans") or []
     with_text = [*(source.get("context_source_spans") or []), *spans]
     return {
@@ -383,11 +398,11 @@ def _evidence_entry(source: dict, docs: dict, *, summary: bool = False) -> dict 
     }
 
 
-def evidence_index(sources: list[dict], docs: dict) -> dict[str, dict]:
+def evidence_index(sources: list[dict], docs: dict, *, include_search_only: bool = False) -> dict[str, dict]:
     """엔진 sources(원문 구간) → 각주용 근거. 문서 키는 자료함 ID(`d_…`), 같은 청크는 처음 것만 쓴다."""
     index: dict[str, dict] = {}
     for source in sources:
-        entry = _evidence_entry(source, docs)
+        entry = _evidence_entry(source, docs, include_search_only=include_search_only)
         if entry is not None and entry["chunk_id"] not in index:
             index[entry["chunk_id"]] = entry
     return index
@@ -483,7 +498,8 @@ def review_sources(evidence: list[dict], docs: dict) -> list[dict]:
              "document_title": docs[ev["document_id"]]["title"], "document_version": ev["document_version"],
              "pages": ev["pages"], "excerpt": ev["chunk_text"][:EXCERPT_CHARS], "expanded_pages": [],
              "block_only": ev.get("block_only", False),
-             "highlight_block_ids": [span["block_id"] for span in ev["source_refs"]] if ev.get("block_only") else []}
+             "highlight_block_ids": [span["block_id"] for span in ev["source_refs"]] if ev.get("block_only") else [],
+             **({"search_only": True} if is_search_only(ev) else {})}
             for ev in evidence]
 
 
@@ -570,14 +586,16 @@ def project_t05(result: dict, docs: dict) -> dict:
 
 
 def project_search(result: dict, docs: dict) -> dict:
-    evidence = evidence_index(result.get("sources") or [], docs)
+    evidence = evidence_index(result.get("sources") or [], docs, include_search_only=True)
     used = list(evidence.values())
     answer = compose_search(used, docs)
-    if any(entry["review_required"] for entry in used):
+    if any(is_search_only(entry) for entry in used):
+        answer.notices.append(AnswerNotice(code="search_only", text="검색 전용 항목은 미검증 그림 설명이며 인용 근거로 쓰이지 않습니다."))
+    if any(entry["review_required"] and not is_search_only(entry) for entry in used):
         answer.notices.append(AnswerNotice(code="extraction_review_required",
                                            text="OCR·VLM 추출 결과는 원문과 대조해 주세요."))
     return {"status": "complete" if used else "insufficient",
-            "summary": f"관련 원문 {len(used)}건을 찾았습니다." if used else "선택한 문서에서 관련 원문을 찾지 못했습니다.",
+            "summary": answer.blocks[0].segments[0].text,
             "notice": None if used else "검색어를 바꾸거나 다른 문서를 선택해 보세요.",
             "sources": review_sources(used, docs), "answer": answer}
 

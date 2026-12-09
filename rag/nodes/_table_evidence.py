@@ -4,7 +4,7 @@ from collections import deque
 from dataclasses import dataclass
 from fractions import Fraction
 
-from rag.contracts import EvidenceItem
+from rag.contracts import EvidenceItem, is_search_only, is_table_figure_layer
 
 _HEADER = re.compile(r"(?:(?:주요\s*사유|비\s*고)\n)?((?:[’'‘]\d{2}|20\d{2}|19\d{2})년)\n"
                      r"((?:[’'‘]\d{2}|20\d{2}|19\d{2})년)\n증\s*감")
@@ -19,6 +19,25 @@ def table_year_rows(item: EvidenceItem) -> list[dict]:
     return [row for row, *_ in source_table_year_rows(item)]
 
 
+def _native_spans(item: EvidenceItem):
+    if item.search_only:
+        return []
+    excluded = {
+        ref.get("block_id") for ref in (*item.source_refs, *item.expanded_source_refs)
+        if is_table_figure_layer(ref) or is_search_only(ref)
+    }
+    if not excluded:
+        return item.context_spans
+    return [span for span in item.context_spans if span.block_id not in excluded]
+
+
+def _native_text(item: EvidenceItem) -> str:
+    spans = _native_spans(item)
+    if spans is item.context_spans:
+        return item.context_text
+    return "\n".join(item.context_text[span.context_start:span.context_end] for span in spans)
+
+
 def source_table_year_rows(item: EvidenceItem):
     """Expose cells and their original blocks for complete two-year rows.
 
@@ -30,7 +49,7 @@ def source_table_year_rows(item: EvidenceItem):
     active = None
     previous_end = 0
     page = None
-    for span in item.context_spans:
+    for span in _native_spans(item):
         locator = span.source_locator
         span_page = locator.get("pdf_page")
         if (span_page != page or span.source_start != 0
@@ -131,7 +150,7 @@ def find_explicit_total(year: str, topic: str, items: list[EvidenceItem]) -> Exp
         preceding = deque(maxlen=6)
         page = None
         previous_end = 0
-        for span in item.context_spans:
+        for span in _native_spans(item):
             span_page = span.source_locator.get("pdf_page")
             whole = (type(span_page) is int and span.source_start == 0
                      and 0 <= span.context_start < span.context_end <= len(item.context_text)
@@ -151,7 +170,7 @@ def find_explicit_total(year: str, topic: str, items: list[EvidenceItem]) -> Exp
                 source_digits = source_year.lstrip("’'‘")
                 requested_digits = year.lstrip("’'‘")
                 # 두 자리 표기는 원문의 세기로 읽는다. 1925년 요청에 ’25년 값을 연결하지 않는다.
-                century = str(two_digit_century(item.context_text))
+                century = str(two_digit_century(_native_text(item)))
                 full = [digits if len(digits) == 4 else century + digits
                         for digits in (source_digits, requested_digits)]
                 same_year = full[0] == full[1]
@@ -178,7 +197,7 @@ def find_row_value(year: int, topic: str, items: list[EvidenceItem]) -> list[tup
 
 def _full_year(label: str, item: EvidenceItem) -> int:
     digits = label.strip("’'‘년")
-    return int(digits) if len(digits) == 4 else two_digit_century(item.context_text) * 100 + int(digits)
+    return int(digits) if len(digits) == 4 else two_digit_century(_native_text(item)) * 100 + int(digits)
 
 
 def _matching_rows(topic: str, items: list[EvidenceItem]):
@@ -190,7 +209,7 @@ def _matching_rows(topic: str, items: list[EvidenceItem]):
                 continue
             prefix = compact[:-len(phrase)]
             page_text = "".join(item.context_text[span.context_start:span.context_end]
-                                for span in item.context_spans
+                                for span in _native_spans(item)
                                 if span.source_locator.get("pdf_page") == row["pdf_page"])
             scope = "".join(page_text.split()).partition(row["table_section"])[0]
             if not prefix or (len(prefix) >= 2 and prefix in scope):
@@ -207,11 +226,11 @@ def find_annual_summary_total(year: str, topic: str, items: list[EvidenceItem]) 
     matches = {}
     for item in items:
         previous = None
-        century = str(two_digit_century(item.context_text))
+        century = str(two_digit_century(_native_text(item)))
         requested = year.lstrip("’'‘")
         if len(requested) == 2:
             requested = century + requested
-        for span in item.context_spans:
+        for span in _native_spans(item):
             page = span.source_locator.get("pdf_page")
             start, end = span.context_start, span.context_end
             if (type(page) is not int or span.source_start != 0 or not 0 <= start < end <= len(item.context_text)

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import argparse
 from copy import deepcopy
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import json
 import os
 from pathlib import Path
@@ -174,6 +174,10 @@ class DocumentQAWorkflow:
                     raise ValueError("out of scope")
             except (TypeError, ValueError):
                 result = _contract_error()
+            else:
+                items = [item for item in result.data.evidence_items if not item.search_only]
+                if len(items) != len(result.data.evidence_items):
+                    result = replace(result, data=replace(result.data, evidence_items=items))
         return {"n02": result}
 
     def _draft(self, state):

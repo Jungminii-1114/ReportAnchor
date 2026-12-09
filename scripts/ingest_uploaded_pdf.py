@@ -2,15 +2,18 @@
 
 기본 추출기는 PyMuPDF다. `--extractor vlm`은 NW 통합 파이프라인
 (PyMuPDF·Docling·선택적 OCR/VLM)을 실행한 뒤 같은 계약의 데이터셋으로 바꾼다.
+`--extractor table-figure`는 PyMuPDF 본문에 표·그림 추출 결과를 덧붙인다.
 """
 from __future__ import annotations
 
 import argparse
 from dataclasses import replace
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -21,8 +24,23 @@ from rag_data import prepare_dataset
 from rag.ingest.limits import MAX_PDF_PAGES, page_limit_message
 
 
+def _require_searchable_pdf(block_count: int, *, chunk_count: int | None = None,
+                            ocr_language: str | None = None, ocr_unavailable: bool = False) -> None:
+    """Validate native text before chunking, or all searchable chunks after extraction."""
+    if chunk_count:
+        return
+    if not block_count:
+        if ocr_unavailable:
+            raise ValueError("로컬 OCR을 실행하지 못했습니다. Tesseract 언어 데이터와 OCR 설정을 확인하세요.")
+        if ocr_language:
+            raise ValueError("로컬 OCR로 읽을 수 있는 텍스트를 찾지 못했습니다. 스캔 해상도와 문서 언어를 확인하세요.")
+        raise ValueError("추출할 텍스트가 없습니다. 스캔 PDF는 OCR 처리 후 추가하세요.")
+    if chunk_count == 0:
+        raise ValueError("검색할 텍스트 청크를 만들지 못했습니다.")
+
+
 def ingest(pdf: Path, output: Path, final_pdf: Path | None = None, *,
-           ocr_language: str | None = None, ocr_tessdata: str | None = None) -> dict:
+           ocr_language: str | None = None, ocr_tessdata: str | None = None, allow_empty: bool = False) -> dict:
     with pymupdf.open(pdf) as document:
         if not document.is_pdf or document.needs_pass:
             raise ValueError("암호가 없는 PDF 파일을 사용하세요.")
@@ -35,12 +53,8 @@ def ingest(pdf: Path, output: Path, final_pdf: Path | None = None, *,
     if final_pdf is not None:
         result = replace(result, document=replace(result.document, local_file=str(final_pdf),
                                                   local_file_dir=str(final_pdf.parent)))
-    if not result.blocks:
-        if ocr_unavailable_pages:
-            raise ValueError("로컬 OCR을 실행하지 못했습니다. Tesseract 언어 데이터와 OCR 설정을 확인하세요.")
-        if ocr_language:
-            raise ValueError("로컬 OCR로 읽을 수 있는 텍스트를 찾지 못했습니다. 스캔 해상도와 문서 언어를 확인하세요.")
-        raise ValueError("추출할 텍스트가 없습니다. 스캔 PDF는 OCR 처리 후 추가하세요.")
+    if not allow_empty:
+        _require_searchable_pdf(len(result.blocks), ocr_language=ocr_language, ocr_unavailable=bool(ocr_unavailable_pages))
     parsed = save_result(result, output / "extracted")
     report = prepare_dataset(parsed, out=output / "rag")
     if final_pdf is not None:
@@ -52,8 +66,8 @@ def ingest(pdf: Path, output: Path, final_pdf: Path | None = None, *,
         report["input_dir"] = str(final_parsed)
         report["output_dir"] = str(final_pdf.parent / "rag")
         (output / "rag/chunking_report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
-    if not report["chunk_count"]:
-        raise ValueError("검색할 텍스트 청크를 만들지 못했습니다.")
+    if not allow_empty:
+        _require_searchable_pdf(report["block_count"], chunk_count=report["chunk_count"])
     return dict(chunks="rag/chunks.jsonl", blocks=str((parsed / "blocks.jsonl").relative_to(output)),
                 page_count=page_count, chunk_count=report["chunk_count"],
                 block_count=report["block_count"], doc_id=report["doc_id"],
@@ -107,7 +121,7 @@ def main() -> int:
     parser.add_argument("--pdf", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--final-pdf", type=Path, help="추출 후 저장될 원본 PDF의 최종 로컬 경로")
-    parser.add_argument("--extractor", choices=("pymupdf", "auto", "vlm"), default="pymupdf")
+    parser.add_argument("--extractor", choices=("pymupdf", "auto", "vlm", "table-figure"), default="pymupdf")
     parser.add_argument("--vlm-arg", action="append", default=[],
                         help="run_pipeline.py에 그대로 넘길 인자. 예: --vlm-arg=--run-ocr")
     parser.add_argument("--vlm-timeout", type=float, default=3600)
@@ -115,6 +129,7 @@ def main() -> int:
     parser.add_argument("--ocr-language", default="kor+eng")
     parser.add_argument("--ocr-tessdata")
     args = parser.parse_args()
+    started = time.monotonic()
     try:
         if args.extractor == "vlm":
             try:
@@ -125,17 +140,34 @@ def main() -> int:
                 result = ingest(args.pdf, args.out, args.final_pdf, ocr_language=args.ocr_language,
                                 ocr_tessdata=args.ocr_tessdata)
                 result["extraction_notice"] = f"{exc} 기본 PDF 추출 결과를 등록했습니다."
+        elif args.extractor == "table-figure":
+            from rag.ingest.table_figure.engine import ingest_table_figure, make_vlm_client_from_env
+
+            # 업로드 작업의 바깥 제한 안에 데이터셋 작성 여유(30초)를 남긴다.
+            deadline = started + max(args.vlm_timeout - 30, 1)
+            result = ingest_table_figure(args.pdf, args.out, args.final_pdf, vlm_client=make_vlm_client_from_env(),
+                                         deadline=deadline)
         else:
             result = ingest(args.pdf, args.out, args.final_pdf, ocr_tessdata=args.ocr_tessdata,
                             ocr_language=args.ocr_language if args.extractor == "auto" else None)
     except (ValueError, VlmIngestError) as error:
-        print(json.dumps(dict(status="error", error=str(error)), ensure_ascii=False))
-        return 2
+        return _finish(args, dict(status="error", error=str(error)), 2)
     except Exception:
-        print(json.dumps(dict(status="error", error="PDF를 해석하지 못했습니다. 파일 형식을 확인하세요."), ensure_ascii=False))
-        return 2
-    print(json.dumps(dict(status="success", data=result), ensure_ascii=False))
-    return 0
+        return _finish(args, dict(status="error", error="PDF를 해석하지 못했습니다. 파일 형식을 확인하세요."), 2)
+    return _finish(args, dict(status="success", data=result), 0)
+
+
+def _finish(args, envelope: dict, code: int) -> int:
+    print(json.dumps(envelope, ensure_ascii=False))
+    # 엔진을 이미 불러온 경우에만 확인한다. 가져오기 실패를 여기서 다시 일으키지 않는다.
+    engine = sys.modules.get("rag.ingest.table_figure.engine")
+    if args.extractor == "table-figure" and engine is not None:
+        if engine.ABANDONED_WORK.is_set():
+            # 제한 시간을 넘긴 Docling·모델 스레드를 기다리지 않는다. 결과는 이미 출력했다.
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os._exit(code)
+    return code
 
 
 if __name__ == "__main__":

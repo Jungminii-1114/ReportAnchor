@@ -424,16 +424,26 @@ def _cell_ranges(line):
 
 
 def _candidate_windows(item, target, spec):
+    if item.search_only:
+        return
     lines = list(_lines(item))
     periods = tuple(t.period.value for t in spec.targets)
     explicit = {int(m["year"]) for line in lines for m in _years(line.text)
                 if m["year"].isdigit() and len(m["year"]) == 4 and not m["fiscal"]}
     if item.review_required and isinstance((item.table_context or {}).get("cells"), list):
-        # NW cell tables still under review stay closed to free-text row matching.
+        # Tables still under review stay closed to free-text row matching.
         return
     if "exact_cell_positions" in (item.table_context or {}):
-        if item.human_review and not item.review_required:
-            yield from _anchored_table_rows(item, lines, target, spec, periods, explicit)
+        if not item.review_required:
+            # 2자리 연도의 세기는 값 칸이 아니라 원문에 고정된 머리 칸의 4자리 연도로만 정한다.
+            headers = [item.context_text[bounds[0]:bounds[1]]
+                       for fact in item.table_context["exact_cell_positions"]
+                       for bounds in (*fact.get("row_headers", []), *fact.get("column_headers", []))
+                       if isinstance(bounds, (list, tuple)) and len(bounds) == 2
+                       and all(type(x) is int for x in bounds)]
+            explicit = {int(m["year"]) for header in headers for m in _years(header)
+                        if m["year"].isdigit() and len(m["year"]) == 4 and not m["fiscal"]}
+            yield from _anchored_table_rows(item, target, spec, periods, explicit)
         return
     for index, line in enumerate(lines):
         if line.text.lstrip().startswith("|"):
@@ -518,7 +528,7 @@ def _candidate_windows(item, target, spec):
                                      require_total=not scopes)
 
 
-def _anchored_table_rows(item, lines, target, spec, periods, explicit):
+def _anchored_table_rows(item, target, spec, periods, explicit):
     def segment(position):
         start, end = position
         return _Line(item, item.context_text[start:end], start)
@@ -542,7 +552,7 @@ def _anchored_table_rows(item, lines, target, spec, periods, explicit):
         if _year(match, periods, explicit) != target.period.value or token["unit"] and token["unit"].strip() != unit:
             continue
         yield _record(target, token, value, period, match, metric[0], unit, unit_line, [*rows, *columns], fields, [],
-                      reviewed_scope=item.human_review.get("table_scope"), exact_cell=True)
+                      reviewed_scope=(item.human_review or {}).get("table_scope"), exact_cell=True)
 
 
 def _expenditure_requested(spec):
