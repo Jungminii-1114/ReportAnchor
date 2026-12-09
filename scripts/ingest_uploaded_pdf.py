@@ -42,6 +42,7 @@ def _require_searchable_pdf(block_count: int, *, chunk_count: int | None = None,
 def ingest(pdf: Path, output: Path, final_pdf: Path | None = None, *,
            ocr_language: str | None = None, ocr_tessdata: str | None = None,
            ocr_deadline: float | None = None, allow_empty: bool = False) -> dict:
+    output = Path(output).expanduser().resolve()
     with pymupdf.open(pdf) as document:
         if not document.is_pdf or document.needs_pass:
             raise ValueError("암호가 없는 PDF 파일을 사용하세요.")
