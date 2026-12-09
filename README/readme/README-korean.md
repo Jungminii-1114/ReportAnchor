@@ -45,7 +45,7 @@ ReportAnchor는 **반복 탐색, 원문 재확인, 검토 조건의 누락, 내�
   - **T-05 · 문서 전체 요약(Document Summary):** 선택한 PDF마다 목적·구성·핵심 내용을 정리하고, 발췌마다 페이지와 원문 블록을 연결하며, 읽지 못한 쪽과 검토 대기 쪽을 표시한다. ([T-05 설계](../../docs/big-nodes/T-05.md))
 - **로컬 웹앱(`prototype/`) 및 원문 대조 UI:** 단일 로컬 FastAPI 데몬 + React 19 M3 챗봇 화면과 좌측 PDF 원문 리더를 함께 제공한다.
 - **모델 연결 설정:** 설정창에서 로컬 Ollama, 허용된 사내 서버, (공개 자료 한정) Ollama Cloud를 고른다. 설정창에 입력한 Cloud API 키는 서비스에 확인한 뒤 운영체제의 자격 증명 저장소(macOS 키체인, Windows 자격 증명 관리자)에만 저장하며, 파일이나 DB에는 남기지 않는다.
-- **Zoro-1 의사결정 지원 파일럿(선택, 기본값 꺼짐):** 상한·하한이 있는 T-03 예산 비교에서 코드가 허용 시나리오를 계산하고, 근거나 요청이 부족하면 결과를 보류한다. 그다음 로컬 [Zoro-1](https://huggingface.co/trillionlabs/Zoro-1) 서버가 다음에 확인할 정보를 고른다. 후보가 하나뿐인 결정과 문서에 이미 적힌 변동 사유는 규칙으로 처리한다. ([파일럿 PRD](../../docs/zoro-pilot-prd.md) · [구현 노트](../../docs/zoro-pilot-implementation.md))
+- **Zoro-1 의사결정 지원 파일럿(선택, 기본값 꺼짐):** 상한·하한이 있는 T-03 예산 비교에서 코드가 허용 시나리오를 계산하고, 근거나 요청이 부족하면 결과를 보류한다. 그다음 코드 규칙이 기준값과의 차이 크기와 문서에 적힌 사유 여부에 따라 다음에 확인할 정보를 고르고, 나머지 후보도 함께 보여 준다. 처음에는 로컬 [Zoro-1](https://huggingface.co/trillionlabs/Zoro-1) 모델이 이 선택을 했지만 참조 라벨 대비 단순 규칙보다 낫지 않아, 모델 경로는 오프라인 평가용으로만 남겼다. ([파일럿 PRD](../../docs/zoro-pilot-prd.md) · [구현 노트](../../docs/zoro-pilot-implementation.md))
 
 ![ReportAnchor의 검색 결과와 PDF 원문 대조 화면](../../docs/images/rag-demo-source-context.png)
 
@@ -98,7 +98,7 @@ Copy-Item .env.example .env
 
 공개 자료로 Cloud를 실험할 때는 `REPORTANCHOR_ALLOW_CLOUD=1`을 설정한 뒤 웹 설정창에서 Ollama Cloud API 키를 입력하고 Cloud를 선택한다. 키는 저장 전에 확인하며 운영체제의 자격 증명 저장소(macOS·Windows)에 보관한다. 저장소에 키가 없으면 `.env`의 `OLLAMA_API_KEY`를 대신 쓴다. 최초 실행과 기본 추론 환경은 로컬이다.
 
-Zoro-1 의사결정 지원 파일럿은 `.env.example`에 있는 `REPORTANCHOR_ZORO_*` 변수(서버 주소, 모델 ID, 리비전, `REPORTANCHOR_ZORO_BUDGET_PILOT=1`)를 설정해야 켜진다. Apple Silicon용 로컬 서버는 [`scripts/zoro_local_server.py`](../../scripts/zoro_local_server.py)에 있으며, 자세한 내용은 [구현 노트](../../docs/zoro-pilot-implementation.md)를 참고한다.
+의사결정 지원 파일럿은 `REPORTANCHOR_ZORO_BUDGET_PILOT=1`과 `REPORTANCHOR_ZORO_PUBLIC_PDF_SHAS`를 설정해야 켜지며, 이제 Zoro-1 서버는 필요 없다. `.env.example`의 나머지 `REPORTANCHOR_ZORO_*` 변수(서버 주소, 모델 ID, 리비전)는 오프라인 평가 스크립트와 NW 섀도 검토용이다. Apple Silicon용 로컬 서버는 [`scripts/zoro_local_server.py`](../../scripts/zoro_local_server.py)에 있으며, 자세한 내용은 [구현 노트](../../docs/zoro-pilot-implementation.md)를 참고한다.
 
 내 PC의 로컬 Ollama(`http://127.0.0.1:11434`)만 사용하거나 검색 전용 모드로 쓸 경우 이 단계는 건너뛰고 웹 화면 설정창에서 모델을 바로 고르면 된다.
 
@@ -153,7 +153,7 @@ python scripts/run_rag_demo.py
 
 - **주장 검증(T-04):** "2025년 경상운영비는 34백만원 늘었다."처럼 문장을 쓰면 이를 뒷받침하거나 반박하는 원문 근거를 보여 준다.
 - **문서 전체 요약(T-05):** "이 보고서가 무슨 문서인지 알려줘"라고 물으면 선택한 문서마다 목적·구성·핵심 내용을 페이지 링크와 함께 정리한다.
-- **예산 의사결정 지원(파일럿):** Zoro-1 파일럿을 켜면 "2025년 경상운영비를 4,550백만원 이내로 유지할 수 있어?" 같은 비교에서 상한을 만족하는 시나리오, 문서에 적힌 변동 사유(있는 경우), 다음에 확인할 항목을 함께 보여 준다.
+- **예산 의사결정 지원(파일럿):** 의사결정 지원 파일럿을 켜면 "2025년 경상운영비를 4,550백만원 이내로 유지할 수 있어?" 같은 비교에서 상한을 만족하는 시나리오, 문서에 적힌 변동 사유(있는 경우), 다음에 확인할 항목을 함께 보여 준다.
 
 ## 문서 안내
 

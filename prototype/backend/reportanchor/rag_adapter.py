@@ -42,7 +42,6 @@ from rag.web.conversation import audit_evidence, evidence_question, is_followup,
 from rag.web.query_router import claim_request  # noqa: E402
 from rag.web.workspace import Workspace  # noqa: E402
 from scripts.run_rag_demo import Demo  # noqa: E402
-from rag.llm.zoro import ZoroClient  # noqa: E402
 
 from . import decision_support  # noqa: E402
 
@@ -178,13 +177,6 @@ def document_item(row: dict[str, Any]) -> dict[str, Any]:
 class RagAdapter:
     def __init__(self, settings: Settings, models: ModelManager):
         self.settings = settings
-        self.zoro = None
-        if settings.zoro_budget_pilot:
-            try:
-                self.zoro = ZoroClient.from_env()
-            except ValueError:
-                # A bad pilot setup must not disable the document tools.
-                pass
         self.models = models
         vlm_args = ["--run-ocr"]
         if settings.pdf_extractor == "vlm" and settings.vlm_model:
@@ -531,7 +523,7 @@ class RagAdapter:
             return next((chunk["chunk_id"] for chunk in demo.chunks if not chunk.get("review_required")
                          and any(span["block_id"] == block_id for span in chunk["source_spans"])), None)
 
-        trace = decision_support.augment(result, view, budget, version, key, self.zoro, page_blocks, chunk_for_block)
+        trace = decision_support.augment(result, view, budget, version, key, page_blocks, chunk_for_block)
         nodes.append({"node_id": "decision_support", **trace})
         with self.workspace.lock:
             if not evidence_current():

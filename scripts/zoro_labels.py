@@ -2,6 +2,7 @@
 
     python scripts/zoro_labels.py sheet --out docs/zoro-labels
     python scripts/zoro_labels.py measure --out docs/zoro-labels          # needs REPORTANCHOR_ZORO_* and a server
+    python scripts/zoro_labels.py rules --out docs/zoro-labels            # the production rule instead of the model
     python scripts/zoro_labels.py score --out docs/zoro-labels --labels labels_a.csv labels_b.csv \\
         [--consensus labels_consensus.csv]
     # one labeler's repeated runs count as one steadier label: --labels a_run1.csv+a_run2.restored.csv b.csv
@@ -228,6 +229,23 @@ def measure(out: Path) -> None:
     print(json.dumps({"measured": len(results), "errors": sum("error" in r for r in results.values())}))
 
 
+def rules(out: Path) -> None:
+    """Write model_choices.json from the production rule (ds.rule_choice), so `score` grades the rule like a model."""
+    cases = json.loads((out / "cases.json").read_text(encoding="utf-8"))["cases"]
+    results = {}
+    for case in cases:
+        if case["kind"] != "model":
+            continue
+        options = options_for(case)
+        action = ds.rule_choice(options)
+        results[case["case_id"]] = {"action": action, "probabilities": {action: 1.0}, "low_confidence": False,
+                                    "violation": action not in options.allowed}
+    (out / "model_choices.json").write_text(json.dumps(
+        {"measured_at": time.strftime("%Y-%m-%d %H:%M:%S %z"), "model": "rule", "revision": "ds.rule_choice",
+         "results": results}, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(json.dumps({"measured": len(results), "by": "rule"}))
+
+
 def read_labels(path: Path, cases: dict[str, dict]) -> dict[str, dict]:
     labels, problems = {}, []
     with path.open(encoding="utf-8-sig", newline="") as handle:
@@ -421,7 +439,7 @@ def score(out: Path, label_specs: list, consensus_path: Path | None) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("sheet", "measure", "score"):
+    for name in ("sheet", "measure", "rules", "score"):
         command = sub.add_parser(name)
         command.add_argument("--out", required=True, type=Path)
         if name == "sheet":
@@ -435,6 +453,8 @@ def main() -> None:
         write_sheet(args.out, args.seed)
     elif args.command == "measure":
         measure(args.out)
+    elif args.command == "rules":
+        rules(args.out)
     else:
         score(args.out, args.labels, args.consensus)
 
