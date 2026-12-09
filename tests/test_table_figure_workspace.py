@@ -172,3 +172,31 @@ class TableFigureWorkspaceTests(unittest.TestCase):
         plain = self.workspace.preview(self.doc_key, 1, TABLE_CHUNK, highlight=False)
         self.assertTrue(highlighted.startswith(b"\x89PNG\r\n\x1a\n"))
         self.assertNotEqual(plain, highlighted)
+
+    def test_upload_worker_parses_last_json_line_after_native_stdout_noise(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            ws = Workspace(Path(tmp_dir), Demo, pdf_python=sys.executable, extractor="table-figure", ingest_timeout=900)
+            try:
+                digest = hashlib.sha256(self.pdf).hexdigest()
+                run = subprocess.run
+
+                def noisy_ingest(command, **kwargs):
+                    if not str(command[1]).endswith("ingest_uploaded_pdf.py"):
+                        return run(command, **kwargs)
+                    output = Path(command[command.index("--out") + 1])
+                    data = write_dataset(output, digest)
+                    noisy = (
+                        "Skipping page separator extraction on page 9: dense vector geometry.\n"
+                        + json.dumps(dict(status="success", data=data))
+                        + "\n"
+                    ).encode("utf-8")
+                    return subprocess.CompletedProcess(command, 0, noisy)
+
+                key = ws._new_job("upload")
+                with patch("rag.web.workspace.subprocess.run", side_effect=noisy_ingest):
+                    ws._upload_worker(key, "noisy.pdf", self.pdf, digest)
+                job = ws.job(key)
+                self.assertEqual(job["status"], "completed", job.get("error"))
+                self.assertEqual(job["result"]["extractor"], "table-figure-v1")
+            finally:
+                ws.close()

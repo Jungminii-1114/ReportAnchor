@@ -1,7 +1,7 @@
 """Offline integration tests for the upload engine and its CLI entry point."""
 from __future__ import annotations
 
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 from pathlib import Path
@@ -304,6 +304,22 @@ class TableFigureIngestTests(unittest.TestCase):
         self.assertEqual(payload["status"], "success")
         self.assertEqual(payload["data"]["extractor"], "table-figure-v1")
         self.assertTrue((self.output / payload["data"]["chunks"]).is_file())
+
+    def test_cli_redirects_library_stdout_noise_to_stderr(self):
+        out, err = StringIO(), StringIO()
+        argv = ["ingest_uploaded_pdf.py", "--pdf", str(self.pdf), "--out", str(self.output), "--extractor", "table-figure"]
+
+        def noisy_docling(*_args, **_kwargs):
+            print("Skipping page separator extraction on page 9: 12882 separator candidates exceed the limit of 5000.")
+            return fixture_pages(), {}
+
+        with patch("sys.argv", argv), redirect_stdout(out), redirect_stderr(err), \
+                patch.object(engine, "make_vlm_client_from_env", return_value=None), \
+                patch.object(engine, "run_docling", side_effect=noisy_docling):
+            self.assertEqual(ingest_uploaded_pdf.main(), 0)
+        payload = json.loads(out.getvalue())
+        self.assertEqual(payload["status"], "success")
+        self.assertIn("Skipping page separator extraction", err.getvalue())
 
     def test_invalid_pdf_is_rejected_before_docling(self):
         self.pdf.write_text("not a PDF", encoding="utf-8")

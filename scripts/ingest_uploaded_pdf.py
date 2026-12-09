@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import redirect_stdout
 from dataclasses import replace
 import json
 import os
@@ -135,41 +136,45 @@ def main() -> int:
     parser.add_argument("--ocr-tessdata")
     args = parser.parse_args()
     started = time.monotonic()
+    result_stream = sys.stdout
     try:
-        if args.extractor == "vlm":
-            try:
-                result = ingest_vlm(args.pdf, args.out, args.vlm_arg, args.vlm_timeout)
-            except VlmIngestError as exc:
-                if not args.vlm_fallback:
-                    raise
-                result = ingest(args.pdf, args.out, args.final_pdf, ocr_language=args.ocr_language,
-                                ocr_tessdata=args.ocr_tessdata)
-                result["extraction_notice"] = f"{exc} 기본 PDF 추출 결과를 등록했습니다."
-        elif args.extractor == "table-figure":
-            from rag.ingest.table_figure.engine import ingest_table_figure, make_vlm_client_from_env
+        with redirect_stdout(sys.stderr):
+            if args.extractor == "vlm":
+                try:
+                    result = ingest_vlm(args.pdf, args.out, args.vlm_arg, args.vlm_timeout)
+                except VlmIngestError as exc:
+                    if not args.vlm_fallback:
+                        raise
+                    result = ingest(args.pdf, args.out, args.final_pdf, ocr_language=args.ocr_language,
+                                    ocr_tessdata=args.ocr_tessdata)
+                    result["extraction_notice"] = f"{exc} 기본 PDF 추출 결과를 등록했습니다."
+            elif args.extractor == "table-figure":
+                from rag.ingest.table_figure.engine import ingest_table_figure, make_vlm_client_from_env
 
-            # 업로드 작업의 바깥 제한 안에 데이터셋 작성 여유(30초)를 남긴다.
-            deadline = started + max(args.vlm_timeout - 30, 1)
-            result = ingest_table_figure(args.pdf, args.out, args.final_pdf, ocr_language=args.ocr_language,
-                                         ocr_tessdata=args.ocr_tessdata, vlm_client=make_vlm_client_from_env(),
-                                         deadline=deadline)
-        else:
-            result = ingest(args.pdf, args.out, args.final_pdf, ocr_tessdata=args.ocr_tessdata,
-                            ocr_language=args.ocr_language if args.extractor == "auto" else None)
+                # 업로드 작업의 바깥 제한 안에 데이터셋 작성 여유(30초)를 남긴다.
+                deadline = started + max(args.vlm_timeout - 30, 1)
+                result = ingest_table_figure(args.pdf, args.out, args.final_pdf, ocr_language=args.ocr_language,
+                                             ocr_tessdata=args.ocr_tessdata, vlm_client=make_vlm_client_from_env(),
+                                             deadline=deadline)
+            else:
+                result = ingest(args.pdf, args.out, args.final_pdf, ocr_tessdata=args.ocr_tessdata,
+                                ocr_language=args.ocr_language if args.extractor == "auto" else None)
     except (ValueError, VlmIngestError) as error:
-        return _finish(args, dict(status="error", error=str(error)), 2)
+        return _finish(args, dict(status="error", error=str(error)), 2, result_stream)
     except Exception:
-        return _finish(args, dict(status="error", error="PDF를 해석하지 못했습니다. 파일 형식을 확인하세요."), 2)
-    return _finish(args, dict(status="success", data=result), 0)
+        return _finish(args, dict(status="error", error="PDF를 해석하지 못했습니다. 파일 형식을 확인하세요."), 2, result_stream)
+    return _finish(args, dict(status="success", data=result), 0, result_stream)
 
 
-def _finish(args, envelope: dict, code: int) -> int:
-    print(json.dumps(envelope, ensure_ascii=False))
+def _finish(args, envelope: dict, code: int, stream=None) -> int:
+    target = sys.stdout if stream is None else stream
+    print(json.dumps(envelope, ensure_ascii=False), file=target)
     # 엔진을 이미 불러온 경우에만 확인한다. 가져오기 실패를 여기서 다시 일으키지 않는다.
     engine = sys.modules.get("rag.ingest.table_figure.engine")
     if args.extractor == "table-figure" and engine is not None:
         if engine.ABANDONED_WORK.is_set():
             # 제한 시간을 넘긴 Docling·모델 스레드를 기다리지 않는다. 결과는 이미 출력했다.
+            target.flush()
             sys.stdout.flush()
             sys.stderr.flush()
             os._exit(code)

@@ -322,7 +322,17 @@ class Workspace:
             fallback_window = 180 if use_vlm_fallback else 0
             process = subprocess.run(command, capture_output=True, timeout=self.ingest_timeout + fallback_window + 60)
             try:
-                report = json.loads(process.stdout)
+                stdout_text = process.stdout.decode("utf-8") if isinstance(process.stdout, bytes) else process.stdout
+                try:
+                    report = json.loads(stdout_text)
+                except ValueError:
+                    # Docling 등 외부 라이브러리가 표준 출력에 경고 줄을 섞어 내더라도 마지막 JSON 응답 줄을 읽는다.
+                    lines = [line.strip() for line in stdout_text.splitlines() if line.strip()]
+                    if not lines:
+                        raise
+                    report = json.loads(lines[-1])
+                if not isinstance(report, dict):
+                    raise ValueError("응답이 JSON 객체가 아닙니다.")
             except (ValueError, UnicodeError):
                 raise ValueError("PDF 처리에 실패했습니다. PyMuPDF 환경과 파일을 확인하세요.") from None
             if process.returncode or report.get("status") != "success":
