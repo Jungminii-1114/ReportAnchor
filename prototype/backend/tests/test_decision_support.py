@@ -10,8 +10,8 @@ from fastapi.testclient import TestClient
 from ollama_fake import API_KEY, BASE, FakeOllama, make_pdf, run_query, wait_job
 from reportanchor.app import create_app
 from reportanchor.config import Settings
-from reportanchor.decision_support import (INFO, INFO_STATED, NEUTRAL_IDS, BudgetRequest, Decision, StatedReason,
-                                           analyze, augment, candidates, decide, find_stated_reason, model_state,
+from reportanchor.decision_support import (DECISION_QUESTION, DECISION_QUESTION_STATED, NEUTRAL_IDS, BudgetRequest, Decision, StatedReason,
+                                           analyze, augment, candidates, decide, decision_question, find_stated_reason, model_state,
                                            next_step, parse, route_hint)
 from reportanchor.public_view import compose_text
 from rag.llm.zoro import Choice, ZoroClient, ZoroError
@@ -108,6 +108,17 @@ def test_budget_question_asks_only_for_years_when_metric_and_bound_are_known(rou
         assert ollama.kinds() == []
 
 
+def info_of(text: str) -> str:
+    """Recover the information id from a candidate sentence (the model only sees neutral ids and sentences)."""
+    if "없는 필수 지출" in text:
+        return "essential_floor"
+    if text.startswith("줄이거나 미룰 수 있는 비용"):
+        return "reducible_items"
+    if text.startswith("하한을 맞추는"):
+        return "increase_basis"
+    return "increase_reason"
+
+
 def test_budget_pilot_routes_with_real_workspace_and_checks_source_and_boundary(tmp_path, monkeypatch):
     data = make_pdf()
     settings = Settings(data_dir=tmp_path / "data", frontend_dist=tmp_path / "missing", api_key=API_KEY,
@@ -123,10 +134,9 @@ def test_budget_pilot_routes_with_real_workspace_and_checks_source_and_boundary(
     def choose(state, question, actions):
         # 모델에는 중립 ID만 간다. 기록은 설명문으로 원래 정보 ID를 되찾아 남긴다.
         assert set(actions) <= set(NEUTRAL_IDS)
-        by_text = {text.format(metric=state["metric"]): info for info, text in INFO.items()}
-        requests.append((state, {by_text[text]: name for name, text in actions.items()}))
+        requests.append((state, {info_of(text): name for name, text in actions.items()}))
         if weak:
-            name = {by_text[text]: name for name, text in actions.items()}
+            name = {info_of(text): name for name, text in actions.items()}
             return Choice(name["essential_floor"], {name["essential_floor"]: 0.4, name["reducible_items"]: 0.35,
                                                     name["increase_reason"]: 0.25})
         if revoke_during_choice:
@@ -386,8 +396,8 @@ def test_stated_reason_changes_the_request_and_reaches_the_model_state():
     reason = StatedReason("신규인력(5명) 복리후생비 및 공공요금 등 증액", 109, "b1", 23, 49)
     request = budget("4550")
     options = candidates(AMOUNTS, request, reason)
-    assert options.allowed["increase_reason"] == INFO_STATED["increase_reason"]
     message = next_step("increase_reason", options, request)
+    assert options.allowed["increase_reason"] == message.split(" — ", 1)[1]
     assert "문서에 적힌 증가 사유(‘신규인력(5명)" in message and "항목별 금액" in message
     assert "어떤 항목에서 왜" not in message
     assert model_state(request, options)["document_context"]["change_reason"] == {
@@ -440,7 +450,7 @@ def test_document_reason_is_cited_and_sent_to_the_model(tmp_path, monkeypatch):
     assert citation["page"] == 2 and citation["quote"] == "신규인력(5명) 복리후생비 및 공공요금 등 증액"
     state, actions = states[-1]
     assert state["document_context"]["change_reason"]["status"] == "stated"
-    assert INFO_STATED["increase_reason"] in actions.values()
+    assert any(text.startswith("문서에 적힌 증가 사유(‘신규인력(5명)") for text in actions.values())
     assert "문서에 적힌 증가 사유" in review["summary_text"]
     # 사유가 이미 적혀 있으면 약한 선택 안내도 사유를 다시 묻지 않고 항목별 금액을 후보로 적는다.
     low = [n["text"] for n in review["answer"]["notices"] if n["code"] == "decision_low_confidence"]
@@ -453,7 +463,25 @@ def test_essential_floor_names_the_requested_item_without_item_specific_examples
     request = BudgetRequest(metric, (2024, 2025), Decimal("4500"), "백만원", "<=")
     options = candidates({2024: Decimal("4532"), 2025: Decimal("4566")}, request)
     phrase = f"{metric} 가운데 줄이거나 미룰 수 없는 필수 지출(이미 맺은 계약, 법정·의무 지출 등) 내역"
-    assert options.allowed["essential_floor"].startswith(phrase + " 확인.")
+    assert options.allowed["essential_floor"].startswith(phrase + ".")
     assert phrase in next_step("essential_floor", options, request)
     assert "{metric}" not in "".join(options.allowed.values())
     assert "고정 운영비" not in options.allowed["essential_floor"] and "임차료" not in options.allowed["essential_floor"]
+
+
+def test_model_candidates_are_the_sentences_labelers_and_users_read():
+    """모델 후보 문장은 사용자 안내에서 앞머리만 뺀 문장이고, 사례의 금액을 담는다."""
+    request = budget("4558", "<=")  # 동결안 4,532 충족, 유지안 4,566은 8 초과
+    options = candidates(AMOUNTS, request)
+    for info, text in options.allowed.items():
+        assert next_step(info, options, request).endswith(" — " + text)
+    assert "8백만원 줄일 수 있는지" in options.allowed["reducible_items"]
+
+
+def test_question_matches_whether_the_document_states_the_reason():
+    request = budget("4550")
+    reason = StatedReason("신규인력(5명) 복리후생비 및 공공요금 등 증액", 109, "b1", 23, 49)
+    assert decision_question(model_state(request, candidates(AMOUNTS, request))) == DECISION_QUESTION
+    stated = decision_question(model_state(request, candidates(AMOUNTS, request, reason)))
+    assert stated == DECISION_QUESTION_STATED and "사유는 문서에 적혀 있지만" in stated
+    assert "예산 변동 사유는 문서에서 아직 확인되지 않았습니다" not in stated
