@@ -1,0 +1,632 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ReportAnchor table-context/4",
+  "description": "Exact extraction evidence plus separate readable projections. JSON Schema validates shape; check_table_context_contract.py validates source slices, header-block equality, units, statuses and shared regression cases.",
+  "$comment": "Keep text/source_spans under the existing contiguous original-text N-02 contract. table_context enriches evidence without changing that contract. Unknown extension fields are permitted; changing documented field shape/meaning requires a new schema_version.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "table_id",
+    "pdf_page",
+    "verification_status",
+    "source_record",
+    "cells",
+    "unit_status",
+    "title_status"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "table-context/4",
+      "description": "Contract version. Increment when field meaning or structure changes; producer bug fixes keep this version."
+    },
+    "table_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Logical table ID derived from original source identity. Extraction alternatives share this ID; distinguish variants using source_record.alternative_index."
+    },
+    "pdf_page": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "verification_status": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Preserved extraction verification status. Exact references do not imply approval."
+    },
+    "source_record": {
+      "$ref": "#/$defs/source_record"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Exact retained nearby title text; omitted when no scoped title source is available."
+    },
+    "title_source": {
+      "$ref": "#/$defs/metadata"
+    },
+    "title_status": {
+      "$ref": "#/$defs/status"
+    },
+    "unit": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Explicit unit from a scoped nearby unit note, marked header or unit field. Never inferred from an isolated amount or body percentage."
+    },
+    "unit_source": {
+      "$ref": "#/$defs/metadata"
+    },
+    "unit_status": {
+      "$ref": "#/$defs/status"
+    },
+    "cells": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/cell"
+      }
+    },
+    "structure_issues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "description": "Retained source-layout inconsistencies, not corrected extraction cells. Non-empty issues force chunk review. Affected missing headers remain unresolved."
+    },
+    "reviewed_header_fragments": {
+      "type": "array",
+      "description": "Original source header/field-label fragments reclassified out of value cells by an explicit hash-bound layout review. Not human approval.",
+      "items": {
+        "type": "object",
+        "required": [
+          "source_span",
+          "text",
+          "role",
+          "human_approved"
+        ],
+        "properties": {
+          "source_span": {
+            "$ref": "#/$defs/span"
+          },
+          "text": {
+            "type": "string"
+          },
+          "role": {
+            "const": "original_header_or_field_label"
+          },
+          "human_approved": {
+            "const": false
+          }
+        }
+      }
+    },
+    "reextraction_provenance": {
+      "type": "object",
+      "description": "A separate fresh extraction with a new immutable block identity, not a patch to old original text.",
+      "required": [
+        "method",
+        "source_pdf_sha256",
+        "human_approved"
+      ],
+      "properties": {
+        "human_approved": {
+          "const": false
+        },
+        "source_pdf_sha256": {
+          "type": "string"
+        },
+        "method": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "title_status": {
+            "properties": {
+              "status": {
+                "const": "anchored"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "title",
+          "title_source"
+        ]
+      },
+      "else": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "title"
+              ]
+            },
+            {
+              "required": [
+                "title_source"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "unit_status": {
+            "properties": {
+              "status": {
+                "const": "anchored"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "unit",
+          "unit_source"
+        ]
+      },
+      "else": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "unit"
+              ]
+            },
+            {
+              "required": [
+                "unit_source"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "span": {
+      "type": "object",
+      "required": [
+        "block_id",
+        "pdf_page",
+        "start_char",
+        "end_char",
+        "source_locator"
+      ],
+      "description": "Unicode character offsets into immutable serialized ExtractedBlock.text. Zero-based start, exclusive end; JSON escapes are retained. The checker enforces bounds, original identity and exact slicing.",
+      "properties": {
+        "block_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Original ExtractedBlock ID, never a synthetic :search_ block."
+        },
+        "pdf_page": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "One-based physical PDF page."
+        },
+        "start_char": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "end_char": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "source_locator": {
+          "type": "object",
+          "description": "Unchanged locator of the referenced original block, including its coordinate space when present."
+        }
+      }
+    },
+    "reference": {
+      "type": "object",
+      "required": [
+        "source_span"
+      ],
+      "properties": {
+        "source_span": {
+          "$ref": "#/$defs/span"
+        },
+        "bbox_pdf_pt": {
+          "$ref": "#/$defs/bbox"
+        },
+        "json_pointer": {
+          "type": "string",
+          "description": "RFC 6901 pointer in the source_record field before serialization. Evidence still resolves through source_span."
+        },
+        "original_block_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_cell_index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "row_range": {
+          "$ref": "#/$defs/range"
+        },
+        "column_range": {
+          "$ref": "#/$defs/range"
+        },
+        "source_record": {
+          "$ref": "#/$defs/source_record"
+        },
+        "bbox_origin": {
+          "type": "string",
+          "description": "Preserved extraction provenance; an unverified bbox remains unverified."
+        },
+        "source_span_scope": {
+          "enum": [
+            "original_cell_text",
+            "original_cell_text_substring"
+          ]
+        },
+        "original_cell_source_span": {
+          "$ref": "#/$defs/span"
+        }
+      },
+      "description": "Header references must use the same original block as their value cell. Merged headers reference the original merged cell; no split or synthetic header text is substituted. Version 4 permits a reviewed value substring within an original compound cell; original_cell_source_span preserves the enclosing original cell text range. All header/value substrings still refer to the same immutable block."
+    },
+    "metadata": {
+      "type": "object",
+      "required": [
+        "block_id",
+        "pdf_page",
+        "text",
+        "source_span"
+      ],
+      "properties": {
+        "block_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "pdf_page": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Exact source_span substring. For unit_source it must occur exactly once in its original block. A containing original cell/row object may disambiguate a repeated unit label."
+        },
+        "source_span": {
+          "$ref": "#/$defs/span"
+        },
+        "source_scope": {
+          "enum": [
+            "exact_original_scalar",
+            "enclosing_original_cell_or_row"
+          ]
+        }
+      },
+      "description": "May reference a nearby original block for a title/unit note. unit must be a literal substring of unit_source.text; title equals title_source.text."
+    },
+    "status": {
+      "type": "object",
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "anchored",
+            "unavailable",
+            "unresolved"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Machine-readable reason about retained extraction, not proof that the original PDF lacks a header/unit."
+        },
+        "candidates": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "unit",
+              "source"
+            ],
+            "properties": {
+              "unit": {
+                "type": "string",
+                "minLength": 1
+              },
+              "source": {
+                "$ref": "#/$defs/metadata"
+              }
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "unavailable",
+                  "unresolved"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "reason"
+            ]
+          }
+        }
+      ],
+      "description": "anchored = exact extraction reference, not semantic verification or human approval. unavailable = no explicit candidate in retained scope; unresolved = conflicting candidates or inconsistent source layout."
+    },
+    "bbox": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "items": {
+        "type": "number"
+      },
+      "description": "Optional [x0,y0,x1,y1] in unrotated PyMuPDF points, as extracted; not a human-verified highlight."
+    },
+    "range": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "description": "Half-open original row/column ranges, including merged cells. Retain the extraction grid index numbers without assuming that every source uses the same index base. These are not physical PDF row numbers."
+    },
+    "source_record": {
+      "type": "object",
+      "required": [
+        "file",
+        "block_id",
+        "field",
+        "table_json_pointer"
+      ],
+      "properties": {
+        "file": {
+          "const": "source_records.jsonl"
+        },
+        "block_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "field": {
+          "enum": [
+            "primary_text",
+            "text"
+          ]
+        },
+        "table_json_pointer": {
+          "type": "string",
+          "description": "Pointer to the table in the selected original JSON; empty string denotes its root."
+        },
+        "alternative_index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "alternative_block_id": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "description": "Original input record and extraction variant. Alternative references resolve to their retained original block, never the primary block by guess."
+    },
+    "cell": {
+      "type": "object",
+      "required": [
+        "value",
+        "display_value",
+        "row_header_path",
+        "column_header_path",
+        "display_row_header_path",
+        "display_column_header_path",
+        "row_header_sources",
+        "column_header_sources",
+        "source_cell",
+        "header_status"
+      ],
+      "properties": {
+        "value": {
+          "type": "string",
+          "description": "Exactly source_cell.source_span slice of serialized original text, including literal JSON escapes. No decoding or whitespace normalization."
+        },
+        "display_value": {
+          "type": "string",
+          "description": "Readable projection after JSON decoding and whitespace normalization; display/search only, never authoritative source text."
+        },
+        "row_header_path": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Exact original substrings ordered outer to inner; one element per row_header_sources reference."
+        },
+        "column_header_path": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Exact original substrings ordered outer to inner; one element per column_header_sources reference, including panel/year headers when retained."
+        },
+        "display_row_header_path": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Readable decoded/normalized row labels; not used as exact evidence."
+        },
+        "display_column_header_path": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Readable decoded/normalized column labels; not used as exact evidence."
+        },
+        "source_cell": {
+          "$ref": "#/$defs/reference"
+        },
+        "row_header_sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/reference"
+          }
+        },
+        "column_header_sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/reference"
+          }
+        },
+        "header_status": {
+          "type": "object",
+          "required": [
+            "row",
+            "column"
+          ],
+          "properties": {
+            "row": {
+              "$ref": "#/$defs/status"
+            },
+            "column": {
+              "$ref": "#/$defs/status"
+            }
+          },
+          "description": "Sources present => anchored. Sources absent => unavailable or unresolved with reason. No claim that the actual PDF has no header."
+        },
+        "structure_status": {
+          "type": "object",
+          "required": [
+            "status",
+            "reason"
+          ],
+          "properties": {
+            "status": {
+              "const": "review_required"
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "bbox_pdf_pt": {
+          "$ref": "#/$defs/bbox"
+        },
+        "source_link_repair": {
+          "type": "object",
+          "required": [
+            "status",
+            "human_approved"
+          ],
+          "properties": {
+            "status": {
+              "type": "string"
+            },
+            "human_approved": {
+              "const": false
+            }
+          },
+          "description": "Explicit original-PDF layout review mapping. Source text stays unchanged; review remains required."
+        },
+        "continuation_context": {
+          "type": "object",
+          "required": [
+            "previous_pdf_page",
+            "current_page_row_key_is_blank",
+            "human_approved"
+          ],
+          "properties": {
+            "previous_pdf_page": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "current_page_row_key_is_blank": {
+              "const": true
+            },
+            "human_approved": {
+              "const": false
+            }
+          },
+          "description": "Current original block contains no printed row key. This describes continuation without fabricating or borrowing a same-block header span."
+        },
+        "header_groups": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "axis",
+              "path_indices",
+              "display_text"
+            ],
+            "properties": {
+              "axis": {
+                "enum": [
+                  "row",
+                  "column"
+                ]
+              },
+              "path_indices": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "display_text": {
+                "type": "string"
+              }
+            }
+          },
+          "description": "Indices of raw path/source fragments that form one logical header; they are not separate ancestor levels. Display text is a readable projection only."
+        },
+        "reextraction_status": {
+          "type": "object",
+          "description": "Old incomplete source remains visible and under review; a fresh independent extraction is available.",
+          "required": [
+            "status",
+            "replacement_block_id",
+            "original_alternative_still_incomplete",
+            "human_approved"
+          ],
+          "properties": {
+            "status": {
+              "const": "separate_reextraction_available"
+            },
+            "replacement_block_id": {
+              "type": "string"
+            },
+            "original_alternative_still_incomplete": {
+              "const": true
+            },
+            "human_approved": {
+              "const": false
+            }
+          }
+        }
+      }
+    }
+  }
+}
