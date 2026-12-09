@@ -37,7 +37,7 @@ def run_case(client: ZoroClient, limit, operator) -> dict | None:
             ids = list(order) if naming == "descriptive" else list(NEUTRAL[:len(order)])
             back = dict(zip(ids, order))
             sent = {qid: options.allowed[info] for qid, info in zip(ids, order)}
-            choice = client.choose(state, ds.DECISION_QUESTION, sent)
+            choice = client.choose(state, ds.decision_question(state), sent)
             rows.append({"order": list(order), "naming": naming, "action": back[choice.action],
                          "position": ids.index(choice.action),
                          "probabilities": {back[k]: v for k, v in choice.probabilities.items()}})

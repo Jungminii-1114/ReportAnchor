@@ -111,8 +111,7 @@ def build_cases(seed: int) -> list[dict]:
 
 
 def ask_text(case: dict, info: str | None) -> str:
-    message = ds.next_step(info, options_for(case), request_for(case))
-    return message.split(" — ", 1)[1] if " — " in message else message
+    return ds.candidate_text(info, options_for(case), request_for(case))
 
 
 def sheet_rows(cases: list[dict]) -> list[dict]:

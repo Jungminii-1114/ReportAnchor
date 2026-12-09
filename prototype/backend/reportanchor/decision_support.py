@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Iterable
 
@@ -40,21 +40,13 @@ MISSING_TEXT = {
 SCALARS = {"원": 0, "천원": 3, "백만원": 6, "억원": 8, "조원": 12}
 OPERATORS = {"이하": "<=", "미만": "<", "이상": ">=", "초과": ">"}
 MAX_CANDIDATES = 3  # PRD 파일럿 범위: 검토 후보는 최대 3개
-# 필수 지출 문구는 모델 설명(INFO)과 사용자 안내(next_step)·라벨 시트가 함께 쓴다. 항목 이름을 넣고, 비목마다
+# 필수 지출 문구는 모델 후보 문장과 사용자 안내(next_step)·라벨 시트가 함께 쓴다. 항목 이름을 넣고, 비목마다
 # 틀릴 수 있는 예시(인건비·임차료 등)는 넣지 않는다. 계약·법정 의무는 어느 비목에서도 줄이기 어려운 지출의 공통 성격이다.
 ESSENTIAL_FLOOR = "{metric} 가운데 줄이거나 미룰 수 없는 필수 지출(이미 맺은 계약, 법정·의무 지출 등) 내역"
-# 다음에 확인할 정보(Zoro-1의 선택지). 어느 예산 수준 가정을 볼지(초점)는 코드가 조건 검사로 정한다.
-# '{metric}'은 candidates()가 요청 항목 이름으로 채운다.
-INFO = {
-    "increase_reason": "두 연도 사이 예산 변동이 어떤 항목에서 왜 생겼는지 확인. 꼭 필요한 비용 때문인지에 따라 "
-                       "유지안과 동결안의 타당성이 달라짐",
-    "essential_floor": ESSENTIAL_FLOOR + " 확인. 검토 중인 예산 수준에서 필수 운영이 가능한지 판단",
-    "reducible_items": "줄이거나 미룰 수 있는 비용 항목과 금액 확인. 기준값 초과분을 메울 수 있는지 판단",
-    "increase_basis": "하한을 맞추는 데 필요한 추가 소요의 근거와 재원 확인. 증액이 가능한지 판단",
-}
-# 문서에 변동 사유가 적혀 있으면 사유를 다시 묻지 않고, 묶어 적힌 사유의 항목별 금액을 묻는다.
-INFO_STATED = {**INFO, "increase_reason": "문서에 적힌 변동 사유의 항목별 금액 확인. 여러 항목을 묶어 적은 사유에서 "
-                                          "줄이기 어려운 비용이 얼마인지 판단"}
+# 다음에 확인할 정보(Zoro-1의 선택지): increase_reason · essential_floor · reducible_items · increase_basis.
+# 어느 예산 수준 가정을 볼지(초점)는 코드가 조건 검사로 정한다. 모델에 보내는 후보 문장은 candidate_text()가
+# 사용자 안내·라벨 시트와 같은 문장(사례의 금액 포함)으로 만든다. 라벨러가 본 문장과 모델이 본 문장이 다르면
+# 같은 기준으로 채점할 수 없다(2026-12-09: 일반 설명문만 받은 모델이 '조금만 줄이면 되는' 사례를 놓쳤다).
 INFO_LABELS = {"increase_reason": "증감 사유", "essential_floor": "필수 지출 내역",
                "reducible_items": "조정 가능 비용 항목", "increase_basis": "증액 근거와 재원"}
 INFO_LABELS_STATED = {**INFO_LABELS, "increase_reason": "문서에 적힌 사유의 항목별 금액"}
@@ -210,6 +202,15 @@ def _eligible(delta: Decimal, operator: str) -> bool:
 
 DECISION_QUESTION = ("확인된 예산 조건과 검토 초점에서 다음 결정을 위해 가장 먼저 확인할 정보를 하나 고르세요. "
                      "운영 효과와 예산 변동 사유는 문서에서 아직 확인되지 않았습니다.")
+# 문서에 사유가 적혀 있으면 질문도 그렇게 말한다. 예전에는 늘 '사유 미확인'이라고 해 상태(stated)와 어긋났다.
+DECISION_QUESTION_STATED = ("확인된 예산 조건과 검토 초점에서 다음 결정을 위해 가장 먼저 확인할 정보를 하나 고르세요. "
+                            "예산 변동 사유는 문서에 적혀 있지만 항목별 금액은 확인되지 않았고, "
+                            "운영 효과는 아직 확인되지 않았습니다.")
+
+
+def decision_question(state: dict[str, Any]) -> str:
+    stated = state.get("document_context", {}).get("change_reason", {}).get("status") == "stated"
+    return DECISION_QUESTION_STATED if stated else DECISION_QUESTION
 SCENARIOS = (("maintain", 1, "최근 예산 수준 유지안"), ("freeze", 0, "기준 연도 예산 수준 동결안"))
 SCENARIO_LABELS = {action: label for action, _, label in SCENARIOS}
 
@@ -316,9 +317,15 @@ def candidates(amounts: dict[int, Decimal], request: BudgetRequest,
         offered = [info for info in offered if info != "increase_reason"]
     assert len(offered) <= MAX_CANDIDATES
     gaps = [abs(Decimal(scenario["difference_from_bound"])) for scenario in scenarios if not scenario["eligible"]]
-    texts = INFO_STATED if reason else INFO
-    return Options({info: texts[info].format(metric=request.metric) for info in offered}, scenarios, focus, change, min(gaps) if gaps else None,
-                   slack, closest, reason)
+    options = Options(dict.fromkeys(offered, ""), scenarios, focus, change, min(gaps) if gaps else None,
+                      slack, closest, reason)
+    return replace(options, allowed={info: candidate_text(info, options, request) for info in offered})
+
+
+def candidate_text(info: str, options: Options, request: BudgetRequest) -> str:
+    """The candidate as the user and the labelers read it: next_step() without its lead-in."""
+    message = next_step(info, options, request)
+    return message.split(" — ", 1)[1] if " — " in message else message
 
 
 def next_step(info: str | None, options: Options, request: BudgetRequest) -> str:
@@ -403,7 +410,7 @@ def decide(client: ZoroClient | None, state: dict[str, Any], allowed: dict[str, 
     # 후보 ID는 중립 이름(a·b·c)으로 보낸다. 설명적 ID('essential_floor' 등)가 설명문과 별개로 선택을 끌어당기는
     # 것을 확인했다(docs/zoro-order-check-20261209.md). 응답은 원래 ID로 되돌린다.
     names = dict(zip(NEUTRAL_IDS, allowed))
-    choice = client.choose(state, DECISION_QUESTION, {name: allowed[info] for name, info in names.items()})
+    choice = client.choose(state, decision_question(state), {name: allowed[info] for name, info in names.items()})
     return Decision(names[choice.action], "model", {names[name]: p for name, p in choice.probabilities.items()},
                     choice.input_tokens)
 
