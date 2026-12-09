@@ -15,6 +15,7 @@ export interface ModelRequest { provider: Provider; model: string; base_url?: st
 export interface ModelConnections {
   cloud_allowed: boolean;
   credential_source: 'system' | 'environment' | null;
+  saved_key?: boolean; // 설정창에 저장한 키가 있는지. 환경 변수 키가 있으면 쓰이지 않는다
   profiles: Partial<Record<Provider, ModelConfig>>;
 }
 

@@ -135,3 +135,28 @@ def test_vault_uses_the_real_keyring_api_with_a_supported_backend(monkeypatch):
             vault.update(TOKEN)
     finally:
         keyring.set_keyring(previous)
+
+
+def test_environment_key_wins_over_a_key_saved_in_the_settings_dialog(tmp_path, monkeypatch):
+    stored = {"key": TOKEN}
+    sent = []
+    monkeypatch.setattr(CredentialVault, "read", lambda self: stored.get("key"))
+    monkeypatch.setattr(CredentialVault, "update", lambda self, value: stored.update(key=value))
+
+    def fake(request):
+        sent.append(request.headers.get("Authorization"))
+        return httpx.Response(200, json={"message": {"role": "assistant", "content": "OK"}, "done": True})
+
+    env_key = "environment-connection-canary"
+    settings = Settings(data_dir=tmp_path, allow_cloud=True, autodetect_model=False, api_key=env_key)
+    with TestClient(create_app(settings, ollama_transport=httpx.MockTransport(fake)), base_url=BASE) as client:
+        connections = client.get("/api/model/connections").json()
+        # .env에서 키를 바꿨는데 예전에 저장한 키가 쓰이면 안 된다.
+        assert connections["credential_source"] == "environment" and connections["saved_key"] is True
+        manager = client.app.state.ra.models
+        assert manager.cloud_key() == env_key
+        # 저장한 키를 지워도 환경 변수 키로 계속 연결된다.
+        cleared = client.post("/api/model/cloud-key", json={"api_key": None}).json()
+        assert cleared["credential_source"] == "environment" and cleared["saved_key"] is False
+        assert stored["key"] is None and manager.cloud_key() == env_key
+        assert env_key not in client.get("/api/model/connections").text
