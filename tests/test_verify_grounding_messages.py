@@ -41,6 +41,7 @@ class GroundingMessageTests(unittest.TestCase):
         messages = self.messages()
         self.assertEqual([m["role"] for m in messages], ["system", "user"])
         self.assertTrue(all(isinstance(m["content"], str) and m["content"].strip() for m in messages))
+        self.assertIn("Write reason in Korean in 1–2 sentences.", messages[0]["content"])
         self.assertEqual(set(json.loads(messages[1]["content"])), {"claim", "evidence", "numeric_hints"})
 
     def test_original_claim_id_text_and_reference_order_are_preserved(self):

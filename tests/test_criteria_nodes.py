@@ -52,6 +52,10 @@ class StructureCriteriaTests(unittest.TestCase):
         args = model.call_args.kwargs
         self.assertEqual([m["role"] for m in args["messages"]], ["system", "user"])
         self.assertEqual(json.loads(args["messages"][1]["content"])["criteria"][0]["original_text"], original)
+        self.assertRegex(
+            args["messages"][0]["content"],
+            r"(?s)Write each condition's text in Korean\b.*Write a specific reason in Korean\b",
+        )
 
     def test_compound_all_and_any_preserve_source_quotes(self):
         original = "매출액과 영업이익이 모두 기재되어야 한다."
@@ -213,7 +217,13 @@ class EvaluateCriterionTests(unittest.TestCase):
         self.assertNotIn("source_refs",payload["evidence"][0])
         self.assertEqual("".join(p["text"] for p in payload["evidence"][0]["passages"]),self.bundle.evidence_items[0].context_text)
         self.assertEqual((asdict(self.criterion),asdict(self.bundle)),before)
-        self.assertIn("Top-k",messages[0]["content"])
+        system = messages[0]["content"]
+        self.assertIn(
+            "Do not use failure to find evidence in search, exclusion from Top-k, "
+            "or truncated context as reasons for not_met.",
+            system,
+        )
+        self.assertRegex(system, r"(?s)Write claim_text in Korean\b.*Write reason in Korean\b")
 
     def test_verification_claim_contains_condition_and_proposed_decision(self):
         result,_=self.execute();claim=grounding_draft_claim(self.criterion,result.data.conditions[0])

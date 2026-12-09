@@ -34,16 +34,19 @@ class Client:
         self.edit_picks = edit_picks
         self.verdicts = verdicts or {}
         self.calls = []
+        self.system_prompts = {}
 
     def chat(self, messages, *, response_format=None):
         self.assert_schema(response_format)
         if "metric" in response_format["properties"]:
             self.calls.append("definition")
+            self.system_prompts["definition"] = messages[0]["content"]
             result = {"operations": [], **self.slots} if self.slots is not None else {
                 "metric": METRIC, "document_mentions": [], "constraints": [], "operations": [], "unsupported": []}
             return json.dumps(result, ensure_ascii=False)
         if "targets" in response_format["properties"]:
             self.calls.append("comparability")
+            self.system_prompts["comparability"] = messages[0]["content"]
             targets = json.loads(messages[1]["content"])["targets"]
             picks = []
             for target in targets:
@@ -509,6 +512,10 @@ class ComparisonWorkflowTests(unittest.TestCase):
         self.assertEqual(result.calculations[0].exact_decimal_str, "34")
         self.assertEqual({x.anchors["value"].source_locator["pdf_page"] for x in result.verified_values}, {1, 2})
         self.assertEqual(llm.calls, ["definition", "comparability", "grounding", "grounding"])
+        self.assertIn("Copy metric, document_mentions, value, and quote verbatim from the actual question (Korean).",
+                      llm.system_prompts["definition"])
+        self.assertIn("Copy raw_value_text verbatim from the source (Korean), including the sign and unit.",
+                      llm.system_prompts["comparability"])
 
     def test_unverified_value_and_calculation_are_withheld(self):
         llm = Client(verdicts={"claim_target_002": "contradicted"})

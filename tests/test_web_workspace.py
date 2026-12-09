@@ -300,6 +300,8 @@ d=pymupdf.open();p=d.new_page();p.insert_text((60,80),'Project Aurora budget 200
         self.assertEqual(sent["history"], [{"user": history[0]["query"], "assistant": history[0]["answer"], "kind": "chat"}])
         self.assertEqual(model.call_count, 2)
         self.assertIn("response_format", model.call_args_list[0].kwargs)
+        self.assertIn("write answer in Korean as a clarifying question",
+                      model.call_args_list[0].args[0][0]["content"])
         self.assertNotIn("response_format", model.call_args_list[1].kwargs)
         inputs.assert_not_called()
 
@@ -313,6 +315,7 @@ d=pymupdf.open();p=d.new_page();p.insert_text((60,80),'Project Aurora budget 200
         self.assertEqual(result["answer"], "안녕하세요! 무엇을 도와드릴까요?")
         model.assert_called_once()
         self.assertNotIn("response_format", model.call_args.kwargs)
+        self.assertIn("Write the answer in Korean", model.call_args.args[0][0]["content"])
         inputs.assert_not_called()
 
     def test_explicit_and_model_routed_document_queries_keep_the_qa_workflow(self):
@@ -419,6 +422,8 @@ d=pymupdf.open();p=d.new_page();p.insert_text((60,80),'Project Aurora budget 200
         def model(*, messages, **kwargs):
             payload = json.loads(messages[-1]["content"])
             if "followup" in payload:
+                self.assertIn("In query, rewrite the follow-up as a standalone Korean search query in one sentence",
+                              messages[0]["content"])
                 self.assertEqual(payload["previous_question"], "budget 사업비를 알려줘")
                 self.assertEqual(payload["previous_answer"], ["모의 budget 답변"])
                 if "올해" in payload["followup"]:

@@ -80,6 +80,8 @@ class StructuredOutputTests(unittest.TestCase):
         self.assertNotIn("source_refs",data["evidence"][0])
         self.assertIn("source_refs",asdict(self.bundle)["evidence_items"][0])
         self.assertIn('"required"',messages[0]["content"])
+        self.assertIn("Write claim_text in Korean, using natural 해요체", messages[0]["content"])
+        self.assertIn("Write unanswered_items in Korean", messages[0]["content"])
         self.assertEqual(model.call_args.kwargs["response_format"],draft_response_schema(["source-id"]))
 
     def test_initial_schema_forbids_model_assigned_ids_and_unknown_sources(self):
@@ -94,6 +96,9 @@ class StructuredOutputTests(unittest.TestCase):
         with patch.object(self.node.client,"chat",return_value=revised) as model:
             result=self.node.run("req","질문",self.bundle,revision_targets=[target])
         self.assertEqual(result.data.claims[0].claim_id,"claim_009")
+        system = model.call_args.kwargs["messages"][0]["content"]
+        self.assertIn("Write claim_text in Korean, using natural 해요체", system)
+        self.assertIn("Write unanswered_items in Korean", system)
         item=model.call_args.kwargs["response_format"]["properties"]["claims"]["items"]
         self.assertEqual(item["properties"]["claim_id"]["enum"],["claim_009"])
 
