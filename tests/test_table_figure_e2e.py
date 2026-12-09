@@ -81,11 +81,11 @@ class TableFigureEndToEndTests(unittest.TestCase):
         self.assertCountEqual([request.task for request in client.requests], responders)
         return Demo(output / data["chunks"], output / data["blocks"], self.pdf, pdf_python=Path(sys.executable))
 
-    def source_context(self, demo, chunk, *, approvals=None):
+    def source_context(self, demo, chunk):
         refs = [DocumentRef(demo.doc_id, demo.version)]
         candidate = RetrievalCandidate(chunk["chunk_id"], demo.doc_id, demo.version, 1, {})
         candidates = RetrievalCandidates("table-figure-e2e", [candidate], {}, "bm25-baseline-v1")
-        result = get_source_context(candidates, demo.lookup, demo.blocks, document_scope=refs, human_approvals=approvals)
+        result = get_source_context(candidates, demo.lookup, demo.blocks, document_scope=refs)
         self.assertEqual(result.status, "success", result.diagnostics)
         return result.data
 
@@ -175,31 +175,36 @@ class TableFigureEndToEndTests(unittest.TestCase):
         self.assertIn("검색 전용", withheld.reason)
         self.assertEqual(withheld.source_refs, {})
 
-    def test_rejected_repair_keeps_cells_closed_until_workspace_approval(self):
+    def test_rejected_repair_keeps_cells_queryable_without_workspace_approval(self):
         clean = self.ingest_demo("clean")
-        reviewed = self.ingest_demo("reviewed", broken=True)
+        rejected = self.ingest_demo("rejected", broken=True)
         original, = [chunk for chunk in clean.chunks if "table_context" in chunk]
-        table, = [chunk for chunk in reviewed.chunks if "table_context" in chunk]
+        table, = [chunk for chunk in rejected.chunks if "table_context" in chunk]
         self.assertEqual(table["text"], original["text"])
         self.assertEqual(table["table_context"]["cells"], original["table_context"]["cells"])
-        self.assertTrue(table["review_required"])
-        self.assertEqual(table["table_context"]["review_status"], "repair_rejected")
-        pending, = self.source_context(reviewed, table).evidence_items
-        self.assertTrue(pending.review_required)
-        self.assertNotIn("exact_cell_positions", pending.table_context)
+        self.assertIs(table["review_required"], False)
 
-        workspace = Workspace(self.root / "review-library", Demo, seed=reviewed)
+        workspace = Workspace(self.root / "review-library", Demo, seed=rejected)
         self.addCleanup(workspace.close)
         key = workspace.seed_key
-        entry, = workspace.review_queue(key)["entries"]
-        self.assertEqual(entry["chunk_id"], table["chunk_id"])
-        workspace.decide_review(key, table["chunk_id"], entry["fingerprint"], True)
+        self.assertEqual(workspace.review_queue(key)["entries"], [])
         approvals = {}
-        workspace._inputs([key], "primary", approval_snapshot=approvals)
-        approved, = self.source_context(reviewed, table, approvals=approvals).evidence_items
-        self.assertFalse(approved.review_required)
-        self.assertEqual(approved.human_review["fingerprint"], entry["fingerprint"])
-        self.assertIn("exact_cell_positions", approved.table_context)
+        _, primary, _, _, _ = workspace._inputs([key], "primary", approval_snapshot=approvals)
+        self.assertEqual(approvals, {})
+        self.assertIn(table["chunk_id"], {hit["chunk_id"] for hit in primary.search(QUESTION)})
+
+        item, = self.source_context(rejected, table).evidence_items
+        self.assertFalse(item.review_required)
+        self.assertIsNone(item.human_review)
+        self.assertEqual(item.table_context["source_path"], "pdf_text")
+        self.assertEqual(item.table_context["review_status"], "repair_rejected")
+        self.assertIn("structure_fix_rejected", item.table_context["review_reasons"])
+        self.assertIn(RENDERED_FACT, item.context_text)
+        self.assertEqual(len(item.table_context["exact_cell_positions"]), len(table["table_context"]["cells"]))
+        span, = table["source_spans"]
+        source_ref, = item.source_refs
+        self.assertEqual(source_ref["source_locator"], span["source_locator"])
+        self.assertEqual(source_ref["source_locator"]["bbox"], TABLE_BBOX)
 
     def test_workspace_upload_runs_the_real_worker_and_registers_native_fallback(self):
         integration_env = Path(__file__).resolve().parents[2] / "ReportAnchor-integration" / ".venv"

@@ -11,13 +11,18 @@ from unittest.mock import Mock, patch
 
 import pymupdf
 
+from rag.contracts import DocumentRef, RetrievalCandidate, RetrievalCandidates
 from rag.ingest.table_figure import engine
 from rag.ingest.table_figure.extract_docling import DoclingUnavailable
 from rag.ingest.table_figure.vlm_client import MockVlmClient, VlmResponseError
-from rag.nodes.get_source_context import anchored_table_cells, anchored_table_unit, load_block_lookup, reconstruct_chunk_text
+from rag.nodes.get_source_context import (
+    anchored_table_cells, anchored_table_unit, build_chunk_lookup, get_source_context, load_block_lookup,
+    reconstruct_chunk_text,
+)
 from rag.retrieval.bm25 import load_chunks
 from scripts import ingest_uploaded_pdf
-from table_figure_fixtures import fixture_pages, make_table_pdf
+from table_figure_fixtures import X, Y, docling_page, fixture_pages, make_table_pdf
+from test_table_figure_engine import repair_answer
 
 
 IMAGE_TABLE = (
@@ -87,19 +92,22 @@ class TableFigureIngestTests(unittest.TestCase):
         self.assertEqual(locator["coordinate_space"], "pymupdf_unrotated_page")
         self.assertEqual(reconstruct_chunk_text(table, blocks), "| Budget | 1200 |")
 
-    def test_repair_rejection_keeps_path_a_cells_under_review(self):
+    def test_repair_rejection_keeps_path_a_cells_available_without_approval(self):
         regions = fixture_pages(broken=True)
         _, baseline, _ = self.extract(regions)
         client = MockVlmClient({"repair_structure": lambda _request: {"cells": []}})
-        _, chunks, _ = self.extract(regions, vlm_client=client)
+        _, chunks, blocks = self.extract(regions, vlm_client=client)
         table, = [chunk for chunk in chunks if "table_context" in chunk]
         reference, = [chunk for chunk in baseline if "table_context" in chunk]
         self.assertIn("repair_structure", [request.task for request in client.requests])
-        self.assertTrue(table["review_required"])
+        self.assertIs(table["review_required"], False)
+        self.assertEqual(table["table_context"]["source_path"], "pdf_text")
         self.assertEqual(table["table_context"]["review_status"], "repair_rejected")
         self.assertIn("structure_fix_rejected", table["table_context"]["review_reasons"])
         self.assertEqual(table["text"], reference["text"])
         self.assertEqual(table["table_context"]["cells"], reference["table_context"]["cells"])
+        self.assertEqual(table["source_spans"], reference["source_spans"])
+        self.assertTrue(anchored_table_cells(table, blocks))
 
     def test_image_table_and_figure_are_kept_out_of_native_chunks(self):
         with pymupdf.open(self.pdf) as document:
@@ -114,13 +122,18 @@ class TableFigureIngestTests(unittest.TestCase):
             "figure_description": lambda _request: {"description": "Ｆigure description"},
         })
         result, chunks, blocks = self.extract(regions, vlm_client=client)
-        self.assertEqual((result["table_count"], result["figure_count"], result["review_chunks"]), (2, 1, 2))
+        self.assertEqual((result["table_count"], result["figure_count"], result["review_chunks"]), (2, 1, 1))
         self.assertEqual(result["vlm"], "cloud")
         image_table, = [chunk for chunk in chunks if (chunk.get("table_context") or {}).get("source_path") == "image_model"]
-        self.assertTrue(image_table["review_required"])
+        self.assertIs(image_table["review_required"], False)
+        self.assertEqual(image_table["table_context"]["review_status"], "needs_source_check")
+        self.assertIn("image_extraction", image_table["table_context"]["review_reasons"])
         fact, = image_table["table_context"]["cells"]
         self.assertEqual(fact["value"], "90")
         self.assertIsNone(fact["source_cell"]["bbox_pdf_pt"])
+        anchored, = anchored_table_cells(image_table, blocks)
+        self.assertEqual(anchored["value"].text, "90")
+        self.assertEqual(anchored["value"].source_locator["bbox"], [0, 0, 595, 842])
         self.assertNotIn("unit_source", image_table["table_context"])
         self.assertIn("Image title", image_table["search_text"])
 
@@ -169,10 +182,81 @@ class TableFigureIngestTests(unittest.TestCase):
                 self.assertEqual(json.loads(output.getvalue()), {"status": "error", "error": str(native_error.exception)})
 
         client = MockVlmClient({"image_table": lambda _request: {"html": IMAGE_TABLE}})
-        result, chunks, _ = self.extract(regions, vlm_client=client)
+        result, chunks, blocks = self.extract(regions, vlm_client=client)
         self.assertEqual(result["no_native_text_pages"], [1])
-        self.assertEqual((result["table_count"], result["chunk_count"], result["review_chunks"]), (1, 1, 1))
-        self.assertEqual(chunks[0]["table_context"]["source_path"], "image_model")
+        self.assertEqual((result["table_count"], result["chunk_count"], result["review_chunks"]), (1, 1, 0))
+        table, = chunks
+        self.assertIs(table["review_required"], False)
+        self.assertEqual(table["table_context"]["source_path"], "image_model")
+        self.assertIn("image_extraction", table["table_context"]["review_reasons"])
+        fact, = anchored_table_cells(table, blocks)
+        self.assertEqual(fact["value"].text, "90")
+
+    def test_all_table_paths_render_anchored_facts_without_approval(self):
+        with pymupdf.open(self.pdf) as document:
+            document.fullcopy_page(0)
+            document.saveIncr()
+        regions = fixture_pages(picture={"bbox": [72, 490, 300, 625], "label": "bar_chart"})
+        regions[3] = docling_page(broken=True)
+        client = MockVlmClient({
+            "repair_structure": repair_answer,
+            "image_table": lambda _request: {"html": IMAGE_TABLE},
+            "figure_observations": lambda _request: {"kind": "bar_chart", "title": "Chart"},
+            "figure_description": lambda _request: {"description": "Figure description"},
+        })
+        result, chunks, blocks = self.extract(regions, vlm_client=client)
+        tables = [chunk for chunk in chunks if "table_context" in chunk]
+        figure, = [chunk for chunk in chunks if "figure_context" in chunk]
+        self.assertIs(figure["search_only"], True)
+        self.assertIs(figure["review_required"], True)
+
+        table_bbox = [X[0], Y[0], X[-1], Y[-1]]
+        expected = {
+            "pdf_text": ("ok", ["row_header_inferred"], table_bbox, "2025 / 예산: 1,350"),
+            "pdf_text+structure_fix": ("ok", [], table_bbox, "2025 / 예산: 1,350"),
+            "image_model": ("needs_source_check", ["image_extraction"], [0, 0, 595, 842], "2025 / Revenue: 90"),
+        }
+        self.assertCountEqual([chunk["table_context"]["source_path"] for chunk in tables], list(expected))
+        doc_id, version = result["doc_id"], result["version"]
+        candidates = [RetrievalCandidate(chunk["chunk_id"], doc_id, version, rank, {})
+                      for rank, chunk in enumerate(tables, start=1)]
+        retrieval = RetrievalCandidates("all-table-paths", candidates, {}, "test")
+        source_context = get_source_context(retrieval, build_chunk_lookup(chunks), blocks,
+                                            document_scope=[DocumentRef(doc_id, version)])
+        self.assertEqual(source_context.status, "success", source_context.diagnostics)
+        evidence = {item.chunk_id: item for item in source_context.data.evidence_items}
+
+        for chunk in tables:
+            context = chunk["table_context"]
+            source_path = context["source_path"]
+            status, reasons, bbox, rendered_fact = expected[source_path]
+            with self.subTest(source_path=source_path):
+                self.assertIs(chunk["review_required"], False)
+                self.assertEqual(context["review_status"], status)
+                self.assertEqual(context["review_reasons"], reasons)
+                span, = chunk["source_spans"]
+                block = blocks[span["block_id"]]
+                self.assertIs(block["review_required"], False)
+                self.assertEqual(block["review_reasons"], reasons)
+                self.assertEqual(span["source_locator"]["bbox"], bbox)
+
+                item = evidence[chunk["chunk_id"]]
+                self.assertIs(item.review_required, False)
+                self.assertIsNone(item.human_review)
+                self.assertIn(rendered_fact, item.context_text)
+                positions = item.table_context["exact_cell_positions"]
+                self.assertEqual(item.table_context, {**context, "exact_cell_positions": positions})
+                for position, fact in zip(positions, context["cells"], strict=True):
+                    start, end = position["value"]
+                    self.assertEqual(item.context_text[start:end], fact["value"])
+                    value_span, = [mapping for mapping in item.context_spans
+                                   if (mapping.context_start, mapping.context_end) == (start, end)]
+                    cell_span = fact["source_cell"]["source_span"]
+                    self.assertEqual((value_span.block_id, value_span.source_start),
+                                     (cell_span["block_id"], cell_span["start_char"]))
+                    self.assertEqual(value_span.source_locator, span["source_locator"])
+                source_ref, = item.source_refs
+                self.assertEqual(source_ref["source_locator"], span["source_locator"])
 
     def test_docling_unavailable_and_conversion_failure_fall_back(self):
         native_out = self.root / "native"

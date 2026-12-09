@@ -135,9 +135,9 @@ def _fact_search_text(fact: dict) -> str:
 def _append_table(table: dict, add_block, chunks: list[dict], manifest: dict, matrix: pymupdf.Matrix) -> None:
     lines, spans = _table_rows(table)
     review = table["review"]
-    block = add_block(table, table["table_id"], "table", "\n".join(lines),
-                      # VLM이 구조를 정한 표(구조 보정·이미지 표)는 머리-칸 연결을 사람이 확인하기 전까지 검토 대상이다.
-                      review["status"] != "ok" or table["source_path"] in ("image_model", "pdf_text+structure_fix"))
+    # 표는 업로드 직후 바로 질의에 쓴다. 구조 보정·이미지 표도 수동 승인 없이 쓰고,
+    # 출처(source_path)와 검토 사유(review_status·review_reasons)는 참고 정보로만 남긴다.
+    block = add_block(table, table["table_id"], "table", "\n".join(lines), False)
     context = dict(table_id=block["block_id"], pdf_page=block["pdf_page"], verification_status="unverified",
                    source_path=table["source_path"], review_status=review["status"], review_reasons=review["reasons"])
     metadata_lines = []

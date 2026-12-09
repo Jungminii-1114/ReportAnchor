@@ -26,7 +26,7 @@ import test_table_figure_evidence as fixtures
 
 
 class TableFigureAuditTests(unittest.TestCase):
-    def test_accepted_structure_repair_requires_approval_to_render_facts(self):
+    def test_accepted_structure_repair_renders_anchored_facts_without_approval(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         pdf = make_table_pdf(root / "repair.pdf", scan_page=False)
         output = root / "repair"
@@ -43,19 +43,21 @@ class TableFigureAuditTests(unittest.TestCase):
                 context = chunk["table_context"]
                 self.assertEqual((context["source_path"], context["review_status"]), ("pdf_text+structure_fix", "ok"))
                 self.assertTrue(context["cells"])
-                self.assertIs(chunk["review_required"], True)
-                self.assertIs(blocks[chunk["table_id"]]["review_required"], True)
+                self.assertIs(chunk["review_required"], False)
+                block = blocks[chunk["table_id"]]
+                self.assertIs(block["review_required"], False)
+                self.assertEqual(context["review_reasons"], block["review_reasons"])
                 ref = chunk["chunk_id"]
                 candidate = RetrievalCandidate(ref, report["doc_id"], report["version"], 1, {})
                 selection = RetrievalCandidates("audit", [candidate], {}, "test")
-                pending, = get_source_context(selection, {ref: chunk}, blocks, document_scope=scope).data.evidence_items
-                self.assertTrue(pending.review_required)
-                self.assertNotIn("exact_cell_positions", pending.table_context)
-                approved, = get_source_context(selection, {ref: chunk}, blocks, document_scope=scope,
-                                               human_approvals={ref: fixtures.APPROVAL}).data.evidence_items
-                self.assertFalse(approved.review_required)
-                self.assertEqual(approved.human_review, fixtures.APPROVAL)
-                self.assertEqual(len(approved.table_context["exact_cell_positions"]), len(context["cells"]))
+                item, = get_source_context(selection, {ref: chunk}, blocks, document_scope=scope).data.evidence_items
+                self.assertFalse(item.review_required)
+                self.assertIsNone(item.human_review)
+                self.assertEqual(len(item.table_context["exact_cell_positions"]), len(context["cells"]))
+                span, = chunk["source_spans"]
+                source_ref, = item.source_refs
+                self.assertEqual(source_ref["source_locator"], span["source_locator"])
+                self.assertTrue(source_ref["source_locator"]["bbox"])
 
     def test_table_amount_must_match_the_same_cells_year_and_row(self):
         with patch.object(fixtures, "METRIC", "운영비"):
