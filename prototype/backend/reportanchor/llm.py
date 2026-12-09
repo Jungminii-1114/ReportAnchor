@@ -167,13 +167,16 @@ class ModelManager:
         return cfg if cfg.base_url in self.allowed and known_profile else None
 
     def cloud_key(self) -> str | None:
-        return self._saved_key or self.settings.api_key
+        # 서버 환경 변수(.env 포함)가 우선이다. 운영자가 .env에서 키를 바꾸면 예전에 설정창에서 저장한 키가
+        # 남아 있어도 바로 새 키가 쓰인다. 저장한 키는 환경 변수가 없을 때만 쓴다.
+        return self.settings.api_key or self._saved_key
 
     def connections(self) -> dict[str, Any]:
         with self._lock:
             return {
                 "cloud_allowed": self.settings.allow_cloud,
-                "credential_source": ("system" if self._saved_key else "environment" if self.settings.api_key else None),
+                "credential_source": ("environment" if self.settings.api_key else "system" if self._saved_key else None),
+                "saved_key": bool(self._saved_key),
                 "profiles": {provider: asdict(cfg) for provider, cfg in self._profiles.items()},
             }
 

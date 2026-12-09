@@ -130,7 +130,9 @@ export function ModelDialog({ config, onClose, onSave, onConnectionChange }: {
             <strong>클라우드 연결</strong>
             <small>{!connections ? '설정 확인 중' : !connections.cloud_allowed ? '공개 자료용 클라우드 설정 꺼짐' :
               connections.credential_source === 'system' ? '시스템에 키 저장됨' :
-              connections.credential_source === 'environment' ? '서버 환경 변수의 키 사용 중' : 'API 키 필요'}</small>
+              connections.credential_source === 'environment'
+                ? `서버 환경 변수의 키 사용 중${connections.saved_key ? ' · 저장한 키는 환경 변수가 없을 때 쓰여요' : ''}`
+                : 'API 키 필요'}</small>
           </div>
           {connections?.cloud_allowed && <button type="button" className="tonal-button" disabled={Boolean(pending)}
             onClick={() => { setKeyOpen(!keyOpen); setKey(''); setError(''); }}>
@@ -139,6 +141,7 @@ export function ModelDialog({ config, onClose, onSave, onConnectionChange }: {
         </div>
         {connections?.cloud_allowed && <small>공개 자료에 사용하세요. 질문과 선택한 원문이 Ollama Cloud로 전송될 수 있어요.</small>}
         {keyOpen && <div className="model-key-entry">
+          {connections?.credential_source === 'environment' && <small>서버 환경 변수의 키가 우선이에요. 여기서 저장한 키는 환경 변수를 지웠을 때 쓰여요.</small>}
           <label className="field">Ollama Cloud API 키
             <input type="password" value={key} maxLength={4096} autoComplete="off"
               onChange={(event) => setKey(event.target.value)} disabled={Boolean(pending)}
@@ -150,7 +153,7 @@ export function ModelDialog({ config, onClose, onSave, onConnectionChange }: {
               }} />
           </label>
           <div className="model-key-actions">
-            {connections?.credential_source === 'system' && <button className="text-button" type="button"
+            {connections?.saved_key && <button className="text-button" type="button"
               disabled={Boolean(pending)} onClick={() => void saveKey(null)}>저장된 키 삭제</button>}
             <button type="button" className="tonal-button" disabled={!key.trim() || Boolean(pending)}
               onClick={() => void saveKey(key.trim())}>{pending === 'key' ? '연결 확인 중…' : '연결 확인 및 저장'}</button>
