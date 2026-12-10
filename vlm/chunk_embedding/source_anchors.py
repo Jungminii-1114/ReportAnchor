@@ -9,6 +9,7 @@ import json
 import re
 import hashlib
 import unicodedata
+from table_context_contract import finalize, SCHEMA_VERSION
 
 
 def json_ranges(text):
@@ -165,6 +166,10 @@ class SourceAnchors:
         # Exclude JSON quotes, but preserve escapes exactly as stored.
         if isinstance(value, str):
             start, end = start + 1, end - 1
+        while start < end and raw[start].isspace():
+            start += 1
+        while end > start and raw[end - 1].isspace():
+            end -= 1
         if start == end:
             return None
         result = self.span(record, start, end, alternative_index)
@@ -230,7 +235,12 @@ class SourceAnchors:
                 spans.append(span)
                 seen.add(key)
 
-        facts = chunk.get('table_context', {}).get('cells', [])
+        context = chunk.get('table_context', {})
+        for name in ('title_source', 'unit_source'):
+            ref = context.get(name, {})
+            if ref.get('block_id') and ref['block_id'] not in chunk['source_record_ids']:
+                chunk['source_record_ids'].append(ref['block_id'])
+        facts = context.get('cells', [])
         candidates = []
         for fact in facts:
             for ref in [*fact['column_header_sources'], *fact['row_header_sources'], fact['source_cell']]:
@@ -299,7 +309,15 @@ class SourceAnchors:
                 result['search_text'] = unicodedata.normalize('NFKC','\n'.join(lines))
             if 'table_context' in result:
                 result['table_context']['cells'] = copy.deepcopy(group_facts)
-            digest = hashlib.sha256(json.dumps(dict(window=window,role=result['search_projection']['role'],
+                finalize(result['table_context'], self)
+                if result['table_context'].get('structure_issues'):
+                    result['review_required'] = True
+                unit = result['table_context'].get('unit')
+                if unit and '(단위' not in result['search_text']:
+                    lines = result['search_text'].splitlines()
+                    lines.insert(1, '(단위: ' + unit + ')')
+                    result['search_text'] = '\n'.join(lines)
+            digest = hashlib.sha256(json.dumps(dict(table_context_schema=SCHEMA_VERSION,window=window,role=result['search_projection']['role'],
                 search_text=result['search_text']),sort_keys=True).encode()).hexdigest()[:20]
             result['chunk_id'] = record['block_id']+':sourcechunk_'+digest
             self.review(result)
@@ -315,6 +333,13 @@ class SourceAnchors:
             reviews.append(dict(block_id=source_id, review_required=block.get('review_required', False),
                                 review_reasons=copy.deepcopy(block.get('review_reasons', [])),
                                 answer_policy=block.get('answer_policy', chunk['answer_policy'])))
+        if chunk.get('table_context', {}).get('structure_issues'):
+            for review in reviews:
+                if review['block_id'] in chunk['source_block_ids']:
+                    review['review_required'] = True
+                    reason = 'table_source_layout_requires_review'
+                    if reason not in review['review_reasons']:
+                        review['review_reasons'].append(reason)
         chunk['block_reviews'] = reviews
         chunk['review_required'] |= any(r['review_required'] for r in reviews)
         if chunk['review_required']:

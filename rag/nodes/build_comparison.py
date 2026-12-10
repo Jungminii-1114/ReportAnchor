@@ -118,7 +118,8 @@ def _terminating(value: Fraction):
 
 def claim_for_extraction(record):
     raw, unit = record.raw_value_text, record.raw_unit
-    if unit and not raw.rstrip(")").endswith(unit):
+    # 단위가 표 머리글에만 있는 값(숫자로 끝남)에만 단위를 붙인다. '45억 3,200만원'·'4,532 백만 원'은 그대로 쓴다.
+    if unit and raw.rstrip(")")[-1:].isdigit():
         raw += unit
     label = record.metric_label
     final = ord(label[-1])
