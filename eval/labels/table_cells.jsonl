@@ -1,0 +1,16 @@
+{"cid": "D1-C001", "doc": "D1", "page": 109, "row": ["경상운영비"], "col": ["24"], "value": "4,532", "unit": "백만원", "table_kind": "native", "source": "vlm/chunk_embedding/fixtures/kistep_cell_unit_cases.json"}
+{"cid": "D1-C002", "doc": "D1", "page": 109, "row": ["경상운영비"], "col": ["25"], "value": "4,566", "unit": "백만원", "table_kind": "native", "source": "vlm/chunk_embedding/fixtures/kistep_cell_unit_cases.json"}
+{"cid": "D1-C003", "doc": "D1", "page": 109, "row": ["출연금"], "col": ["24"], "value": "2,607", "unit": "백만원", "table_kind": "native", "source": "vlm/chunk_embedding/fixtures/kistep_cell_unit_cases.json"}
+{"cid": "D1-C004", "doc": "D1", "page": 109, "row": ["출연금"], "col": ["25"], "value": "2,638", "unit": "백만원", "table_kind": "native", "source": "vlm/chunk_embedding/fixtures/kistep_cell_unit_cases.json"}
+{"cid": "D1-C005", "doc": "D1", "page": 109, "row": ["수탁사업"], "col": ["24"], "value": "1,865", "unit": "백만원", "table_kind": "native", "source": "vlm/chunk_embedding/fixtures/kistep_cell_unit_cases.json"}
+{"cid": "D1-C006", "doc": "D1", "page": 109, "row": ["수탁사업"], "col": ["25"], "value": "1,889", "unit": "백만원", "table_kind": "native", "source": "vlm/chunk_embedding/fixtures/kistep_cell_unit_cases.json"}
+{"cid": "D1-C007", "doc": "D1", "page": 109, "row": ["기타수입"], "col": ["24"], "value": "60", "unit": "백만원", "table_kind": "native", "source": "vlm/chunk_embedding/fixtures/kistep_cell_unit_cases.json"}
+{"cid": "D1-C008", "doc": "D1", "page": 109, "row": ["기타수입"], "col": ["25"], "value": "39", "unit": "백만원", "table_kind": "native", "source": "vlm/chunk_embedding/fixtures/kistep_cell_unit_cases.json"}
+{"cid": "D1-C009", "doc": "D1", "page": 111, "row": ["정부출연금"], "col": ["24"], "value": "32,757", "unit": "백만원", "table_kind": "native", "source": "vlm/chunk_embedding/fixtures/kistep_cell_unit_cases.json"}
+{"cid": "D1-C010", "doc": "D1", "page": 111, "row": ["정부출연금"], "col": ["25"], "value": "33,372", "unit": "백만원", "table_kind": "native", "source": "vlm/chunk_embedding/fixtures/kistep_cell_unit_cases.json"}
+{"cid": "D1-C011", "doc": "D1", "page": 112, "row": ["정부출연금"], "col": ["24"], "value": "8,544", "unit": "백만원", "table_kind": "native", "source": "vlm/chunk_embedding/fixtures/kistep_cell_unit_cases.json"}
+{"cid": "D1-C012", "doc": "D1", "page": 112, "row": ["정부출연금"], "col": ["25"], "value": "8,473", "unit": "백만원", "table_kind": "native", "source": "vlm/chunk_embedding/fixtures/kistep_cell_unit_cases.json"}
+{"cid": "D1-C013", "doc": "D1", "page": 114, "row": ["경상운영비"], "col": ["수입", "2025"], "value": "2,638", "unit": "백만원", "table_kind": "native", "source": "vlm/chunk_embedding/fixtures/kistep_cell_unit_cases.json"}
+{"cid": "D1-C014", "doc": "D1", "page": 114, "row": ["경상운영비"], "col": ["지출", "2025"], "value": "4,566", "unit": "백만원", "table_kind": "native", "source": "vlm/chunk_embedding/fixtures/kistep_cell_unit_cases.json"}
+{"cid": "D1-C015", "doc": "D1", "page": 115, "row": ["연구사업수익"], "col": ["2024"], "value": "67,687", "unit": "백만원", "table_kind": "native", "source": "vlm/chunk_embedding/fixtures/kistep_cell_unit_cases.json"}
+{"cid": "D1-C016", "doc": "D1", "page": 115, "row": ["연구사업수익"], "col": ["2025"], "value": "72,115", "unit": "백만원", "table_kind": "native", "source": "vlm/chunk_embedding/fixtures/kistep_cell_unit_cases.json"}

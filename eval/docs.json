@@ -1,0 +1,8 @@
+{
+  "_comment": "평가 문서 5개. PDF는 eval/pdfs/에 두고 커밋하지 않는다. sha256이 비어 있으면 `run_eval.py check`가 처음 한 번 채운다. D1은 규칙을 만든 개발 세트, 나머지는 held-out.",
+  "D1": {"file": "pdfs/D1_kistep_2025_plan.pdf", "split": "dev", "title": "KISTEP 2025 사업계획", "sha256": "0530d100e08517b60bb2acb9504d7ead70107f0c23a586738fb37e2191d1add8"},
+  "D2": {"file": "pdfs/D2_etri.pdf", "split": "heldout", "title": "ETRI"},
+  "D3": {"file": "pdfs/D3_public_ax.pdf", "split": "heldout", "title": "공공AX 사업공고"},
+  "D4": {"file": "pdfs/D4_msit.pdf", "split": "heldout", "title": "과기정통부"},
+  "D5": {"file": "pdfs/D5_kbiz.pdf", "split": "heldout", "title": "중소기업중앙회"}
+}
