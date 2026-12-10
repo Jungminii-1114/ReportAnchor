@@ -257,7 +257,7 @@ class ComparativeAnalysisWorkflow:
             return {"result": ComparisonResult(ref, "error", None, spec=spec, errors=errors)}
 
         report, finding = state["n08"].data, built.data
-        issues = [*report.incomparability_reasons, *report.insufficiency_reasons]
+        issues = [*report.incomparability_reasons, *report.insufficiency_reasons, *report.basis_notes]
         verification = state.get("n03")
         claims = {claim.claim_id: claim for claim in finding.claims_for_verification}
         checks = {}

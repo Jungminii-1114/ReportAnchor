@@ -452,11 +452,14 @@ class ComparisonNodeTests(unittest.TestCase):
                 self.assertEqual((value.raw_value_text, value.raw_unit), ("4,566백만원", "백만원"))
 
     def test_unknown_or_neighbouring_unit_is_not_replaced(self):
-        for tail in ("4,566만원", "4,566천만원", "4,566백만 원", "4.5십억원", "4,566 KRW", "4,566백만불",
+        for tail in ("4,566만원", "4,566천만원", "4.5십억원", "4,566 KRW", "4,566백만불",
                      "4,000~4,566백만원"):
             with self.subTest(tail):
                 value = self._second_value(tail, "(단위: 백만원)\n")
                 self.assertEqual(value.extraction_status, "unresolved")
+        # 이슈 #59: 단위 안의 띄어쓰기는 같은 단위다.
+        spaced = self._second_value("4,566백만 원", "(단위: 백만원)\n")
+        self.assertEqual((spaced.parsed_decimal_str, spaced.raw_unit), ("4566", "백만원"))
         line = "(단위: 천원)\n" + COMP + ", 전년 수준"
         _, result = check(BASE, line)
         self.assertIn("CONFLICTING_UNIT", [r.code for r in result.data.insufficiency_reasons])
@@ -478,7 +481,12 @@ class ComparisonNodeTests(unittest.TestCase):
         self.assertIsNone(result.data.target_extractions[1].raw_unit)
 
     def test_compound_amount_is_not_truncated(self):
-        for tail in ("45억 6,600만원", "45억6,600만원", "45억원 6,600만원", "45억\n6,600만원", "4조 5,660억원"):
+        # 앞부분(45억)만 읽지 않는다. 이슈 #59부터 '억 + 만원' 한 덩어리는 전체를 정확히 환산해 읽는다.
+        for tail in ("45억 6,600만원", "45억6,600만원"):
+            with self.subTest(tail):
+                value = self._second_value(tail)
+                self.assertEqual((value.parsed_decimal_str, value.raw_unit), ("45.66", "억원"))
+        for tail in ("45억원 6,600만원", "45억\n6,600만원", "4조 5,660억원"):
             with self.subTest(tail):
                 self.assertEqual(self._second_value(tail).extraction_status, "unresolved")
 
@@ -494,6 +502,73 @@ class ComparisonNodeTests(unittest.TestCase):
         _, result = check(BASE, COMP + "*\n* 이 수치는 일부 항목을 제외")
         self.assertEqual(result.outcome, "insufficient_evidence")
         self.assertIn("FOOTNOTE_UNRESOLVED", [r.code for r in result.data.insufficiency_reasons])
+
+
+def shared_check(text, question=QUESTION):
+    """두 대상이 같은 원문 조각을 받는 실제 검색 상황."""
+    definition = spec(question).data.spec
+    bundles = [TargetBundle(t.target_id, "retrieved", EvidenceBundle(
+        "test", [EvidenceItem("shared", t.document_id, t.document_version, 1, text, [], False)],
+        "comparison-context-v1")) for t in definition.targets]
+    return CheckComparabilityNode(Client()).run("test", definition, bundles).data
+
+
+def summary(report):
+    return (report.comparability,
+            sorted({i.code for i in report.incomparability_reasons + report.insufficiency_reasons}),
+            [(x.raw_value_text, x.parsed_decimal_str, x.raw_unit) for x in report.target_extractions])
+
+
+class NotationAndTableRowTests(unittest.TestCase):
+    """이슈 #59: 표기 차이로 값을 놓치지 않고, 같은 표 같은 행의 두 칸은 표 기준으로 비교한다."""
+
+    def test_year_suffix_spaced_unit_and_compound_amount_are_read(self):
+        cases = {
+            "년도": ((BASE.replace("2024년", "2024년도"), COMP.replace("2025년", "2025년도")),
+                    [("4,532백만원", "4532", "백만원"), ("4,566백만원", "4566", "백만원")]),
+            "백만 원": ((BASE.replace("4,532백만원", "4,532 백만 원"), COMP.replace("4,566백만원", "4,566 백만 원")),
+                      [("4,532 백만 원", "4532", "백만원"), ("4,566 백만 원", "4566", "백만원")]),
+            "복합 금액": ((BASE.replace("4,532백만원", "45억 3,200만원"), COMP.replace("4,566백만원", "45억 6,600만 원")),
+                       [("45억 3,200만원", "45.32", "억원"), ("45억 6,600만 원", "45.66", "억원")]),
+        }
+        for name, ((a, b), values) in cases.items():
+            with self.subTest(name):
+                report = check(a, b)[1].data
+                self.assertEqual(summary(report), ("comparable", [], values))
+
+    def test_compound_amount_with_ten_thousand_or_more_man_is_not_guessed(self):
+        report = check(BASE.replace("4,532백만원", "45억 12,000만원"), COMP)[1].data
+        self.assertEqual(report.target_extractions[0].extraction_status, "unresolved")
+
+    def test_compound_amount_claim_and_display_do_not_repeat_the_unit(self):
+        from rag.nodes.build_comparison import claim_for_extraction
+        report = check(BASE.replace("4,532백만원", "45억 3,200만원"), COMP.replace("4,566백만원", "4,566 백만 원"))[1].data
+        claims = [claim_for_extraction(x).claim_text for x in report.target_extractions]
+        self.assertEqual(claims, ["2024년 경상운영비는 45억 3,200만원이다 (본예산, 기관 전체 합계).",
+                                  "2025년 경상운영비는 4,566 백만 원이다 (본예산, 기관 전체 합계)."])
+
+    def test_unit_in_the_year_header_cell_is_used(self):
+        report = shared_check("| 구분 | 2024년(백만원) | 2025년(백만원) |\n|---|---|---|\n| 경상운영비 | 4,532 | 4,566 |")
+        self.assertEqual(summary(report), ("comparable", [], [("4,532", "4532", "백만원"), ("4,566", "4566", "백만원")]))
+        self.assertEqual(report.target_extractions[0].anchors["unit"].text.strip(), "2024년(백만원)")
+
+    def test_same_table_row_shares_the_table_basis_only_when_neither_column_states_one(self):
+        table = "(단위: 백만원)\n| 구분 | {} | {} |\n|---|---|---|\n| 경상운영비 | 4,532 | 4,566 |"
+        same = shared_check(table.format("2024년", "2025년"))
+        self.assertEqual(summary(same)[:2], ("comparable", []))
+        self.assertEqual({(n.dimension, n.code) for n in same.basis_notes},
+                         {("value_nature", "SAME_TABLE_ROW_BASIS"), ("aggregation_scope", "SAME_TABLE_ROW_BASIS")})
+        self.assertEqual(summary(shared_check(table.format("2024년 결산", "2025년 예산")))[:2],
+                         ("not_comparable", ["VALUE_NATURE_MISMATCH"]))
+        self.assertEqual(summary(shared_check(table.format("2024년", "2025년 추경")))[:2],
+                         ("insufficient_evidence", ["VALUE_NATURE_UNKNOWN"]))
+
+    def test_sentence_and_separately_retrieved_rows_do_not_use_the_table_rule(self):
+        sentence = shared_check("경상운영비는 2024년 4,532백만원, 2025년 4,566백만원이다.")
+        self.assertEqual(summary(sentence)[:2], ("insufficient_evidence", ["AGGREGATION_SCOPE_UNKNOWN", "VALUE_NATURE_UNKNOWN"]))
+        # 같은 글자의 표라도 서로 다른 원문 조각에서 읽었다면 같은 행이라고 볼 수 없다.
+        table = "(단위: 백만원)\n| 구분 | 2024년 | 2025년 |\n|---|---|---|\n| 경상운영비 | 4,532 | 4,566 |"
+        self.assertEqual(check(table, table)[1].data.basis_notes, [])
 
 
 class ComparisonWorkflowTests(unittest.TestCase):
@@ -631,3 +706,63 @@ class ComparisonSourceMapTests(unittest.TestCase):
         item = source_case.run_node(config=ContextExpansionConfig(3, 3, 3)).data.evidence_items[0]
         self.assertEqual(item.context_text, "GHI")
         self.assertEqual(item.expanded_source_refs, [])
+
+
+class FencedClient(Client):
+    """Ollama Cloud 모델처럼 JSON을 코드 블록으로 감싸 보내는 모의 모델."""
+
+    def __init__(self, wrap, **kwargs):
+        super().__init__(**kwargs)
+        self.wrap = wrap
+
+    def chat(self, messages, *, response_format=None):
+        return self.wrap(super().chat(messages, response_format=response_format))
+
+
+class CodeFenceTests(unittest.TestCase):
+    TABLE = "(단위: 백만원)\n| 구분 | 2024년 | 2025년 |\n|---|---|---|\n| 경상운영비 | 4,532 | 4,566 |"
+
+    def run_check(self, wrap):
+        d = spec().data.spec
+        bundles = [TargetBundle(t.target_id, "retrieved", EvidenceBundle(
+            "test", [EvidenceItem("shared", t.document_id, t.document_version, 1, self.TABLE, [], False)],
+            "comparison-context-v1")) for t in d.targets]
+        return CheckComparabilityNode(FencedClient(wrap)).run("test", d, bundles)
+
+    def test_one_outer_json_fence_is_read(self):
+        plain = self.run_check(lambda raw: raw)
+        fenced = self.run_check(lambda raw: f"```json\n{raw}\n```")
+        self.assertEqual(plain.status, "success")
+        self.assertEqual(fenced.status, "success")
+        self.assertEqual(fenced.data.comparability, plain.data.comparability)
+        self.assertEqual(self.run_check(lambda raw: f"```\n{raw}\n```").status, "success")
+
+    def test_prose_or_partial_fences_are_still_rejected(self):
+        for wrap in (lambda raw: f"결과입니다.\n```json\n{raw}\n```", lambda raw: f"```json\n{raw}",
+                     lambda raw: f"```json\n{raw}\n```\n```json\n{raw}\n```"):
+            result = self.run_check(wrap)
+            self.assertEqual(result.status, "error")
+            self.assertEqual(result.diagnostics["extract_candidates"].error_code, "MODEL_RESPONSE_ERROR")
+
+    def test_unwrap_helper_only_strips_one_outer_block(self):
+        from rag.llm.response_schemas import unwrap_code_fence
+        self.assertEqual(unwrap_code_fence('```json\n{"a": 1}\n```'), '{"a": 1}')
+        self.assertEqual(unwrap_code_fence('  ```JSON\r\n{"a": 1}\r\n```  '), '{"a": 1}')
+        self.assertEqual(unwrap_code_fence('{"a": 1}'), '{"a": 1}')
+        self.assertEqual(unwrap_code_fence('설명 ```json\n{}\n```'), '설명 ```json\n{}\n```')
+        self.assertIsNone(unwrap_code_fence(None))
+
+
+class PickPromptTests(unittest.TestCase):
+    def test_pick_prompt_spells_out_the_output_shape(self):
+        # Ollama Cloud 모델은 형식 스키마를 무시하고 대상 ID를 키로 쓴 객체를 보낸 적이 있다(KISTEP 인건비 비교).
+        llm = Client()
+        d = spec().data.spec
+        table = "(단위: 백만원)\n| 구분 | 2024년 | 2025년 |\n|---|---|---|\n| 경상운영비 | 4,532 | 4,566 |"
+        bundles = [TargetBundle(t.target_id, "retrieved", EvidenceBundle(
+            "test", [EvidenceItem("shared", t.document_id, t.document_version, 1, table, [], False)],
+            "comparison-context-v1")) for t in d.targets]
+        CheckComparabilityNode(llm).run("test", d, bundles)
+        prompt = llm.system_prompts["comparability"]
+        self.assertIn('{"targets": [{"target_id"', prompt)
+        self.assertIn("raw_value_text", prompt)

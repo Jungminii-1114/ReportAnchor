@@ -112,6 +112,10 @@ class Citation(BaseModel):
     quote: str = Field(max_length=EXCERPT_CHARS)
     highlight_block_ids: list[str]
     block_only: bool = False
+    # 이슈 #57: 표·그림·스캔 근거는 원본 영역 이미지를 함께 보여 준다(GET …/pages/{page}/region).
+    region_image: bool = Field(default=False, exclude_if=lambda value: not value)
+    # 이슈 #56: OCR·VLM으로 읽은 근거는 승인 대신 작은 '이미지 판독' 배지로 구분한다.
+    image_reading: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class EvidenceCandidate(BaseModel):
@@ -263,6 +267,8 @@ class CitationRegistry:
                     quote=quote,
                     highlight_block_ids=blocks,
                     block_only=ev.get("block_only", False),
+                    region_image=bool(ev.get("visual_region")),
+                    image_reading=bool(ev.get("image_reading")),
                 )
                 self._by_key[key] = citation
             numbers[citation.n] = None
@@ -338,11 +344,26 @@ def compose_comparison(sentence_parts: list[tuple[str, list[str]]], formula: Com
 
 # ---------------------------------------------------------------- 엔진(Workspace) 결과 투영
 SCOPE_LIMITED_NOTICE = "검색으로 찾은 근거 범위에서 확인한 내용이며 문서 전체를 요약한 결과가 아닙니다."
+DIFFERING_VALUES_NOTICE = ("같은 항목과 연도에 원문 값이 둘 이상 있어 모두 보여 드려요. "
+                           "값마다 붙은 인용에서 기준(표 열 제목, 문단)을 확인해 주세요.")
 UNDETERMINED_DETAIL = "근거로 판정하지 못했습니다."
 UNPROCESSED_NOTICE = "처리하지 못한 기준이 있습니다. 기준을 더 구체적으로 적어 주세요."
 PARTIAL_CRITERIA_NOTICE = "일부 기준은 근거 확인을 끝내지 못했습니다."
 COMPARISON_WITHHELD_NOTICE = "원문 수치는 확인했지만 계산 결과는 확정하지 않았습니다."
 REPORTED_CHANGE_NOTICE = "문서에 적힌 증감 수치와 계산 결과가 달라 계산 결과를 확정하지 않았습니다."
+
+
+_BASIS_LABELS = {"value_nature": "예산 종류", "aggregation_scope": "집계 범위"}
+
+
+def table_row_basis_notice(issues) -> str | None:
+    """같은 표 같은 행의 두 칸을 표 기준으로 비교했을 때의 안내(이슈 #59)."""
+    names = [_BASIS_LABELS[i["dimension"]] for i in issues or []
+             if i.get("code") == "SAME_TABLE_ROW_BASIS" and i.get("dimension") in _BASIS_LABELS]
+    if not names:
+        return None
+    return (f"두 값은 같은 표의 같은 행에서 읽었어요. 표에 {'·'.join(dict.fromkeys(names))}가 따로 적혀 있지 않아, "
+            "같은 표가 정한 같은 기준의 값으로 보고 계산했어요.")
 
 
 def reported_rounding_notice(changes) -> str | None:
@@ -401,7 +422,8 @@ def _evidence_entry(source: dict, docs: dict, *, summary: bool = False, include_
             return None
         return {"chunk_id": chunk_id, "document_id": key, "document_version": docs[key]["document_version"],
                 "pages": pages, "chunk_text": source["context_text"], "expanded_pages": [],
-                "review_required": True, "source_refs": [], "search_only": True}
+                "review_required": True, "source_refs": [], "search_only": True,
+                "visual_region": True, "image_reading": True}
     spans = source.get("source_spans") or source.get("context_source_spans") or []
     with_text = [*(source.get("context_source_spans") or []), *spans]
     return {
@@ -410,6 +432,8 @@ def _evidence_entry(source: dict, docs: dict, *, summary: bool = False, include_
         "chunk_id": chunk_id, "document_id": key, "document_version": docs[key]["document_version"],
         "pages": pages, "chunk_text": source.get("text") or "", "expanded_pages": [],
         "review_required": source.get("review_required", False),
+        "visual_region": bool(source.get("visual_region")),
+        "image_reading": bool(source.get("image_reading")),
         "source_refs": [{"block_id": s["block_id"]} for s in spans if isinstance(s.get("block_id"), str)],
     }
 
@@ -607,9 +631,6 @@ def project_search(result: dict, docs: dict) -> dict:
     answer = compose_search(used, docs)
     if any(is_search_only(entry) for entry in used):
         answer.notices.append(AnswerNotice(code="search_only", text="검색 전용 항목은 미검증 그림 설명이며 인용 근거로 쓰이지 않습니다."))
-    if any(entry["review_required"] and not is_search_only(entry) for entry in used):
-        answer.notices.append(AnswerNotice(code="extraction_review_required",
-                                           text="OCR·VLM 추출 결과는 원문과 대조해 주세요."))
     return {"status": "complete" if used else "insufficient",
             "summary": answer.blocks[0].segments[0].text,
             "notice": None if used else "검색어를 바꾸거나 다른 문서를 선택해 보세요.",
@@ -625,8 +646,9 @@ def project_t01(result: dict, docs: dict, rejected_texts: frozenset[str] = froze
                 related_figures: list[dict] | None = None) -> dict:
     """T-01 → paragraph. 확정 주장과 표 확인이 필요한 주장을 각각 표시한다.
 
-    `rejected_texts`: H-02 원본에서 확정되지 못한 초안 문장(정규화). 엔진 결과의 미확정 문장과 함께,
-    같은 문장의 확정 사본도 공개하지 않는다(판정이 충돌한 문장은 보류).
+    `rejected_texts`: H-02 원본에서 반박(contradicted)된 초안 문장(정규화). 같은 문장의 확정 사본도
+    공개하지 않는다(판정이 충돌한 문장은 보류). 이슈 #58-4: 단순 근거 부족·검증 실패 사본은 반대 근거가
+    아니므로 확인된 사본을 숨기지 않는다.
     """
     workflow = result["workflow_result"]
     sources = result.get("sources") or []
@@ -637,7 +659,8 @@ def project_t01(result: dict, docs: dict, rejected_texts: frozenset[str] = froze
     verified, unconfirmed = [], []
     table_checks: list[tuple[str, list[str]]] = []
     blocked = set(rejected_texts) | {_norm(item["claim_text"]) for item in workflow["unconfirmed_items"]
-                                     if isinstance(item.get("claim_text"), str)}
+                                     if isinstance(item.get("claim_text"), str)
+                                     and item.get("reason_code") in _CONTRADICTED_CODES}
     blocked.update(_norm(claim_text) for claim_text in table_check_texts.values())
     cite_refs: dict[str, list[str]] = {}
     for claim in workflow["verified_claims"]:
@@ -654,6 +677,9 @@ def project_t01(result: dict, docs: dict, rejected_texts: frozenset[str] = froze
     for number, item in enumerate(workflow["unconfirmed_items"], 1):
         if item["reason_code"] == "scope_limited":
             notices.append(AnswerNotice(code="scope_limited", text=SCOPE_LIMITED_NOTICE))
+            continue
+        if item["reason_code"] == "differing_values":
+            notices.append(AnswerNotice(code="differing_values", text=DIFFERING_VALUES_NOTICE))
             continue
         claim_id = item.get("claim_id") or f"item_{number:03d}"
         refs = list(item.get("evidence_refs") or [])
@@ -789,7 +815,7 @@ def project_t03(result: dict, docs: dict, *, distinct_targets: bool = False) -> 
         value = values.get(target_id)
         if value and value.get("raw_value_text"):
             label, raw, unit = target["period"]["label"], value["raw_value_text"], value.get("raw_unit")
-            if unit and not raw.rstrip(")").endswith(unit):  # 단위가 표 머리글에만 있는 값
+            if unit and raw.rstrip(")")[-1:].isdigit():  # 단위가 표 머리글에만 있는 값
                 raw += unit
             displayed_targets.append(target_id)
             parts.append((f"{label} {metric}{_topic(metric)} {raw}입니다.",
@@ -833,6 +859,8 @@ def project_t03(result: dict, docs: dict, *, distinct_targets: bool = False) -> 
         notices.append(AnswerNotice(code="reported_change_mismatch", text=REPORTED_CHANGE_NOTICE))
     elif rounding := reported_rounding_notice(changes):
         notices.append(AnswerNotice(code="reported_change_rounding", text=rounding))
+    if computed and (basis := table_row_basis_notice(comparison.get("issues"))):
+        notices.append(AnswerNotice(code="table_row_basis", text=basis))
     value_citations: dict[str, list[int]] = {}
     if status in ("complete", "partial"):
         answer = compose_comparison(parts, formula, evidence, docs, distinct_targets=distinct_targets)

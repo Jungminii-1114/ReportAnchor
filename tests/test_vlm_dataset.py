@@ -105,9 +105,14 @@ class VLMDatasetTests(unittest.TestCase):
         client = OllamaClient("unused", "http://127.0.0.1:11434")
         draft = ReviewDraft("r", [DraftClaim("claim", "2025년 경상운영비는 4,566백만원이다.",
                                              [item.chunk_id])], [])
-        with patch.object(client, "chat", side_effect=AssertionError("검증 모델 호출 없이 보류해야 합니다.")):
+        # 이슈 #56: 승인 대기로 보류하지 않고 원문 대조를 그대로 한다. 근거의 review_required 표시는 남아
+        # 화면이 원본 영역 이미지와 '이미지 판독' 배지를 붙인다.
+        reply = json.dumps({"claim_id": "claim", "verdict": "supported", "reason": "원문과 일치"}, ensure_ascii=False)
+        with patch.object(client, "chat", return_value=reply) as chat:
             verified = VerifyGroundingNode(client).run("r", draft, context.data)
-        self.assertEqual(verified.data.checks[0].verdict, Verdict.INSUFFICIENT)
+        chat.assert_called_once()
+        self.assertEqual(verified.data.checks[0].verdict, Verdict.SUPPORTED)
+        self.assertTrue(item.review_required)
 
     def test_failed_supplement_falls_back_to_native_text_with_review(self):
         summary = self.build(vlm_status="failed")
@@ -154,7 +159,10 @@ class VLMDatasetTests(unittest.TestCase):
         snapshot = {}
         _, primary, lookup, block_lookup, scope = workspace._inputs([key], "primary", approval_snapshot=snapshot)
         self.assertEqual(set(snapshot), {item["chunk_id"]})
-        self.assertEqual([chunk["chunk_id"] for chunk in primary.chunks], [item["chunk_id"]])
+        # 이슈 #56: 원문 텍스트가 없는 쪽의 OCR·VLM 청크는 승인 없이도 답변 인덱스에 들어간다.
+        self.assertIn(item["chunk_id"], [chunk["chunk_id"] for chunk in primary.chunks])
+        self.assertEqual(sorted(chunk["chunk_id"] for chunk in primary.chunks),
+                         sorted(chunk["chunk_id"] for chunk in chunks if not chunk.get("search_only")))
         from rag.contracts import RetrievalCandidate, RetrievalCandidates
         retrieved = RetrievalCandidates("r", [
             RetrievalCandidate(item["chunk_id"], demo.doc_id, digest, 1, {})
@@ -335,6 +343,11 @@ class AnswerIndexTests(unittest.TestCase):
         native, review = {"chunk_id": "n"}, {"chunk_id": "r", "review_required": True}
         self.assertEqual(answer_chunks([native, review]), [native])
         self.assertEqual(answer_chunks([review]), [review])
+        # 이슈 #56: 원문 텍스트가 없는 쪽(스캔 쪽)의 OCR 청크는 원문 청크가 다른 쪽에 있어도 남는다.
+        page1 = {"chunk_id": "n1", "pdf_pages": [1]}
+        dup = {"chunk_id": "v1", "pdf_pages": [1], "review_required": True}
+        scan = {"chunk_id": "s2", "pdf_pages": [2], "review_required": True}
+        self.assertEqual(answer_chunks([page1, dup, scan]), [page1, scan])
         for module in ("rag.workflows.document_qa", "rag.workflows.criteria_review", "rag.workflows.comparative_analysis"):
             source = Path(__file__).resolve().parents[1].joinpath(*module.split(".")).with_suffix(".py").read_text(encoding="utf-8")
             self.assertIn("BM25Retriever(answer_chunks(chunks))", source, module)

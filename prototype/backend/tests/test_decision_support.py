@@ -1,4 +1,6 @@
 import hashlib
+import sys
+from pathlib import Path
 
 import pymupdf
 from decimal import Decimal
@@ -10,12 +12,16 @@ from fastapi.testclient import TestClient
 from ollama_fake import API_KEY, BASE, FakeOllama, make_pdf, run_query, wait_job
 from reportanchor.app import create_app
 from reportanchor.config import Settings
-from reportanchor.decision_support import (DECISION_QUESTION, DECISION_QUESTION_STATED, NEUTRAL_IDS, BudgetRequest, Decision, StatedReason,
-                                           analyze, augment, candidates, decide, decision_question, find_stated_reason, model_state,
+from reportanchor.decision_support import (BudgetRequest, StatedReason, analyze, augment, candidates, find_stated_reason,
                                            next_step, parse, route_hint, rule_choice, rule_order)
 from reportanchor.decision_support import reported_change_mismatch as decision_support_mismatch
 from reportanchor.public_view import compose_text
 from rag.llm.zoro import Choice, ZoroClient, ZoroError
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+# 모델 경로는 앱에서 빠져 오프라인 평가 모듈로 옮겼다(2026-12-10). 평가 스크립트가 계속 같은 동작을 쓰므로 여기서 함께 검사한다.
+from zoro_decide import (DECISION_QUESTION, DECISION_QUESTION_STATED, NEUTRAL_IDS, Decision, decide,  # noqa: E402
+                         decision_question, model_state)
 
 
 QUESTION = "2024년과 2025년 경상운영비를 비교하고, 차년도 상한은 4,550백만원이야. 어떤 대안을 검토할까?"
@@ -440,6 +446,102 @@ def test_document_reason_is_cited_and_used_by_the_rule(tmp_path, monkeypatch):
     assert "② 문서에 적힌 증가 사유(‘신규인력(5명)" in listed
 
 
+# KISTEP 2025 사업계획서 p.105의 구조. 인건비 사유는 합계 행이 아니라 하위 행에만 적혀 있다.
+P105 = [
+    "\uf000 인건비 (’24년) 29,486백만원 → (’25년) 30,572백만원, 1,086백만원 증\n",
+    "❍조달재원\n",
+    "구 분\n예산(백만원)\n주요 사유\n’24년\n’25년\n증감\n",
+    "출 연 금\n19,841\n20,496\n655 ∘ 신규인력 인건비, 처우개선분(3.0%) 등 증액(+655) \n",
+    "수탁사업\n9,067\n9,680\n613 ∘ 수탁사업 인건비 흡수율 증액(+613)\n",
+    "기타수입\n578\n396\n△182 ∘ 연구연가, 교육훈련 등 연구개발준비금 감액(△182)\n",
+    "합   계\n29,486\n30,572\n1,086\n",
+    "❍지출계획\n",
+    "구 분\n예산(백만원)\n주요 사유\n’24년\n’25년\n증감\n",
+    "일반정규직\n25,312\n26,192\n880 ∘ 신규인력(3명) 인건비 및 처우개선분 증액(+880)\n",
+    "무기계약직\n4,174\n4,380\n206 ∘ 신규인력(2명) 인건비 및 처우개선분 증액(+206)\n",
+    "합   계\n29,486\n30,572\n1,086\n",
+]
+
+
+def p105(texts=P105, extra=None):
+    return [{"block_id": f"b{n:02d}", "pdf_page": 105, "text": text, **(extra or {}).get(n, {})}
+            for n, text in enumerate(texts)]
+
+
+def test_reason_written_only_on_sub_rows_is_read_from_the_spending_table():
+    blocks = p105()
+    reason = find_stated_reason(blocks, "인건비", Decimal("29486"), Decimal("30572"))
+    assert [(part.label, part.block_id, part.text) for part in reason.parts] == [
+        ("일반정규직", "b09", "신규인력(3명) 인건비 및 처우개선분 증액(+880)"),
+        ("무기계약직", "b10", "신규인력(2명) 인건비 및 처우개선분 증액(+206)")]
+    for part in reason.parts:  # 각 사유는 원문 블록의 정확한 부분 문자열이다.
+        assert blocks[int(part.block_id[1:])]["text"][part.start:part.end] == part.text
+    assert reason.text == ("일반정규직: 신규인력(3명) 인건비 및 처우개선분 증액(+880) · "
+                           "무기계약직: 신규인력(2명) 인건비 및 처우개선분 증액(+206)")
+
+
+def test_parent_row_named_after_the_metric_needs_no_intro_line():
+    rows = ["인건비\n29,486\n30,572\n1,086\n", *P105[9:11]]
+    reason = find_stated_reason(p105(rows), "인건비", Decimal("29486"), Decimal("30572"))
+    assert [part.label for part in reason.parts] == ["일반정규직", "무기계약직"]
+
+
+@pytest.mark.parametrize("blocks", [
+    p105(P105[1:]),  # 합계 행이 인건비의 것이라는 문장이 없음
+    p105([*P105[:9], P105[9].replace("26,192", "26,193").replace("880 ∘", "881 ∘"), *P105[10:]]),  # 합이 안 맞음
+    p105([*P105[:10], "무기계약직\n4,174\n4,380\n206\n", P105[11]]),  # 한 행에 사유 없음
+    p105(extra={10: {"review_required": True}}),  # 승인 전 하위 행
+    p105([P105[0], "❍인건비 지출\n", *P105[2:]]),  # 사유가 적힌 지출 표가 둘이라 모호
+    p105(P105[:8]),  # 조달 재원 표만 있음(재원은 증감 사유가 아니다)
+    p105([P105[0], "일반정규직\n25,312\n26,192\n880 ∘ 증액\n", "합   계\n29,486\n30,572\n1,086\n"]),  # 하위 행 하나
+])
+def test_sub_row_reason_is_not_inferred_from_weak_tables(blocks):
+    assert find_stated_reason(blocks, "인건비", Decimal("29486"), Decimal("30572")) is None
+
+
+def test_same_row_reason_still_wins_over_sub_rows():
+    blocks = p105([*P105[:11], "합   계\n29,486\n30,572\n1,086 ∘ 인력 증원\n"])
+    blocks.append({"block_id": "x", "pdf_page": 105, "text": "인건비\n29,486\n30,572\n1,086 ∘ 인력 증원\n"})
+    reason = find_stated_reason(blocks, "인건비", Decimal("29486"), Decimal("30572"))
+    assert (reason.text, reason.parts) == ("인력 증원", ())
+
+
+def _sub_row_pdf() -> bytes:
+    doc = pymupdf.open()
+    doc.new_page().insert_text((72, 100), "2024년 경상운영비 (본예산, 기관 전체 합계) 4,532백만원", fontname="korea", fontsize=11)
+    page = doc.new_page()
+    page.insert_text((72, 100), "2025년 경상운영비 (본예산, 기관 전체 합계) 4,566백만원", fontname="korea", fontsize=11)
+    rows = ("경상운영비\n4,532\n4,566\n34", "본부\n3,000\n3,020\n20 · 공공요금 인상",
+            "지역사무소\n1,532\n1,546\n14 · 임차료 인상")
+    for n, row in enumerate(rows):
+        page.insert_text((72, 250 + n * 110), row, fontname="korea", fontsize=11)
+    for text in ("정책 사업 계획 및 지침", "독립 항목 및 추진 전략"):
+        doc.new_page().insert_text((72, 100), text, fontname="korea", fontsize=11)
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def test_sub_row_reasons_are_each_cited_in_the_answer(tmp_path):
+    data = _sub_row_pdf()
+    settings = Settings(data_dir=tmp_path / "data", frontend_dist=tmp_path / "missing", api_key=API_KEY,
+                        allow_cloud=True, autodetect_model=False, zoro_budget_pilot=True,
+                        zoro_public_pdf_shas=frozenset({hashlib.sha256(data).hexdigest()}))
+    app = create_app(settings, ollama_transport=httpx.MockTransport(FakeOllama()))
+    with TestClient(app, base_url=BASE) as client:
+        job_id = client.post("/api/documents/upload", files={"file": ("budget.pdf", data, "application/pdf")}).json()["job_id"]
+        document_id = wait_job(client, job_id)["result"]["document_id"]
+        assert client.post("/api/model", json={"provider": "cloud", "model": "mock-cloud"}).status_code == 200
+        review = run_query(client, question="의사결정: " + QUESTION, document_ids=[document_id])
+    assert review["thread_status"] == "complete", review
+    segments = [b for b in review["answer"]["blocks"] if b["type"] == "paragraph"][-1]["segments"]
+    assert [s["text"] for s in segments] == ["문서에 적힌 2025년 증가 사유(하위 항목별):",
+                                             " 본부 ‘공공요금 인상’", " 지역사무소 ‘임차료 인상’"]
+    citations = {c["n"]: c for c in review["answer"]["citations"]}
+    assert [citations[s["cite"][0]]["quote"] for s in segments[1:]] == ["공공요금 인상", "임차료 인상"]
+    assert all(citations[s["cite"][0]]["page"] == 2 for s in segments[1:])
+
+
 @pytest.mark.parametrize("metric", ["경상운영비", "인건비", "시설비"])
 def test_essential_floor_names_the_requested_item_without_item_specific_examples(metric):
     """모델 설명과 사용자 안내가 같은 문구를 쓰고, 비목마다 틀릴 수 있는 예시(인건비 등)를 넣지 않는다."""
@@ -517,3 +619,36 @@ def test_rounding_notice_names_both_figures_and_says_the_amounts_were_used():
                                       "calculation_at_reported_precision": "0.8%"}])
     assert "+0.7% → 0.8%" in text and "원문 금액 기준" in text
     assert reported_rounding_notice([{"matches": True}]) is None
+
+
+def test_app_module_no_longer_carries_the_zoro_model_path():
+    from reportanchor import decision_support
+    assert not hasattr(decision_support, "decide") and not hasattr(decision_support, "ZoroClient")
+
+
+@pytest.mark.parametrize(("env", "on", "shas"), [
+    ({"REPORTANCHOR_BUDGET_PILOT": "1", "REPORTANCHOR_BUDGET_PILOT_PDF_SHAS": "AB, cd"}, True, {"ab", "cd"}),
+    ({"REPORTANCHOR_ZORO_BUDGET_PILOT": "true", "REPORTANCHOR_ZORO_PUBLIC_PDF_SHAS": "ef"}, True, {"ef"}),
+    ({"REPORTANCHOR_BUDGET_PILOT": "0", "REPORTANCHOR_ZORO_BUDGET_PILOT": "1"}, False, set()),
+    ({}, False, set()),
+])
+def test_pilot_switch_reads_the_new_name_first_and_still_accepts_the_old_one(monkeypatch, env, on, shas):
+    for name in ("REPORTANCHOR_BUDGET_PILOT", "REPORTANCHOR_ZORO_BUDGET_PILOT",
+                 "REPORTANCHOR_BUDGET_PILOT_PDF_SHAS", "REPORTANCHOR_ZORO_PUBLIC_PDF_SHAS"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    settings = Settings.from_env()
+    assert settings.zoro_budget_pilot is on and settings.zoro_public_pdf_shas == frozenset(shas)
+
+
+def test_table_row_basis_notice_names_only_the_missing_bases():
+    from reportanchor.public_view import table_row_basis_notice
+
+    issues = [{"dimension": "value_nature", "code": "SAME_TABLE_ROW_BASIS"},
+              {"dimension": "aggregation_scope", "code": "SAME_TABLE_ROW_BASIS"},
+              {"dimension": "value", "code": "VALUE_NOT_VERIFIED"}]
+    text = table_row_basis_notice(issues)
+    assert "같은 표의 같은 행" in text and "예산 종류·집계 범위" in text
+    assert "집계 범위가" in table_row_basis_notice(issues[1:]) and "예산 종류" not in table_row_basis_notice(issues[1:])
+    assert table_row_basis_notice(issues[2:]) is None

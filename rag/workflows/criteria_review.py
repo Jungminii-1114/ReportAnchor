@@ -31,7 +31,7 @@ from rag.nodes.structure_criteria import StructureCriteriaNode
 from rag.nodes.evaluate_criterion import EvaluateCriterionNode, claim_id_for, grounding_draft_claim
 from rag.nodes.get_source_context import build_chunk_lookup, get_source_context, load_block_lookup
 from rag.nodes.retrieve_evidence import retrieve_evidence
-from rag.nodes.verify_grounding import VerifyGroundingNode, evidence_withhold_reason
+from rag.nodes.verify_grounding import VerifyGroundingNode, evidence_withhold_reason, verifiable_evidence
 from rag.retrieval.bm25 import BM25Retriever, answer_chunks, load_chunks
 from rag.workflows.document_qa import _checked, _error_from
 
@@ -259,6 +259,7 @@ class CriteriaReviewWorkflow:
                 checks.append(ClaimVerification(finding.claim_id, Verdict.INSUFFICIENT,
                     reason, list(finding.evidence_refs)))
                 continue
+            evidence = verifiable_evidence(evidence)
             comparison = compare_condition(criterion, conditions[finding.condition_id], evidence)
             anchors = all(
                 items[q.chunk_id].context_text[q.context_start:q.context_end] == q.text for q in finding.quotes

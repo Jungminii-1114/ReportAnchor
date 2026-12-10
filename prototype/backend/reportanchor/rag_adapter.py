@@ -111,6 +111,28 @@ def render_page_png(path: Path, page_no: int, scale: float, highlight_bboxes: li
         return page.get_pixmap(matrix=pymupdf.Matrix(eff, eff), alpha=False).tobytes("png")
 
 
+REGION_MARGIN_PT = 6.0
+
+
+def render_region_png(path: Path, page_no: int, bboxes: list[list[float]], scale: float) -> bytes:
+    """인용한 블록들을 감싸는 영역만 잘라 PNG로 렌더링한다(이슈 #57). 하이라이트는 그리지 않는다."""
+    import pymupdf
+
+    with pymupdf.open(path) as doc:
+        page = doc[page_no - 1]
+        area = pymupdf.Rect(bboxes[0])
+        for bbox in bboxes[1:]:
+            area |= pymupdf.Rect(bbox)
+        # 블록 좌표는 회전 전 페이지 기준이다. 잘라 낼 영역은 화면(회전 후) 좌표로 바꾼다.
+        area = (area * page.rotation_matrix) + (-REGION_MARGIN_PT, -REGION_MARGIN_PT, REGION_MARGIN_PT, REGION_MARGIN_PT)
+        area &= page.rect
+        if area.is_empty:
+            raise ValueError("잘라 낼 영역이 페이지 밖에 있습니다.")
+        longest = max(area.width, area.height) or 1
+        eff = min(scale, MAX_RENDER_PX / longest)
+        return page.get_pixmap(matrix=pymupdf.Matrix(eff, eff), clip=area, alpha=False).tobytes("png")
+
+
 def t01_question(question: str, history: list[dict[str, str]], lookup: str | None) -> str | None:
     """Turn an elliptical follow-up into a question the document engine can search."""
     if not is_followup(question):
@@ -661,19 +683,20 @@ class RagAdapter:
 
     @staticmethod
     def _rejected_texts(captured: dict[str, Any] | None) -> frozenset[str]:
-        """H-02 원본에서 N-03 `supported`를 받지 못한 초안 문장(반박·근거 부족·근거 없음·검증 실패).
+        """H-02 원본에서 N-03이 반박(contradicted)한 초안 문장.
 
-        같은 문장의 확정 사본을 공개하지 않는 데 쓴다(판정이 충돌한 문장은 보류).
+        같은 문장의 확정 사본을 공개하지 않는 데 쓴다(판정이 충돌한 문장은 보류). 이슈 #58-4: 근거 부족·근거
+        없음·검증 실패는 반대 근거가 아니므로 여기에 넣지 않는다. 그런 사본 때문에 확인된 답을 숨기지 않는다.
         """
         state = (captured or {}).get("state") or {}
         texts = set()
         for draft_key, check_key in (("n04", "n03"), ("n04_revision", "n03_recheck")):
             claims = ((state.get(draft_key) or {}).get("data") or {}).get("claims") or []
             checks = ((state.get(check_key) or {}).get("data") or {}).get("checks") or []
-            supported = {check.get("claim_id") for check in checks if check.get("verdict") == "supported"}
+            contradicted = {check.get("claim_id") for check in checks if check.get("verdict") == "contradicted"}
             for claim in claims:
                 text = claim.get("claim_text") if isinstance(claim, dict) else None
-                if isinstance(text, str) and claim.get("claim_id") not in supported:
+                if isinstance(text, str) and claim.get("claim_id") in contradicted:
                     texts.add(_norm(text))
         return frozenset(texts)
 
