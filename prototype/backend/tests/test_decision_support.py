@@ -1,4 +1,6 @@
 import hashlib
+import sys
+from pathlib import Path
 
 import pymupdf
 from decimal import Decimal
@@ -10,12 +12,16 @@ from fastapi.testclient import TestClient
 from ollama_fake import API_KEY, BASE, FakeOllama, make_pdf, run_query, wait_job
 from reportanchor.app import create_app
 from reportanchor.config import Settings
-from reportanchor.decision_support import (DECISION_QUESTION, DECISION_QUESTION_STATED, NEUTRAL_IDS, BudgetRequest, Decision, StatedReason,
-                                           analyze, augment, candidates, decide, decision_question, find_stated_reason, model_state,
+from reportanchor.decision_support import (BudgetRequest, StatedReason, analyze, augment, candidates, find_stated_reason,
                                            next_step, parse, route_hint, rule_choice, rule_order)
 from reportanchor.decision_support import reported_change_mismatch as decision_support_mismatch
 from reportanchor.public_view import compose_text
 from rag.llm.zoro import Choice, ZoroClient, ZoroError
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+# 모델 경로는 앱에서 빠져 오프라인 평가 모듈로 옮겼다(2026-12-10). 평가 스크립트가 계속 같은 동작을 쓰므로 여기서 함께 검사한다.
+from zoro_decide import (DECISION_QUESTION, DECISION_QUESTION_STATED, NEUTRAL_IDS, Decision, decide,  # noqa: E402
+                         decision_question, model_state)
 
 
 QUESTION = "2024년과 2025년 경상운영비를 비교하고, 차년도 상한은 4,550백만원이야. 어떤 대안을 검토할까?"
@@ -517,3 +523,24 @@ def test_rounding_notice_names_both_figures_and_says_the_amounts_were_used():
                                       "calculation_at_reported_precision": "0.8%"}])
     assert "+0.7% → 0.8%" in text and "원문 금액 기준" in text
     assert reported_rounding_notice([{"matches": True}]) is None
+
+
+def test_app_module_no_longer_carries_the_zoro_model_path():
+    from reportanchor import decision_support
+    assert not hasattr(decision_support, "decide") and not hasattr(decision_support, "ZoroClient")
+
+
+@pytest.mark.parametrize(("env", "on", "shas"), [
+    ({"REPORTANCHOR_BUDGET_PILOT": "1", "REPORTANCHOR_BUDGET_PILOT_PDF_SHAS": "AB, cd"}, True, {"ab", "cd"}),
+    ({"REPORTANCHOR_ZORO_BUDGET_PILOT": "true", "REPORTANCHOR_ZORO_PUBLIC_PDF_SHAS": "ef"}, True, {"ef"}),
+    ({"REPORTANCHOR_BUDGET_PILOT": "0", "REPORTANCHOR_ZORO_BUDGET_PILOT": "1"}, False, set()),
+    ({}, False, set()),
+])
+def test_pilot_switch_reads_the_new_name_first_and_still_accepts_the_old_one(monkeypatch, env, on, shas):
+    for name in ("REPORTANCHOR_BUDGET_PILOT", "REPORTANCHOR_ZORO_BUDGET_PILOT",
+                 "REPORTANCHOR_BUDGET_PILOT_PDF_SHAS", "REPORTANCHOR_ZORO_PUBLIC_PDF_SHAS"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    settings = Settings.from_env()
+    assert settings.zoro_budget_pilot is on and settings.zoro_public_pdf_shas == frozenset(shas)

@@ -7,7 +7,7 @@ from unittest import TestCase
 from unittest.mock import Mock
 
 from rag.llm.zoro import Choice, ZoroClient, ZoroError
-from vlm.reportanchor_pipeline.zoro_shadow import evaluate, render_replay
+from scripts.zoro_shadow import evaluate, render_replay
 import tempfile
 from pathlib import Path
 
