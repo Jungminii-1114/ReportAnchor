@@ -38,6 +38,16 @@ _THRESHOLD_REQUEST = re.compile(
 _FACT = re.compile(_QUANTITY + r"|[가-힣]다[.]?$")
 _QUANTITY_END = re.compile(_QUANTITY + "$")
 # "4,566백만원이 맞아?" leaves a subject particle after the amount; drop it before closing the sentence.
+_QUOTED_CLAIM = re.compile(
+    r'^\s*(?:다음\s*)?(?:주장|문장)(?:이|가)?\s*(?:원문과\s*)?맞는지\s*'
+    r'(?:검증|확인)\s*해\s*(?:줘|주세요)\s*[:：]\s*["“](?P<claim>.+?)["”]\s*[.!?？]*$'
+)
+_CRITERIA_END = re.compile(
+    r'(?:인지(?:를)?\s*)?(?:각각\s*)?(?:검토|판정)\s*해\s*(?:줘|주세요)\s*[.!?？]*$'
+)
+_CRITERIA_BOUND = re.compile(r"(?:" + _QUANTITY + r"|\d\s*월)\s*(?:이상|이하|초과|미만|이내)")
+_SEPARATE_TASK = re.compile(r"요약|비교\s*해|정리\s*한\s*뒤|알려\s*주고|계산\s*한\s*뒤")
+
 _QUANTITY_PARTICLE = re.compile("(" + _QUANTITY + r")\s*(?:이|가)$")
 # "출연금 찾아줘" keeps only the subject as search keywords.
 _SEARCH_VERB = re.compile(r"\s*(?:을|를)?\s*(?:찾아|검색해|보여|알려)\s*(?:줘|주세요|줄래요?)\s*[.!?？]*$")
@@ -77,7 +87,7 @@ def route_question(query: str) -> tuple[str, str]:
 
     if (statement := claim_request(text)) is not None:
         return "claim_verification", statement
-    if _CRITERIA_REQUEST.search(text) or _THRESHOLD_REQUEST.search(text):
+    if criteria_request(text):
         return "criteria_review", text
 
     summary = asks_for_whole_document(text) or _DOCUMENT_SUMMARY.search(text)
@@ -91,12 +101,21 @@ def route_question(query: str) -> tuple[str, str]:
     return "qa", text
 
 
+def criteria_request(text: str) -> bool:
+    """Recognize explicit review of a bounded criterion while leaving separate tasks to the router."""
+    return bool(_CRITERIA_REQUEST.search(text) or _THRESHOLD_REQUEST.search(text)
+                or (_CRITERIA_END.search(text) and _CRITERIA_BOUND.search(text)
+                    and not _SEPARATE_TASK.search(text)))
+
+
 def claim_request(text: str) -> str | None:
     """Extract the user's statement while keeping criteria questions on T-02."""
     text = text.strip()
+    if quoted := _QUOTED_CLAIM.fullmatch(text):
+        return quoted["claim"].strip()
     if _CLAIM_PREFIX.search(text) or _CLAIM_SUFFIX.search(text):
         return _CLAIM_SUFFIX.sub("", _CLAIM_PREFIX.sub("", text)).strip(" ,，:：")
-    if _CRITERIA_REQUEST.search(text) or _THRESHOLD_REQUEST.search(text):
+    if criteria_request(text):
         return None
     confirmation = _CONFIRMATION.search(text)
     if not confirmation:

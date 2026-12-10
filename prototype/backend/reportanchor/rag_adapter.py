@@ -37,7 +37,7 @@ from rag.contracts import is_search_only, is_table_figure_layer  # noqa: E402
 from rag.retrieval.bm25 import is_search_only_chunk  # noqa: E402
 from rag.web.comparison_context import followup_request, load_history  # noqa: E402
 from rag.web.conversation import audit_evidence, evidence_question, is_followup, replace_question_year, year_followup  # noqa: E402
-from rag.web.query_router import claim_request, route_question  # noqa: E402
+from rag.web.query_router import claim_request, criteria_request, route_question  # noqa: E402
 from rag.web.workspace import Workspace  # noqa: E402
 from scripts.run_rag_demo import Demo, SEARCH_ONLY_LABEL  # noqa: E402
 
@@ -510,6 +510,8 @@ class RagAdapter:
             decision = router.RouteDecision(route, None, route, route, guard=guard)
         if decision is None:
             direct_tool = "T-04" if claim_request(question) is not None else "T-03" if comparison_reference else None
+            if direct_tool is None and criteria_request(question) and self.models.enabled(cfg):
+                direct_tool = "T-02"
             if direct_tool:
                 decision = (router.RouteDecision(direct_tool, None, direct_tool, direct_tool, guard="tool_reference")
                             if titles else router.RouteDecision("needs_clarification", None, None, None,

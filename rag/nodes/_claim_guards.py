@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal
 import re
 
 from rag.contracts import EvidenceItem, is_table_figure_layer
@@ -375,6 +376,61 @@ def table_amount_withhold_reason(claim_text: str, items: list[EvidenceItem]) -> 
     return None
 
 
+_RATE_BOUND = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*[%％]\s*(이상|이하|초과|미만)")
+_RATE = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*[%％]")
+_DECLARED_WON_UNIT = re.compile(rf"(?:예산\s*\(\s*|단위\s*[:：]\s*)({_CURRENCY_UNIT})")
+
+
+def unsupported_numeric_unit(fact: str, items: list[EvidenceItem]) -> bool:
+    """Fail closed when a bare table number is cited at a conflicting declared currency scale."""
+    texts = [item.context_text for item in items if not item.search_only]
+    declared = {"".join(match.split()) for text in texts for match in _DECLARED_WON_UNIT.findall(text)}
+    if len(declared) != 1:
+        return False
+    won_unit, = declared
+    explicit = {(amount.value, amount.unit) for text in texts for amount in _amounts(text, set())[0]}
+    for amount in _amounts(fact, set())[0]:
+        if not amount.unit or not re.fullmatch(_CURRENCY_UNIT, amount.unit) or amount.unit == won_unit:
+            continue
+        if (amount.value, amount.unit) not in explicit and (amount.value, None) in explicit:
+            return True
+    return False
+
+
+_PLAIN_DELTA_ROW = re.compile(
+    r"(?m)^([^\n\d]{2,45})\n[ \t]*(\d[\d,]*(?:\.\d+)?)\n"
+    r"[ \t]*(\d[\d,]*(?:\.\d+)?)\n[ \t]*([-−△▼+]?)(\d[\d,]*(?:\.\d+)?)(?![\d,.])"
+)
+_CLAIM_DELTA = re.compile(
+    rf"(?<![\d,.])(\d[\d,]*(?:\.\d+)?)\s*{_CURRENCY_UNIT}\s*"
+    r"(늘었|증가했|증액됐|줄었|감소했|감액됐)"
+)
+
+
+def reversed_numeric_change(fact: str, items: list[EvidenceItem]) -> bool:
+    """Detect an opposite signed delta only for a cited row whose arithmetic agrees."""
+    match = _CLAIM_DELTA.search(fact)
+    if not match or not re.search(r"전년|작년|대비", fact[:match.start()]):
+        return False
+    magnitude = Decimal(match[1].replace(",", ""))
+    direction = 1 if match[2] in {"늘었", "증가했", "증액됐"} else -1
+    subject = "".join(fact[:match.start()].split())
+    signs = set()
+    for item in items:
+        if item.search_only:
+            continue
+        for row, before, after, sign, value in _PLAIN_DELTA_ROW.findall(item.context_text):
+            label = "".join(row.split())
+            if len(label) < 2 or label not in subject:
+                continue
+            printed = Decimal(value.replace(",", "")) * (-1 if sign in _NEGATIVE and sign else 1)
+            if abs(printed) != magnitude or magnitude == 0:
+                continue
+            if Decimal(after.replace(",", "")) - Decimal(before.replace(",", "")) == printed:
+                signs.add(1 if printed > 0 else -1)
+    return signs == {-direction}
+
+
 def withhold_reason(claim_text: str, items: list[EvidenceItem]) -> str | None:
     """지지 판정을 유지할 수 없는 이유. 문제가 없으면 None."""
     fact = asserted_fact(claim_text)
@@ -384,6 +440,14 @@ def withhold_reason(claim_text: str, items: list[EvidenceItem]) -> str | None:
         return "검색한 일부 근거로 문서 전체에 대한 주장을 확정할 수 없다."
     if reason := table_amount_withhold_reason(fact, items):
         return reason
+    cited_rates = {value for item in items if not item.search_only
+                   for value in _RATE.findall(item.context_text)}
+    if any(value not in cited_rates for value, _ in _RATE_BOUND.findall(fact)):
+        return "인용한 원문에서 주장에 적힌 비율 기준을 확인할 수 없다."
+    if unsupported_numeric_unit(fact, items):
+        return "인용한 원문 표의 금액 단위와 주장 단위를 연결할 수 없다."
+    if reversed_numeric_change(fact, items):
+        return "인용한 원문의 해당 행과 주장의 증감 방향이 일치하지 않는다."
     available = _years_in(items)
     for four, two in _CLAIM_YEAR.findall(fact):
         known = int(four) in available if four else any(y % 100 == int(two) for y in available)
