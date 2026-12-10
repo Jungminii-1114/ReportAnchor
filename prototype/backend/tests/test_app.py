@@ -884,6 +884,46 @@ def c_text(client: TestClient, path: str) -> str | None:
     return None if r.status_code == 404 else r.text
 
 
+# ---------------------------------------------------------------- 이슈 #58-5: 모델 없이 되는 전체 요약
+def test_summary_scope_is_decided_by_code():
+    from reportanchor.router import summary_scope
+
+    assert summary_scope("이 문서 요약해줘") == "unscoped"
+    assert summary_scope("전체 내용 정리해줘") == "whole"
+    assert summary_scope("3장 전체 요약해줘") == summary_scope("2페이지 표 요약") == "partial"
+    assert summary_scope("2024년 경상운영비 알려줘") == "none"
+
+
+def test_whole_summary_runs_without_a_model(tmp_path):
+    fake = FakeOllama()
+    settings = Settings(data_dir=tmp_path / "data", frontend_dist=tmp_path / "no-dist", port=8765, api_key=API_KEY,
+                        allow_cloud=True, autodetect_model=False)
+    app = create_app(settings, ollama_transport=httpx.MockTransport(fake))
+    with TestClient(app, base_url=BASE) as client:
+        r = client.post("/api/documents/upload", files={"file": ("budget-report.pdf", make_pdf(), "application/pdf")})
+        doc_id = wait_job(client, r.json()["job_id"])["result"]["document_id"]
+        review = run_query(client, question="이 문서 요약해줘", document_ids=[doc_id], request_ref="req_nomodel_sum")
+        assert review["route"] == "T-05" and review["thread_status"] != "error"
+        assert review["answer"]["blocks"][0]["type"] == "document_summary"
+        # 부분 요약·일반 질문은 지금처럼 모델 없음 안내로 끝난다.
+        partial = run_query(client, question="2페이지 표 요약", document_ids=[doc_id], request_ref="req_nomodel_part")
+        assert partial["thread_status"] == "error" and partial["route"] == "T-01"
+        assert fake.calls == []
+
+
+def test_whole_summary_survives_a_classifier_failure(env):
+    cloud(env)
+    env["fake"].status = {"N-10": 500}
+    review = run_query(env["client"], question="문서 전체를 요약해줘", document_ids=[env["doc_id"]],
+                       request_ref="req_n10_fail_sum")
+    assert review["route"] == "T-05" and review["answer"]["blocks"][0]["type"] == "document_summary"
+    art = read_artifact(env, "req_n10_fail_sum")
+    assert art["n10"]["guard"] == "classifier_failed_summary"
+    other = run_query(env["client"], question="2024년 경상운영비 알려줘", document_ids=[env["doc_id"]],
+                      request_ref="req_n10_fail_qa")
+    assert other["thread_status"] == "error"
+
+
 
 # ---------------------------------------------------------------- 이슈 #56·#57: 원본 영역 이미지와 판독 배지
 def test_citation_flags_follow_the_source_kind():

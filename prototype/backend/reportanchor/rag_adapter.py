@@ -37,7 +37,7 @@ from rag.contracts import is_search_only, is_table_figure_layer  # noqa: E402
 from rag.retrieval.bm25 import is_search_only_chunk  # noqa: E402
 from rag.web.comparison_context import followup_request, load_history  # noqa: E402
 from rag.web.conversation import audit_evidence, evidence_question, is_followup, replace_question_year, year_followup  # noqa: E402
-from rag.web.query_router import claim_request  # noqa: E402
+from rag.web.query_router import claim_request, route_question  # noqa: E402
 from rag.web.workspace import Workspace  # noqa: E402
 from scripts.run_rag_demo import Demo, SEARCH_ONLY_LABEL  # noqa: E402
 
@@ -208,6 +208,19 @@ def document_item(row: dict[str, Any]) -> dict[str, Any]:
             "ocr_unavailable_pages": row.get("ocr_unavailable_pages") or [],
             "extraction_notice": row.get("extraction_notice"),
             **{field: row[field] for field in ("table_count", "figure_count", "vlm") if field in row}}
+
+
+def _whole_summary_request(question: str) -> bool:
+    """모델 없이도 '문서 전체 요약'이라고 확신할 수 있는 요청. 장·절·쪽을 한정한 요약은 제외한다."""
+    scope = router.summary_scope(question)
+    if scope in ("none", "partial"):
+        return False
+    if scope == "whole":
+        return True
+    try:
+        return route_question(question)[0] == "summary"
+    except ValueError:
+        return False
 
 
 class RagAdapter:
@@ -416,7 +429,7 @@ class RagAdapter:
             return build_review(ref, mode, status, summary=message, answer=compose_text(message), route=route)
         if route == router.DECISION_ROUTE:
             return self._run_decision(job_id, ref, mode, question, top_k, ids, docs, nodes)
-        if not self.models.enabled(cfg):
+        if not self.models.enabled(cfg) and decision.executed_tool != "T-05":
             if not ids:
                 return build_review(ref, mode, "error", summary="답변을 생성하지 못했습니다.", route=route,
                                     answer=compose_text(NO_MODEL_NO_DOCUMENT), error_message=NO_MODEL_NO_DOCUMENT)
@@ -502,7 +515,10 @@ class RagAdapter:
                             if titles else router.RouteDecision("needs_clarification", None, None, None,
                                 message=router.CLARIFY_NO_DOCUMENT, guard="tool_without_document"))
         if decision is None and not self.models.enabled(cfg):
-            decision = router.RouteDecision("T-01", None, "T-01", "T-01", guard="model_disabled")
+            # 이슈 #58-5: 전체 요약은 모델 없이 동작하므로, 모델이 없어도 요약 요청이 분명하면 T-05로 보낸다.
+            decision = (router.RouteDecision("T-05", None, "T-05", "T-05", guard="model_disabled_summary")
+                        if titles and _whole_summary_request(question)
+                        else router.RouteDecision("T-01", None, "T-01", "T-01", guard="model_disabled"))
         if decision is not None:
             nodes.append({"node_id": "N-10", "status": "success", "llm_called": False,
                           "elapsed_ms": int((time.monotonic() - t) * 1000), "output": decision.to_artifact()})
@@ -516,6 +532,12 @@ class RagAdapter:
         except ModelError as exc:
             nodes.append({"node_id": "N-10", "status": "error", "llm_called": True, "error_code": exc.code,
                           "elapsed_ms": int((time.monotonic() - t) * 1000), "prompt_hash": _hash_messages(messages)})
+            if titles and _whole_summary_request(question):
+                # 분류가 실패해도 요약 요청이 분명하면 모델 없이 되는 전체 요약을 실행한다(이슈 #58-5).
+                decision = router.RouteDecision("T-05", None, "T-05", "T-05", guard="classifier_failed_summary")
+                nodes.append({"node_id": "N-10", "status": "success", "llm_called": False,
+                              "output": decision.to_artifact()})
+                return decision
             return exc
         nodes.append({"node_id": "N-10", "status": "success", "llm_called": True,
                       "elapsed_ms": int((time.monotonic() - t) * 1000), "prompt_hash": _hash_messages(messages),
