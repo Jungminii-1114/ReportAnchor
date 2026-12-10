@@ -106,5 +106,70 @@ class TableFactContextTest(unittest.TestCase):
         self.assertIsNone(item.table_context["exact_cell_positions"][0]["unit"])
 
 
+class CellUnitContextTest(unittest.TestCase):
+    """이슈 #34: NW table-context/5의 셀 단위(cells[].unit·unit_source)를 원문 위치로 다시 확인해 쓴다."""
+
+    def cell_unit_dataset(self, *, status="anchored", text="예산(백만원)", label="백만원", tamper=False):
+        chunks, blocks = dataset(budget="예산(백만원)")
+        chunk = chunks["c1"]
+        table_id = chunk["source_spans"][0]["block_id"]
+        start = blocks[table_id]["text"].index(json.dumps("예산(백만원)", ensure_ascii=False)) + 1
+        for cell in chunk["table_context"]["cells"]:
+            cell.update(unit=label, unit_scope="column_header", unit_status={"status": status},
+                        unit_source={"block_id": table_id, "pdf_page": PAGE, "text": "예산(백만원)" if tamper else text,
+                                     "source_span": {"block_id": table_id, "pdf_page": PAGE, "start_char": start,
+                                                     "end_char": start + len("예산(백만원)"),
+                                                     "source_locator": LOCATOR}})
+            if tamper:
+                cell["unit_source"]["source_span"]["end_char"] -= 1
+        return chunks, blocks
+
+    def context(self, **kwargs):
+        chunks, blocks = self.cell_unit_dataset(**kwargs)
+        retrieval = RetrievalCandidates("r1", [RetrievalCandidate("c1", DOC, VERSION, 1, {})], [], "test")
+        return get_source_context(retrieval, chunks, blocks, document_scope=[DocumentRef(DOC, VERSION)],
+                                  human_approvals=APPROVED).data.evidence_items[0]
+
+    def test_anchored_cell_unit_is_rendered_next_to_its_value(self):
+        item = self.context()
+        lines = item.context_text.splitlines()
+        self.assertEqual(lines[1], "예산(백만원) / ’24년 / 경상운영비: 4,532 [예산(백만원)]")
+        position = item.table_context["exact_cell_positions"][0]
+        self.assertEqual(position["unit_label"], "백만원")
+        self.assertEqual(item.context_text[slice(*position["unit"])], "예산(백만원)")
+
+    def test_unanchored_or_mismatched_cell_units_fall_back_to_the_table_unit(self):
+        for kwargs in ({"status": "unresolved"}, {"tamper": True}, {"label": "명"}):
+            item = self.context(**kwargs)
+            position = item.table_context["exact_cell_positions"][0]
+            self.assertNotIn("unit_label", position, kwargs)
+            self.assertEqual(item.context_text[slice(*position["unit"])], "(단위 : 백만원)", kwargs)
+
+    def test_comparison_reads_the_cell_unit_when_neither_header_nor_table_has_one(self):
+        from rag.contracts import ComparisonPeriod, ComparisonSpec, ComparisonTarget
+        from rag.nodes.check_comparability import _anchored_table_rows
+
+        def run(with_cell_unit):
+            chunks, blocks = dataset(budget="예산", unit=False)
+            note_id = f"{DOC}:p0109:native_3"
+            for cell in chunks["c1"]["table_context"]["cells"]:
+                if with_cell_unit:
+                    cell.update(unit="백만원", unit_scope="table_note", unit_status={"status": "anchored"},
+                                unit_source={"block_id": note_id, "pdf_page": PAGE, "text": "(단위 : 백만원)",
+                                             "source_span": {"block_id": note_id, "pdf_page": PAGE, "start_char": 0,
+                                                             "end_char": len("(단위 : 백만원)"),
+                                                             "source_locator": UNIT_LOCATOR}})
+            retrieval = RetrievalCandidates("r1", [RetrievalCandidate("c1", DOC, VERSION, 1, {})], [], "test")
+            item = get_source_context(retrieval, chunks, blocks, document_scope=[DocumentRef(DOC, VERSION)],
+                                      human_approvals=APPROVED).data.evidence_items[0]
+            targets = [ComparisonTarget(f"t{year}", ComparisonPeriod(f"{year}년", year, "year"), DOC, VERSION)
+                       for year in (2024, 2025)]
+            spec = ComparisonSpec("r", "q", "경상운영비", targets, [], None, None, [])
+            return [(c.extraction.raw_value_text, c.extraction.raw_unit)
+                    for c in _anchored_table_rows(item, targets[1], spec, (2024, 2025), set())]
+
+        self.assertEqual(run(False), [])
+        self.assertEqual(run(True), [("4,566", "백만원")])
+
 if __name__ == "__main__":
     unittest.main()
