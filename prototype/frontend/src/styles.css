@@ -439,3 +439,12 @@ dialog:has(.model-picker) { width: min(580px, calc(100% - 24px)); }
   .model-provider-content { padding: 8px; gap: 6px; }
   .model-provider-content .model-check { display: none; }
 }
+
+/* 이슈 #56·#57: 표·그림·스캔 근거의 원본 영역 이미지와 '이미지 판독' 배지 */
+.region-images { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 0 8px; }
+.region-image { margin: 0; max-width: min(100%, 320px); }
+.region-image button { display: block; padding: 0; border: 1px solid var(--outline-variant); border-radius: 8px; background: var(--surface); cursor: zoom-in; overflow: hidden; }
+.region-image button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.region-image img { display: block; max-width: 100%; max-height: 220px; object-fit: contain; }
+.region-image figcaption { margin-top: 4px; color: var(--on-surface-variant); font-size: 12px; }
+.image-reading-badge { display: inline-block; margin-inline-start: 6px; padding: 0 6px; border-radius: 999px; background: var(--secondary-container); color: var(--on-secondary-container); font-size: 11px; line-height: 18px; vertical-align: middle; }

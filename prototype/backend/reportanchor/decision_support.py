@@ -6,12 +6,7 @@ from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Iterable
 
-<<<<<<< HEAD
-from rag.contracts import ComparisonPeriod, ComparisonSpec, ComparisonTarget
-=======
 from rag.contracts import ComparisonPeriod, ComparisonSpec, ComparisonTarget, is_search_only, is_table_figure_layer
-from rag.llm.zoro import ZoroClient, ZoroError
->>>>>>> origin/master
 
 from .public_view import (EXCERPT_CHARS, AnswerNotice, AnswerSegment, ChecklistBlock, ChecklistItem, Citation,
                           ParagraphBlock)

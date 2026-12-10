@@ -150,6 +150,10 @@ export interface Citation {
   page: number;
   quote: string;
   highlight_block_ids: string[];
+  /** 표·그림·스캔 근거: 답변 아래에 원본 영역 이미지를 함께 보여 준다(이슈 #57). */
+  region_image?: boolean;
+  /** OCR·VLM으로 읽은 근거: 작은 '이미지 판독' 배지로 구분한다(이슈 #56). */
+  image_reading?: boolean;
 }
 
 export interface EvidenceCandidate {

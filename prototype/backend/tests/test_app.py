@@ -899,3 +899,33 @@ def test_whole_summary_survives_a_classifier_failure(env):
     other = run_query(env["client"], question="2024년 경상운영비 알려줘", document_ids=[env["doc_id"]],
                       request_ref="req_n10_fail_qa")
     assert other["thread_status"] == "error"
+
+
+
+# ---------------------------------------------------------------- 이슈 #56·#57: 원본 영역 이미지와 판독 배지
+def test_citation_flags_follow_the_source_kind():
+    from reportanchor.public_view import CitationRegistry, evidence_index
+
+    docs = {"d1": {"title": "t", "document_version": "v"}}
+    base = {"document_key": "d1", "pages": [3], "text": "경상운영비 4,566", "source_spans": [{"block_id": "b1"}]}
+    sources = [{**base, "chunk_id": "native"},
+               {**base, "chunk_id": "table", "visual_region": True},
+               {**base, "chunk_id": "scan", "visual_region": True, "image_reading": True, "review_required": True}]
+    registry = CitationRegistry(evidence_index(sources, docs), docs)
+    registry.numbers(["native", "table", "scan"])
+    flags = {c.chunk_id: (c.region_image, c.image_reading) for c in registry.citations()}
+    assert flags == {"native": (False, False), "table": (True, False), "scan": (True, True)}
+
+
+def test_region_endpoint_crops_the_cited_chunk(env):
+    cloud(env)
+    review = run_query(env["client"], question="2024년 경상운영비", document_ids=[env["doc_id"]])
+    citation = review["answer"]["citations"][0]
+    base = f"/api/documents/{env['doc_id']}/pages/{citation['page']}"
+    region = env["client"].get(f"{base}/region", params={"chunk_id": citation["chunk_id"]})
+    page = env["client"].get(base)
+    assert region.status_code == 200 and region.headers["content-type"] == "image/png"
+    assert len(region.content) < len(page.content)
+    assert env["client"].get(f"{base}/region", params={"chunk_id": "nope"}).status_code == 404
+    assert env["client"].get(f"/api/documents/{env['doc_id']}/pages/999/region",
+                             params={"chunk_id": citation["chunk_id"]}).status_code == 404

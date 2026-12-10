@@ -621,7 +621,6 @@ def test_rounding_notice_names_both_figures_and_says_the_amounts_were_used():
     assert reported_rounding_notice([{"matches": True}]) is None
 
 
-<<<<<<< HEAD
 def test_app_module_no_longer_carries_the_zoro_model_path():
     from reportanchor import decision_support
     assert not hasattr(decision_support, "decide") and not hasattr(decision_support, "ZoroClient")
@@ -641,7 +640,8 @@ def test_pilot_switch_reads_the_new_name_first_and_still_accepts_the_old_one(mon
         monkeypatch.setenv(name, value)
     settings = Settings.from_env()
     assert settings.zoro_budget_pilot is on and settings.zoro_public_pdf_shas == frozenset(shas)
-=======
+
+
 def test_table_row_basis_notice_names_only_the_missing_bases():
     from reportanchor.public_view import table_row_basis_notice
 
@@ -652,4 +652,3 @@ def test_table_row_basis_notice_names_only_the_missing_bases():
     assert "같은 표의 같은 행" in text and "예산 종류·집계 범위" in text
     assert "집계 범위가" in table_row_basis_notice(issues[1:]) and "예산 종류" not in table_row_basis_notice(issues[1:])
     assert table_row_basis_notice(issues[2:]) is None
->>>>>>> origin/master

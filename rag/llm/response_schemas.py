@@ -1,5 +1,7 @@
 """생성·검증 노드의 모델 응답 계약. 출처·의미 검증은 각 노드에서 계속 수행한다."""
 
+import re
+
 
 def draft_response_schema(evidence_refs: list[str], claim_ids: list[str] | None = None) -> dict:
     """초안은 코드를 통해 ID를 받고, 보정 응답은 기존 대상 ID만 사용할 수 있다."""
@@ -73,3 +75,17 @@ def criterion_response_schema(condition_ids: list[str], quote_ids: list[str]) ->
                                   "items": {"type": "string", "enum": quote_ids}},
                 }}}},
     }
+
+_OUTER_FENCE = re.compile(r"\A\s*```(?:json)?[ \t]*\r?\n(.*?)\r?\n?[ \t]*```\s*\Z", re.DOTALL | re.IGNORECASE)
+
+
+def unwrap_code_fence(text):
+    """모델 JSON 응답을 감싼 바깥 코드 블록 한 겹(```json … ```)만 벗긴다.
+
+    Ollama Cloud 모델은 형식(format)을 지정해도 JSON을 코드 블록으로 감싸 보내는 경우가 있다.
+    앞뒤 설명문이나 여러 블록은 그대로 두어, 엄격한 JSON 검사가 계속 거부하게 한다.
+    """
+    if not isinstance(text, str):
+        return text
+    match = _OUTER_FENCE.match(text)
+    return match.group(1) if match else text
