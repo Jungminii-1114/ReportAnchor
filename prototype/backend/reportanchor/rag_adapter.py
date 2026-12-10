@@ -18,7 +18,7 @@ import time
 import uuid
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, is_dataclass
+from dataclasses import asdict, is_dataclass, replace
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -43,7 +43,7 @@ from scripts.run_rag_demo import Demo, SEARCH_ONLY_LABEL  # noqa: E402
 
 from . import decision_support  # noqa: E402
 from .public_view import (  # noqa: E402
-    CHAT_STATUS_LABEL, PublicAnswer, build_review, comparison_choices, compose_text, project_evidence_audit,
+    CHAT_STATUS_LABEL, PublicAnswer, build_review, comparison_choices, compose_text, merge_reviews, project_evidence_audit,
     project_search, project_t01, project_t02, project_t03, project_t04, project_t05,
 )
 
@@ -424,6 +424,8 @@ class RagAdapter:
             return build_review(ref, mode, "error", summary="답변을 생성하지 못했습니다.", route=route,
                                 notice="AI 응답 없이 검색된 원문만 제공합니다." if searched["sources"] else None,
                                 sources=searched["sources"], answer=compose_text(NO_MODEL), error_message=NO_MODEL)
+        if decision.guard == "sequential_tools":
+            return self._run_sequence(job_id, ref, mode, question, top_k, ids, docs, decision, context, nodes, history)
         if decision.executed_tool == "T-01":
             effective_question = t01_question(question, history, decision.lookup_question)
             if effective_question is None:
@@ -587,13 +589,26 @@ class RagAdapter:
             return {**review, "evidence_audit": project_evidence_audit(
                 result.get("evidence_report"), view["answer"], docs)}
 
+    def _run_sequence(self, job_id, ref, mode, question, top_k, ids, docs, decision, context, nodes, history):
+        """이슈 #59: 요청한 작업을 순서대로 실행하고, 각 결과를 작업 이름 아래 차례로 이어 붙인다."""
+        parts = []
+        for index, tool in enumerate(decision.requested_tools, 1):
+            step = replace(decision, route=tool, target_tool=tool, executed_tool=tool,
+                           lookup_question=decision.lookup_question if tool == "T-01" else None)
+            step_question = (t01_question(question, history, step.lookup_question) or question
+                             if tool == "T-01" else question)
+            review = self._run_tool(job_id, ref, mode, step_question, top_k, ids, docs, step, context, nodes,
+                                    engine_ref=f"q{job_id}s{index}")
+            parts.append((router.TOOL_LABELS[tool], review))
+        return merge_reviews(ref, mode, parts, route=decision.route)
+
     def _run_tool(self, job_id: str, ref: str, mode: str, question: str, top_k: int, ids: list[str], docs: dict,
                   decision: router.RouteDecision, context: dict[str, Any] | None,
-                  nodes: list[dict[str, Any]]) -> dict[str, Any]:
+                  nodes: list[dict[str, Any]], *, engine_ref: str | None = None) -> dict[str, Any]:
         tool = decision.executed_tool
         # 엔진 request_ref는 질의 잡마다 새로 만든다: 같은 브라우저 ref로 재시도해도 엔진이 이전 잡을 재사용하지 않고,
-        # 검증 직전 원본(private_sink)이 항상 이 잡의 것으로 짝지어진다.
-        engine_ref = f"q{job_id}"
+        # 검증 직전 원본(private_sink)이 항상 이 잡의 것으로 짝지어진다. 여러 작업을 차례로 돌리면 작업마다 다르다.
+        engine_ref = engine_ref or f"q{job_id}"
         history = None
         if tool == "T-03" and context is not None:
             history = {"turn": context["turn"], "records": context.get("records") or []}

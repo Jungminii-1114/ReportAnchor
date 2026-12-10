@@ -73,6 +73,30 @@ class CriteriaReviewTests(unittest.TestCase):
         self.assertEqual((asdict(self.task),asdict(self.bundle)),before)
         self.assertEqual(call.call_count,3);search.assert_called_once();source.assert_called_once()
 
+    def test_multi_condition_criterion_also_searches_each_condition(self):
+        """이슈 #59: 조건이 둘 이상이면 조건 문장으로도 찾아, 기준 문장 검색에 없던 후보를 뒤에 붙인다."""
+        self.task.criteria_texts=["사업비 100백만원 이상이고 집행률 90% 이상"]
+        self.structure_rows=[dict(input_index=0,status="structured",operator="all",conditions=[
+            dict(text="사업비 100백만원 이상",source_quote="사업비 100백만원 이상"),
+            dict(text="집행률 90% 이상",source_quote="집행률 90% 이상")],reason=None)]
+        def hits(*ids):
+            return NodeResult("success",RetrievalCandidates("req",[RetrievalCandidate(i,"doc","v1",n,{"bm25_score":1.0})
+                for n,i in enumerate(ids,1)],{},"bm25-baseline-v1"),{},None)
+        state,search,source,_=self.execute(retrieval=[hits("source"),hits("source","budget"),hits("rate","source")])
+        texts=[c.args[0].search_text for c in search.call_args_list]
+        self.assertEqual(texts,[self.task.criteria_texts[0],"사업비 100백만원 이상","집행률 90% 이상"])
+        merged=source.call_args.args[0].candidates
+        self.assertEqual([(c.chunk_id,c.rank) for c in merged],[("source",1),("budget",2),("rate",3)])
+
+    def test_condition_search_failure_keeps_the_criterion_hits(self):
+        self.task.criteria_texts=["사업비 100백만원 이상이고 집행률 90% 이상"]
+        self.structure_rows=[dict(input_index=0,status="structured",operator="all",conditions=[
+            dict(text="사업비 100백만원 이상",source_quote="사업비 100백만원 이상"),
+            dict(text="집행률 90% 이상",source_quote="집행률 90% 이상")],reason=None)]
+        state,search,source,_=self.execute(retrieval=[self.retrieval,self.error(),self.error()])
+        self.assertEqual(search.call_count,3)
+        self.assertEqual([c.chunk_id for c in source.call_args.args[0].candidates],["source"])
+
     def test_direct_negative_remains_business_not_met_when_supported(self):
         self.task.criteria_texts=["사업비 200백만원 이상"]
         self.proposed="not_met"
