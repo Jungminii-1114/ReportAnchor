@@ -85,7 +85,7 @@ N10_SYSTEM = (
     "List separately in requested_tools any document tasks that must run independently, in the order requested. "
     "List only one tool if it can handle the request. "
     "Do not list result formatting, such as displaying a table or adding citations, as a separate tool. "
-    "For multiple tools, set route to needs_clarification.\n"
+    "For multiple tools, set route to the first one.\n"
     "For general_chat only, write chat_reply in Korean as a short, natural reply of at most two sentences. "
     "This app answers questions about PDFs uploaded by users by finding evidence in the source text and giving verified answers. "
     "Do not invent document contents, figures, or facts in chat_reply. Set chat_reply to null for every other route.\n"
@@ -170,6 +170,15 @@ def summary_scope(question: str) -> str:
     return "whole" if _WHOLE_SCOPE_RE.search(question) else "unscoped"
 
 
+MAX_SEQUENTIAL_TOOLS = 3
+
+
+def sequential_tools(tools: tuple[str, ...]) -> bool:
+    """차례로 실행할 수 있는 작업 묶음인지. 주장 검증(T-04)은 검증할 문장이 따로 있어야 하고,
+    의사결정 지원은 한 요청 안에서 끝나므로 되묻는다."""
+    return 1 < len(tools) <= MAX_SEQUENTIAL_TOOLS and all(item in TOOL_LABELS and item != "T-04" for item in tools)
+
+
 def interpret(resp: dict[str, Any], question: str, doc_count: int, *,
               decision_support: bool = False) -> RouteDecision:
     """AI 출력 검사 + Fail-closed 가드. 형식 위반은 `ModelError`(→ error)로 올린다."""
@@ -202,6 +211,9 @@ def interpret(resp: dict[str, Any], question: str, doc_count: int, *,
     if len(requested_tools) > 1:
         if not doc_count:
             return clarify(guard="tool_without_document")
+        if sequential_tools(requested_tools):
+            # 이슈 #59: 문서 작업 여러 개를 한 번에 요청하면 요청한 순서대로 차례로 실행해 결과를 함께 보여 준다.
+            return tool(requested_tools[0], guard="sequential_tools")
         options = ", ".join(available_tools[item] for item in requested_tools)
         return clarify(guard="multiple_tools", message=f"{options} 요청을 확인했어요. 어느 작업부터 진행할까요?")
     is_summary = route == "T-05" or scope in ("whole", "partial")

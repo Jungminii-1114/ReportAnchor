@@ -11,7 +11,7 @@ import threading
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from ollama_fake import API_KEY, BASE, N10_T01, SUPPORTED_CLAIM, FakeOllama, make_pdf, run_query, wait_job
+from ollama_fake import API_KEY, BASE, N10_T01, PAGES, SUPPORTED_CLAIM, FakeOllama, make_pdf, run_query, wait_job
 
 from reportanchor.app import create_app
 from reportanchor.config import Settings
@@ -683,15 +683,38 @@ def test_n10_summary_scope(env, question, scope, route):
         assert node_ids(art) == ["N-10", "T-01", "N-11"]
 
 
-def test_n10_identifies_multiple_document_tasks_without_running_them(env):
-    reply = {**N10_T01, "route": "needs_clarification", "summary_scope": "whole",
-             "requested_tools": ["T-05", "T-03"]}
+def test_n10_runs_multiple_document_tasks_in_the_requested_order(env):
+    """이슈 #59: 문서 작업 두 개를 한 번에 요청하면 되묻지 않고 차례로 실행해 결과를 함께 보여 준다."""
+    reply = {**N10_T01, "route": "T-05", "summary_scope": "whole", "requested_tools": ["T-05", "T-03"]}
     question = "자료 전반의 목적과 구성도 알려주고 2024년과 2025년 경상운영비 차이도 계산해줘."
     review, calls, art = n10_case(env, reply, question, [env["doc_id"]], "req_summary_and_comparison")
-    assert review["thread_status"] == "clarification"
-    assert "문서 전체 요약" in review["summary_text"] and "정량 비교" in review["summary_text"]
-    assert node_ids(art) == ["N-10", "N-11"] and art["n10"]["guard"] == "multiple_tools"
-    assert len(calls) == 1
+    assert art["n10"]["guard"] == "sequential_tools" and art["n10"]["requested_tools"] == ["T-05", "T-03"]
+    assert node_ids(art) == ["N-10", "T-05", "T-03", "N-11"]
+    blocks = review["answer"]["blocks"]
+    headings = [b["segments"][0]["text"] for b in blocks if b["type"] == "paragraph" and b["segments"][0]["text"].startswith("[")]
+    assert headings == ["[문서 전체 요약]", "[정량 비교]"]
+    kinds = [b["type"] for b in blocks]
+    assert kinds.index("document_summary") < kinds.index("paragraph", 1)
+    numbers = [c["n"] for c in review["answer"]["citations"]]
+    assert numbers == list(range(1, len(numbers) + 1))
+    cited = {n for b in blocks for n in json.loads(json.dumps(b)).get("cite", [])}
+    assert cited <= set(numbers)
+    assert review["summary_text"].startswith("문서 전체 요약: ") and "정량 비교: " in review["summary_text"]
+
+
+@pytest.mark.parametrize(("tools", "doc_count", "guard"), [
+    (["T-05", "T-03"], 1, "sequential_tools"),
+    (["T-01", "T-02", "T-03"], 1, "sequential_tools"),
+    (["T-01", "T-04"], 1, "multiple_tools"),          # 주장 검증은 검증할 문장을 따로 받아야 한다
+    (["T-01", "T-02", "T-03", "T-05"], 1, "multiple_tools"),
+    (["T-05", "T-03"], 0, "tool_without_document"),
+])
+def test_n10_sequences_only_tasks_that_can_run_one_after_another(tools, doc_count, guard):
+    from reportanchor.router import interpret
+
+    decision = interpret({**N10_T01, "route": tools[0], "requested_tools": tools}, "여러 작업 요청", doc_count)
+    assert decision.guard == guard
+    assert decision.route == (tools[0] if guard == "sequential_tools" else "needs_clarification")
 
 
 def test_t05_keeps_document_coverage_and_late_page_citations_separate(env):
@@ -929,3 +952,34 @@ def test_region_endpoint_crops_the_cited_chunk(env):
     assert env["client"].get(f"{base}/region", params={"chunk_id": "nope"}).status_code == 404
     assert env["client"].get(f"/api/documents/{env['doc_id']}/pages/999/region",
                              params={"chunk_id": citation["chunk_id"]}).status_code == 404
+
+
+def test_comparison_across_two_pdfs_reads_each_year_from_its_own_document(tmp_path):
+    """이슈 #59: 제목 연도가 다른 PDF 두 개를 고르면 문서 하나를 다시 고르라고 하지 않고 연도별로 값을 찾는다."""
+    fake = FakeOllama()
+    settings = Settings(data_dir=tmp_path / "data", frontend_dist=tmp_path / "no-dist", port=8765, api_key=API_KEY,
+                        allow_cloud=True, autodetect_model=False)
+    app = create_app(settings, ollama_transport=httpx.MockTransport(fake))
+    with TestClient(app, base_url=BASE) as client:
+        ids = {}
+        for year, first in ((2024, PAGES[0]), (2025, PAGES[1])):
+            pdf = make_pdf((first, f"{year}년 기관 운영 개요", "정책 사업 계획 및 지침"))
+            r = client.post("/api/documents/upload", files={"file": (f"{year} 결산보고서.pdf", pdf, "application/pdf")})
+            job = wait_job(client, r.json()["job_id"])
+            assert job["status"] == "completed", job
+            ids[year] = job["result"]["document_id"]
+        assert client.post("/api/model", json={"provider": "cloud", "model": "deepseek-v4.1-flash"}).status_code == 200
+        fake.n10 = {"route": "T-03", "summary_scope": "none", "chat_reply": None, "reason": "수치 비교"}
+        review = run_query(client, question="2024년과 2025년 경상운영비 차이를 알려줘",
+                           document_ids=[ids[2024], ids[2025]], request_ref="req_two_pdf_comparison")
+        assert review["route"] == "T-03" and review["thread_status"] != "clarification", review["summary_text"]
+        block = review["answer"]["blocks"][0]
+        assert block["type"] == "comparison", (review["summary_text"], review["thread_status"], review["answer"])
+        cited = {(c["document_id"], c["page"]) for c in review["answer"]["citations"]}
+        assert cited == {(ids[2024], 1), (ids[2025], 1)}
+        assert review.get("comparison_memory") is None
+
+        fake.n10 = {"route": "T-03", "summary_scope": "none", "chat_reply": None, "reason": "수치 비교"}
+        same = run_query(client, question="2023년과 2025년 경상운영비 차이를 알려줘",
+                         document_ids=[ids[2024], ids[2025]], request_ref="req_two_pdf_unpaired")
+        assert same["thread_status"] in ("clarification", "unsupported", "insufficient")

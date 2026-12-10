@@ -500,6 +500,8 @@ class ComparisonTask:
     retrieval_profile: str = "bm25-baseline-v1"
     context_profile: str = "comparison-context-v1"
     resolved_spec: "ComparisonSpec | None" = None
+    # 이슈 #59: PDF 두 개를 비교할 때 연도마다 찾을 문서. 앱이 문서 제목의 연도로 정한다. 비어 있으면 문서 하나만 쓴다.
+    period_documents: tuple[tuple[int, DocumentRef], ...] = ()
 
 
 @dataclass(frozen=True)
