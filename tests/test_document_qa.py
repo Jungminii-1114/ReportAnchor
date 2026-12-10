@@ -103,25 +103,27 @@ class DocumentQAWorkflowTests(WorkflowFixture):
         verification.assert_called_once()
         self.assertEqual([claim.claim_text for claim in state["result"].verified_claims], [statement])
 
-    def test_conflicting_supported_amounts_are_not_confirmed(self):
+    def test_differing_supported_amounts_are_all_kept_with_a_notice(self):
+        # 이슈 #59: 원문 대조를 통과한 서로 다른 값은 숨기지 않고, 각 출처와 함께 두며 안내만 남긴다.
         self.claims[:] = [DraftClaim("c1", "경상운영비의 2024년 금액은 2,607백만원이다.", ["source"]),
                           DraftClaim("c2", "경상운영비는 2024년 4,532백만원이다.", ["source"]),
                           DraftClaim("c3", "2024년 인건비는 300백만원이다.", ["source"])]
-        result = self.execute()[0]["result"]
-        self.assertEqual([c.claim_id for c in result.verified_claims], ["c3"])
-        self.assertEqual({(u.claim_id, u.reason_code) for u in result.unconfirmed_items},
-                         {("c1", "conflicting_claims"), ("c2", "conflicting_claims")})
+        result = self.execute(reports=[self.report(["supported"] * 3)])[0]["result"]
+        self.assertEqual([c.claim_id for c in result.verified_claims], ["c1", "c2", "c3"])
+        self.assertEqual([(u.reason_code, u.claim_id, u.evidence_refs) for u in result.unconfirmed_items],
+                         [("differing_values", None, ["source"])])
+        self.assertIsNone(result.outcome)  # 빠진 주장이 없으니 부분 답변이 아니다
 
-    def test_main_and_supplementary_budget_amounts_are_both_kept(self):
-        # 이슈 #59: 본예산과 추경처럼 성격을 각각 밝힌 두 금액은 모순이 아니다. 성격을 안 밝힌 값과는 여전히 충돌한다.
-        self.claims[:] = [DraftClaim("c1", "2025년 경상운영비는 4,566백만원(본예산)이에요.", ["source"]),
-                          DraftClaim("c2", "2025년 경상운영비는 추경 기준 4,700백만원이에요.", ["source"])]
-        result = self.execute(reports=[self.report(["supported", "supported"])])[0]["result"]
-        self.assertEqual([c.claim_id for c in result.verified_claims], ["c1", "c2"])
-        self.claims.append(DraftClaim("c3", "2025년 경상운영비는 4,800백만원이에요.", ["source"]))
-        result = self.execute()[0]["result"]
-        self.assertEqual(result.verified_claims, [])
-        self.assertEqual({u.reason_code for u in result.unconfirmed_items}, {"conflicting_claims"})
+    def test_differing_values_rule_is_not_budget_specific(self):
+        from rag.nodes._claim_guards import differing_value_claims
+        pairs = {
+            "본예산·추경": ("2025년 경상운영비는 4,566백만원(본예산)이에요.", "2025년 경상운영비는 추경 기준 4,700백만원이에요."),
+            "목표·실적": ("2024년 매출은 목표 기준 1,200백만원이다.", "2024년 매출은 실적 기준 1,150백만원이다."),
+            "같은 값": ("2024년 인건비는 300백만원이다.", "인건비는 2024년 300백만원이다."),
+            "다른 연도": ("2024년 인건비는 300백만원이다.", "2025년 인건비는 320백만원이다."),
+        }
+        found = {name: differing_value_claims([("a", a), ("b", b)]) for name, (a, b) in pairs.items()}
+        self.assertEqual(found, {"본예산·추경": {"a", "b"}, "목표·실적": {"a", "b"}, "같은 값": set(), "다른 연도": set()})
 
     def test_whole_document_request_states_searched_scope(self):
         self.task = RoutedTask("request", "문서 전체를 요약해줘", self.task.document_scope,

@@ -313,6 +313,8 @@ def compose_comparison(sentence_parts: list[tuple[str, list[str]]], formula: Com
 
 # ---------------------------------------------------------------- 엔진(Workspace) 결과 투영
 SCOPE_LIMITED_NOTICE = "검색으로 찾은 근거 범위에서 확인한 내용이며 문서 전체를 요약한 결과가 아닙니다."
+DIFFERING_VALUES_NOTICE = ("같은 항목과 연도에 원문 값이 둘 이상 있어 모두 보여 드려요. "
+                           "값마다 붙은 인용에서 기준(표 열 제목, 문단)을 확인해 주세요.")
 UNDETERMINED_DETAIL = "근거로 판정하지 못했습니다."
 UNPROCESSED_NOTICE = "처리하지 못한 기준이 있습니다. 기준을 더 구체적으로 적어 주세요."
 PARTIAL_CRITERIA_NOTICE = "일부 기준은 근거 확인을 끝내지 못했습니다."
@@ -623,6 +625,9 @@ def project_t01(result: dict, docs: dict, rejected_texts: frozenset[str] = froze
     for number, item in enumerate(workflow["unconfirmed_items"], 1):
         if item["reason_code"] == "scope_limited":
             notices.append(AnswerNotice(code="scope_limited", text=SCOPE_LIMITED_NOTICE))
+            continue
+        if item["reason_code"] == "differing_values":
+            notices.append(AnswerNotice(code="differing_values", text=DIFFERING_VALUES_NOTICE))
             continue
         unconfirmed.append(unconfirmed_item(item.get("claim_id") or f"item_{number:03d}",
                                             list(item.get("evidence_refs") or []), public_code(item["reason_code"])))
