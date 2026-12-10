@@ -7,10 +7,13 @@ N-01의 공통 NodeResult 반환은 이후 노드 계층에서 연결한다.
 
 import argparse
 from copy import deepcopy
+from dataclasses import replace
 import json
 from pathlib import Path
 
 from rank_bm25 import BM25Okapi
+
+from rag.contracts import RetrievalCandidates, is_search_only
 
 from .tokenizer import TOKENIZER_VERSION, tokenize
 
@@ -45,14 +48,29 @@ def load_chunks(path: str | Path) -> list[dict]:
     return result
 
 
+def is_search_only_chunk(chunk, blocks) -> bool:
+    """An anchor block can restrict the use of its chunk."""
+    return is_search_only(chunk) or any(
+        is_search_only(blocks.get(span["block_id"])) for span in chunk.get("source_spans", ())
+    )
+
+
+def evidence_candidates(retrieval: RetrievalCandidates, chunks, blocks) -> RetrievalCandidates:
+    return replace(retrieval, candidates=[
+        candidate for candidate in retrieval.candidates
+        if not is_search_only_chunk(chunks[candidate.chunk_id], blocks)
+    ])
+
+
 def answer_chunks(chunks: list[dict]) -> list[dict]:
     """답변 근거로 검색할 청크. OCR·VLM 보완 청크(review_required)는 원문 청크가 있으면 뺀다.
 
     보완 청크는 원문 이미지와 대조해야 하는 미검증 추출이므로 확정 근거로 쓰지 않는다.
     문서 전체가 보완 청크뿐이면 그대로 두고, 근거 검증 단계에서 확정을 보류한다.
     """
-    native = [chunk for chunk in chunks if not chunk.get("review_required")]
-    return native or list(chunks)
+    eligible = [chunk for chunk in chunks if not is_search_only(chunk)]
+    primary = [chunk for chunk in eligible if not chunk.get("review_required")]
+    return primary or eligible
 
 
 class BM25Retriever:

@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Iterable
 
-from rag.contracts import ComparisonPeriod, ComparisonSpec, ComparisonTarget
+from rag.contracts import ComparisonPeriod, ComparisonSpec, ComparisonTarget, is_search_only, is_table_figure_layer
 from rag.llm.zoro import ZoroClient, ZoroError
 
 from .public_view import (EXCERPT_CHARS, AnswerNotice, AnswerSegment, ChecklistBlock, ChecklistItem, Citation,
@@ -245,7 +245,7 @@ def find_stated_reason(blocks: Iterable[dict[str, Any]], metric: str, earlier: D
     found: dict[str, StatedReason] = {}
     for block in blocks:
         text = block.get("text") or ""
-        if block.get("review_required") or not text:
+        if block.get("review_required") or is_table_figure_layer(block) or is_search_only(block) or not text:
             continue
         lines, offset = [], 0
         for raw in text.splitlines(keepends=True):

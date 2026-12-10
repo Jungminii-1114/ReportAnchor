@@ -18,6 +18,7 @@ from typing import Mapping
 from rag.contracts import (
     ContextExpansionConfig, ContextSpan, DocumentRef, EvidenceBundle, EvidenceItem,
     NodeResult, RetrievalCandidate, RetrievalCandidates, SourceSpan, StepDiagnostic, FailedItem,
+    TABLE_FIGURE_LAYER, is_search_only, is_table_figure_layer,
 )
 
 
@@ -180,7 +181,8 @@ def anchored_table_unit(chunk: dict, blocks: Mapping[str, dict]) -> SourceSpan |
     if not isinstance(source, dict) or not isinstance(unit, str) or not unit.strip():
         return None
     block, label = blocks.get(source.get("block_id")), source.get("text")
-    if (block is None or not isinstance(label, str) or unit not in label or not isinstance(block.get("text"), str)
+    if (block is None or is_search_only(block) or not isinstance(label, str)
+            or unit not in label or not isinstance(block.get("text"), str)
             or (block.get("doc_id"), block.get("version_sha256")) != (chunk.get("doc_id"), chunk.get("version_sha256"))
             or block.get("pdf_page") not in (chunk.get("pdf_pages") or [])):
         return None
@@ -242,10 +244,15 @@ def _failed(code: str, reason: str, diagnostics=None):
     }, outcome=None)
 
 
-def _source_ref(span: SourceSpan) -> dict:
-    return dict(block_id=span.block_id, start_offset=span.start_char,
-                end_offset=span.end_char, source_locator=deepcopy(span.source_locator),
-                extraction_method=span.extraction_method, verification_status=span.verification_status)
+def _source_ref(span: SourceSpan, block: dict) -> dict:
+    ref = dict(block_id=span.block_id, start_offset=span.start_char,
+               end_offset=span.end_char, source_locator=deepcopy(span.source_locator),
+               extraction_method=span.extraction_method, verification_status=span.verification_status)
+    if is_table_figure_layer(block):
+        ref["layer"] = TABLE_FIGURE_LAYER
+    if is_search_only(block):
+        ref["search_only"] = True
+    return ref
 
 
 def _join_context(pages: list[list[SourceSpan]], blocks: Mapping[str, dict]) -> tuple[str, list[ContextSpan]]:
@@ -374,18 +381,23 @@ def get_source_context(
             review_required = chunk.get("review_required", False)
             if type(review_required) is not bool:
                 raise ValueError("검토 필요 표시는 bool이어야 합니다.")
-            review_required |= any(block_lookup[s.block_id].get("review_required", False) for s in spans)
+            anchor_blocks = [block_lookup[span.block_id] for span in spans]
+            search_only = is_search_only(chunk) or any(is_search_only(block) for block in anchor_blocks)
+            review_required |= search_only or any(block.get("review_required", False) for block in anchor_blocks)
             by_page = {}
             for span in spans:
                 by_page.setdefault(span.pdf_page, []).append(span)
-            approval = (human_approvals or {}).get(candidate.chunk_id) if review_required else None
-            cell_ranges = None
+            approval = (human_approvals or {}).get(candidate.chunk_id) if review_required and not search_only else None
             if approval:
-                # Only the reviewed text is eligible. Adjacent extraction retains its own review status.
-                expanded, expansions, truncated = list(by_page.values()), [], False
-                context_text, context_spans = _join_context(expanded, block_lookup)
                 review_required = False
-                if facts := anchored_table_cells(chunk, block_lookup):
+            # 승인 없이 칸 사실을 쓰는 것은 table-figure 표뿐이다. 기존 NW 표는 승인 경로만 유지한다.
+            facts = (anchored_table_cells(chunk, block_lookup)
+                     if not review_required and (approval or is_table_figure_layer(chunk)) else [])
+            cell_ranges = None
+            if approval or facts or search_only:
+                expansions, truncated = [], False
+                context_text, context_spans = _join_context(list(by_page.values()), block_lookup)
+                if facts:
                     fact_text, positioned, ranges = render_table_facts(
                         facts, block_lookup, anchored_table_unit(chunk, block_lookup))
                     if used_chars + len(fact_text) <= config.max_total_chars:
@@ -394,11 +406,16 @@ def get_source_context(
                 expanded, expansions, truncated = [], [], False
                 for page_number, anchors in by_page.items():
                     key = candidate.document_id, candidate.document_version, page_number
-                    cache_key = (*key, review_required)
+                    table_figure_anchors = frozenset(
+                        span.block_id for span in anchors if is_table_figure_layer(block_lookup[span.block_id]))
+                    cache_key = (*key, review_required, table_figure_anchors)
                     if cache_key not in pages:
-                        page_blocks = grouped.get(key, [])
-                        if not review_required:
-                            page_blocks = [b for b in page_blocks if not b.get("review_required", False)]
+                        page_blocks = [
+                            block for block in grouped.get(key, [])
+                            if not is_search_only(block)
+                            and (not is_table_figure_layer(block) or block["block_id"] in table_figure_anchors)
+                            and (review_required or not block.get("review_required", False))
+                        ]
                         pages[cache_key] = _Page.build(key, page_blocks)
                     page = pages[cache_key]
                     start = page.offsets[anchors[0].block_id][0] + anchors[0].start_char
@@ -423,14 +440,16 @@ def get_source_context(
             table_context = chunk.get("table_context")
             if table_context is not None and not isinstance(table_context, dict):
                 raise ValueError("표 문맥은 객체여야 합니다.")
-            if chunk.get("source_span_layout") == "contiguous_original_window" and table_context:
+            if table_context:
+                # 칸 위치는 N-02가 방금 계산한 값만 쓴다. 저장된 청크에 들어 있는 위치는 버린다.
                 table_context = {k: v for k, v in table_context.items() if k != "exact_cell_positions"}
                 if cell_ranges is not None:
                     table_context["exact_cell_positions"] = cell_ranges
             items.append(EvidenceItem(candidate.chunk_id, candidate.document_id,
                 candidate.document_version, candidate.rank, context_text,
-                [_source_ref(span) for span in spans], truncated, context_spans,
-                [_source_ref(span) for span in expansions], deepcopy(table_context), review_required, deepcopy(approval)))
+                [_source_ref(span, block_lookup[span.block_id]) for span in spans], truncated, context_spans,
+                [_source_ref(span, block_lookup[span.block_id]) for span in expansions],
+                deepcopy(table_context), review_required, deepcopy(approval), search_only=search_only))
             used_chars += len(context_text)
         except SourceContextError as error:
             if error.fatal:

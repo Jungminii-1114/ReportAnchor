@@ -11,6 +11,7 @@ import unicodedata
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
 import pymupdf
@@ -63,6 +64,7 @@ class PdfResult:
     document: DocumentManifest
     pages: list[PageManifest]
     blocks: list[TextBlock]
+    ocr_skipped_page_count: int = 0
 
 
 def file_sha256(pdf_path: Path) -> str:
@@ -122,6 +124,7 @@ def extract_pdf(
     *,
     ocr_language: str | None = None,
     ocr_tessdata: str | None = None,
+    ocr_deadline: float | None = None,
 ) -> PdfResult:
     """PDF를 한 번 열고 페이지 텍스트와 출처가 있는 블록을 함께 추출한다."""
     path = Path(pdf_path).expanduser().resolve()
@@ -145,6 +148,7 @@ def extract_pdf(
         blocks: list[TextBlock] = []
         tessdata = None
         ocr_setup_failed = False
+        ocr_skipped_page_count = 0
 
         for index, page in enumerate(document):
             page_number = index + 1  # 파일 페이지는 1부터 시작한다.
@@ -162,7 +166,8 @@ def extract_pdf(
                                        and _image_coverage(page) >= SCAN_IMAGE_COVERAGE)
             native_textpage, native_text = textpage, text
             if ocr_language and (scanned_with_stray_text or (not native_char_count and page.get_image_info())):
-                if tessdata is None and not ocr_setup_failed:
+                if (tessdata is None and not ocr_setup_failed
+                        and (ocr_deadline is None or monotonic() < ocr_deadline)):
                     try:
                         tessdata = Path(pymupdf.get_tessdata(ocr_tessdata))
                         if not all((tessdata / f"{lang}.traineddata").is_file() for lang in ocr_language.split("+")):
@@ -170,7 +175,9 @@ def extract_pdf(
                     except (OSError, RuntimeError):
                         ocr_setup_failed = True
                 status = "ocr_unavailable"
-                if not ocr_setup_failed:
+                if ocr_deadline is not None and monotonic() >= ocr_deadline:
+                    ocr_skipped_page_count += 1
+                elif not ocr_setup_failed:
                     try:
                         textpage = page.get_textpage_ocr(flags=pymupdf.TEXTFLAGS_TEXT, language=ocr_language,
                                                         dpi=200, full=True, tessdata=str(tessdata))
@@ -228,7 +235,7 @@ def extract_pdf(
 
     if ocr_language:
         manifest = replace(manifest, metadata={**manifest.metadata, "extraction_method": "native_text_with_ocr_fallback"})
-    return PdfResult(manifest, pages, blocks)
+    return PdfResult(manifest, pages, blocks, ocr_skipped_page_count=ocr_skipped_page_count)
 
 
 def compact(text: str) -> str:
