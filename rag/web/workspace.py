@@ -25,7 +25,7 @@ from rag.nodes.draft_answer import DraftAnswerNode
 from rag.nodes.get_source_context import anchored_table_cells, anchored_table_unit, build_chunk_lookup, get_source_context, load_block_lookup
 from rag.nodes.retrieve_evidence import retrieve_evidence
 from rag.nodes.verify_grounding import _validate_client_config
-from rag.retrieval.bm25 import BM25Retriever, evidence_candidates, is_search_only_chunk
+from rag.retrieval.bm25 import BM25Retriever, covered_by_native_text, evidence_candidates, is_search_only_chunk
 from rag.retrieval.tokenizer import tokenize
 from rag.workflows.document_qa import DocumentQAWorkflow
 from rag.workflows.comparative_analysis import ComparativeAnalysisWorkflow
@@ -569,11 +569,17 @@ class Workspace:
                     if source_mode == "all":
                         index_chunks.extend(demo.chunks)
                         continue
-                    eligible = (c for c in demo.chunks if not is_search_only_chunk(c, demo.blocks))
+                    eligible = [c for c in demo.chunks if not is_search_only_chunk(c, demo.blocks)]
+                    # 이슈 #56: 승인 여부로 답변 근거를 막지 않는다. 원문 텍스트가 이미 있는 쪽의 OCR·VLM 보완본만
+                    # (승인되지 않았으면) 답변 인덱스에서 빼고 검토 목록에 남긴다.
+                    native = [c for c in eligible if not c.get("review_required")]
+                    native_pages = {page for c in native for page in c["pdf_pages"]}
+                    duplicate = {c["chunk_id"] for c in eligible
+                                 if covered_by_native_text(c, native_pages, bool(native)) and c["chunk_id"] not in approvals}
                     if source_mode == "primary":
-                        index_chunks.extend(c for c in eligible if not c.get("review_required") or c["chunk_id"] in approvals)
+                        index_chunks.extend(c for c in eligible if c["chunk_id"] not in duplicate)
                     elif source_mode == "review":
-                        index_chunks.extend(c for c in eligible if c.get("review_required") and c["chunk_id"] not in approvals)
+                        index_chunks.extend(c for c in eligible if c["chunk_id"] in duplicate)
                     else:
                         index_chunks.extend(eligible)
                 indexed_scope = (frozenset((demo.doc_id, demo.version) for _, demo in demos)

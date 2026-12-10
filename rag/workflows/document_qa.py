@@ -312,10 +312,6 @@ class DocumentQAWorkflow:
                     unconfirmed.append(UnconfirmedItem("N-03", "verification_failed",
                         "확보한 자료에 대한 검증 실행을 완료하지 못했다.", claim.claim_id,
                         claim.claim_text, list(claim.evidence_refs)))
-                elif any(sources[ref].review_required for ref in check.evidence_refs):
-                    unconfirmed.append(UnconfirmedItem("N-03", "extraction_review_required",
-                        "미검증 추출을 원문 이미지에서 대조해야 합니다.", claim.claim_id,
-                        None, list(check.evidence_refs)))
                 elif check.verdict == Verdict.SUPPORTED:
                     verified.append(VerifiedClaim(claim.claim_id, claim.claim_text, check.verdict,
                         check.reason, list(check.evidence_refs), [EvidenceSource(item.chunk_id,

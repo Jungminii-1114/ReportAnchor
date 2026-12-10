@@ -289,9 +289,11 @@ def test_model_change_is_rejected_while_engine_query_runs(env):
 
 
 # ---------------------------------------------------------------- 금붕어 Step 3 검수 반영 회귀
-@pytest.mark.parametrize("second_verdict", [("contradicted", "x"), ("insufficient", "x"), 500, "uncited"])
-def test_rejected_duplicate_of_supported_claim_is_withheld_even_on_retry(env, second_verdict):
-    """P0-01·P0-02: 같은 문장의 탈락 사본이 있으면 확정 사본도 공개하지 않는다. 같은 request_ref 재시도도 같다."""
+@pytest.mark.parametrize(("second_verdict", "withheld"), [
+    (("contradicted", "x"), True), (("insufficient", "x"), False), (500, False), ("uncited", False)])
+def test_duplicate_copy_hides_the_supported_claim_only_when_contradicted(env, second_verdict, withheld):
+    """P0-01·P0-02를 이슈 #58-4로 좁혔다. 같은 문장의 사본이 반박되면 확정 사본도 공개하지 않는다(재시도도 같다).
+    근거 부족·검증 실패·근거 없음은 반대 근거가 아니므로 확인된 사본을 그대로 보여 준다."""
     fake, dup = env["fake"], "중복탈락카나리아 문장이다."
     ref = f"adapter-dup-{abs(hash(str(second_verdict))) % 10**8}"
     for attempt in range(2):
@@ -301,8 +303,11 @@ def test_rejected_duplicate_of_supported_claim_is_withheld_even_on_retry(env, se
         if second_verdict != "uncited":
             fake.verdicts["claim_0002"] = second_verdict
         review, _ = ask(env, "2024년 경상운영비는 얼마인가", request_ref=ref)
-        assert review["verified_claims"] == [], attempt
-        assert "중복탈락카나리아" not in json.dumps(review, ensure_ascii=False), attempt
+        if withheld:
+            assert review["verified_claims"] == [], attempt
+            assert "중복탈락카나리아" not in json.dumps(review, ensure_ascii=False), attempt
+        else:
+            assert [claim["claim_text"] for claim in review["verified_claims"]] == [dup], attempt
 
 
 def test_private_sink_failure_does_not_fail_engine_job(env, monkeypatch):
@@ -594,7 +599,13 @@ def test_scanned_pdf_is_searchable_with_local_ocr(tmp_path):
         result = run_query(client, question="research target", document_ids=[doc["document_id"]], mode="search")
         assert result["thread_status"] == "complete" and result["sources"][0]["pages"] == [1]
         assert "TARGET 50" in result["sources"][0]["excerpt"]
-        assert result["answer"]["notices"][0]["code"] == "extraction_review_required"
+        # 이슈 #56·#57: 큰 경고 대신 인용에 '이미지 판독' 배지와 원본 영역 이미지를 붙인다.
+        assert all(notice["code"] != "extraction_review_required" for notice in result["answer"]["notices"])
+        citation = result["answer"]["citations"][0]
+        assert citation["region_image"] is True and citation["image_reading"] is True
+        region = client.get(f"/api/documents/{doc['document_id']}/pages/1/region",
+                            params={"chunk_id": citation["chunk_id"]})
+        assert region.status_code == 200 and region.content.startswith(b"\x89PNG")
 
 
 def test_missing_ocr_data_reports_requirement_and_keeps_native_uploads(tmp_path):
@@ -665,3 +676,26 @@ def test_upload_rejects_pdfs_over_the_page_cap_on_both_paths(tmp_path):
         ingest_uploaded_pdf.ingest(pdf, tmp_path / "out")
     with pytest.raises(ValueError, match=message):  # VLM 경로도 파이프라인을 띄우기 전에 막는다
         ingest_uploaded_pdf.ingest_vlm(pdf, tmp_path / "vlm", [], timeout=1)
+
+
+def test_region_crop_follows_page_rotation():
+    import pymupdf
+
+    from reportanchor.rag_adapter import render_region_png
+
+    doc = pymupdf.open()
+    page = doc.new_page(width=600, height=800)
+    page.draw_rect(pymupdf.Rect(100, 100, 200, 150), color=(1, 0, 0), fill=(1, 0, 0))
+    page.set_rotation(90)
+    data = doc.tobytes()
+    import tempfile
+    from pathlib import Path
+    with tempfile.TemporaryDirectory() as tmp:
+        pdf = Path(tmp) / "r.pdf"
+        pdf.write_bytes(data)
+        png = render_region_png(pdf, 1, [[100, 100, 200, 150]], 1.0)
+    pix = pymupdf.Pixmap(png)
+    assert pix.height > pix.width  # 90도 회전한 쪽에서는 세로로 긴 영역
+    samples = pix.samples
+    red = sum(1 for i in range(0, len(samples), pix.n) if samples[i] > 200 and samples[i + 1] < 80)
+    assert red / (pix.width * pix.height) > 0.6  # 여백을 빼면 거의 빨간 사각형

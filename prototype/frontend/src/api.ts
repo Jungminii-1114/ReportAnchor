@@ -90,6 +90,9 @@ export const api = {
     const focus = fraction === null ? null : Number(fraction);
     return { image, focus };
   },
+  /** 인용한 청크가 이 쪽에서 차지하는 원본 영역 이미지 주소(이슈 #57). */
+  regionImageUrl: (id: string, page: number, chunkId: string) =>
+    `/api${documentPath(id)}/pages/${page}/region?${new URLSearchParams({ chunk_id: chunkId })}`,
   pageText: (id: string, page: number, signal?: AbortSignal) =>
     json<{ document_id: string; page: number; text: string }>(`${documentPath(id)}/pages/${page}/text`, { signal }),
   pageLayouts: (id: string, signal: AbortSignal) => json<PageLayout[]>(`${documentPath(id)}/page-layouts`, { signal }),

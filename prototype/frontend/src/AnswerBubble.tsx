@@ -25,6 +25,28 @@ const fallbackAnswers = {
   error: '질문을 처리하지 못했습니다.',
 };
 
+function ImageReadingBadge() {
+  return <span className="image-reading-badge" title="이미지에서 글자를 읽은 근거예요. 원본 영역과 함께 확인해 주세요.">이미지 판독</span>;
+}
+
+/** 이슈 #57: 표·그림·스캔 근거는 판독 확실성과 관계없이 원본 영역 이미지를 답변 아래에 함께 보여 준다. */
+function RegionImages({ citations, onJump }: { citations: Citation[]; onJump: (citation: Citation) => void }) {
+  const [failed, setFailed] = useState<Set<number>>(() => new Set());
+  const shown = citations.filter((citation) => citation.region_image && !failed.has(citation.n)).slice(0, 4);
+  if (!shown.length) return null;
+  return <div className="region-images" aria-label="원본 영역">
+    {shown.map((citation) => <figure key={citation.n} className="region-image">
+      <button type="button" onClick={() => onJump(citation)}
+        aria-label={`근거 ${citation.n} 원본 영역, ${citation.title} p.${citation.page}로 이동`}>
+        <img src={api.regionImageUrl(citation.document_id, citation.page, citation.chunk_id)} loading="lazy"
+          alt={`근거 ${citation.n}의 원본 영역 (p.${citation.page})`}
+          onError={() => setFailed((prev) => new Set(prev).add(citation.n))} />
+      </button>
+      <figcaption>[{citation.n}] p.{citation.page}{citation.image_reading && <ImageReadingBadge />}</figcaption>
+    </figure>)}
+  </div>;
+}
+
 function citationSource(citation: Citation): SourceReference {
   return {
     document_id: citation.document_id,
@@ -274,12 +296,13 @@ export function AnswerBubble({ review, documents, onJump, onChoose, showEvidence
           disabled={!onChoose} onClick={() => onChoose?.(choice)}>{choice.label}</button>)}
       </div>}
       {!generalChat && answer.notices.map((notice) => <p key={notice.code} className="evidence-notice">{notice.text}</p>)}
+      {!generalChat && <RegionImages citations={citations} onJump={jump} />}
       {citations.length > 0 && <details className="answer-disclosure">
         <summary>참고 근거 {citations.length}건</summary>
         <ul className="citation-list">
           {citations.map((citation) => <li key={citation.n}>
             <div className="citation-heading">
-              <span>[{citation.n}] {citation.title} · p.{citation.page}</span>
+              <span>[{citation.n}] {citation.title} · p.{citation.page}{citation.image_reading && <ImageReadingBadge />}</span>
               <button type="button" className="text-button" onClick={() => jump(citation)}
                 aria-label={`근거 ${citation.n}, ${citation.title} p.${citation.page} 이동`}>이동</button>
             </div>
