@@ -28,7 +28,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 
 
-from rag.nodes._claim_guards import withhold_reason
+from rag.nodes._claim_guards import table_amount_withhold_reason, withhold_reason
 from rag.nodes._source_amounts import verify_source_amount
 from rag.nodes._table_evidence import table_year_rows
 from rag.contracts import (
@@ -46,6 +46,14 @@ from rag.contracts import (
 from rag.llm.ollama_client import OllamaClient
 from rag.llm.response_schemas import unwrap_code_fence, verification_response_schema
 from rag.retrieval.tokenizer import tokenize
+
+
+def evidence_withhold_reason(items: list[EvidenceItem]) -> str | None:
+    if any(item.search_only for item in items):
+        return "검색 전용 자료는 사실 검증의 근거로 사용할 수 없습니다."
+    if any(item.review_required for item in items):
+        return "미검증 추출을 원문 이미지에서 대조해야 합니다."
+    return None
 
 
 def _relevant_passages(claim, context):
@@ -146,12 +154,14 @@ class VerifyGroundingNode:
                 record_failure("prepare_claim_evidence", claim, "EVIDENCE_LOOKUP_FAILED")
                 continue
 
-            if any(item.review_required for item in evidence):
+            if reason := evidence_withhold_reason(evidence):
                 checks.append(ClaimVerification(claim.claim_id, Verdict.INSUFFICIENT,
-                    "미검증 추출을 원문 이미지에서 대조해야 합니다.", list(claim.evidence_refs)))
+                    reason, list(claim.evidence_refs)))
                 continue
 
             if check := verify_source_amount(claim, evidence, self.source_blocks):
+                if check.verdict == Verdict.SUPPORTED and (hold := table_amount_withhold_reason(claim.claim_text, evidence)):
+                    check = ClaimVerification(check.claim_id, Verdict.INSUFFICIENT, hold, check.evidence_refs)
                 checks.append(check)
                 source_amount_checks += 1
                 continue
@@ -295,6 +305,8 @@ class VerifyGroundingNode:
                 raise TypeError(f"{prefix}.context_truncated는 bool이어야 합니다.")
             if type(item.review_required) is not bool:
                 raise TypeError(f"{prefix}.review_required는 bool이어야 합니다.")
+            if type(item.search_only) is not bool:
+                raise TypeError(f"{prefix}.search_only는 bool이어야 합니다.")
 
         # 실제 chunk_id 조회는 _prepare_claim_evidence에서 담당한다.
         # 일부 참조 조회 실패가 다른 정상 주장의 검증을 막지 않게 분리한다.

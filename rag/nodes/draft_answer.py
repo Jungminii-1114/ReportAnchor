@@ -52,7 +52,7 @@ import math
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from rag.nodes._table_evidence import direct_table_values, direct_total_lookups, table_year_rows
 from rag.contracts import (
@@ -150,6 +150,10 @@ class DraftAnswerNode:
                         or any(not isinstance(ref, str) or ref not in allowed_refs for ref in target.evidence_refs)):
                     return failed('validate_draft_input', 'INVALID_REVISION_TARGETS', '보정 대상 ID·이유·근거를 확인하세요.')
                 target_ids.add(target.claim_id)
+        # 검색 전용 근거(그림 설명 등)는 프롬프트와 허용 인용에서 뺀다. 수치 근거가 될 수 없다.
+        if any(item.search_only is not False for item in evidence_bundle.evidence_items):
+            evidence_bundle = replace(evidence_bundle, evidence_items=[
+                item for item in evidence_bundle.evidence_items if item.search_only is False])
         diagnostics['validate_draft_input'] = StepDiagnostic('success', count=len(evidence_bundle.evidence_items))
         if not evidence_bundle.evidence_items or revision_targets == []:
             draft = ReviewDraft(request_ref, [], [] if revision_targets is not None else ['질문에 답할 원문 근거가 없습니다.'])

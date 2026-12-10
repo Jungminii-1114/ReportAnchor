@@ -1,0 +1,23 @@
+{
+  "schema_version": "table-context-regression/1",
+  "pdf_sha256": "0530d100e08517b60bb2acb9504d7ead70107f0c23a586738fb37e2191d1add8",
+  "page_numbering": "PDF viewer, 1-based",
+  "cases": [
+    {"page":109,"row":"경상운영비","column":"24","value":"4,532","unit":"백만원"},
+    {"page":109,"row":"경상운영비","column":"25","value":"4,566","unit":"백만원"},
+    {"page":109,"row":"출연금","column":"24","value":"2,607","unit":"백만원"},
+    {"page":109,"row":"출연금","column":"25","value":"2,638","unit":"백만원"},
+    {"page":109,"row":"수탁사업","column":"24","value":"1,865","unit":"백만원"},
+    {"page":109,"row":"수탁사업","column":"25","value":"1,889","unit":"백만원"},
+    {"page":109,"row":"기타수입","column":"24","value":"60","unit":"백만원"},
+    {"page":109,"row":"기타수입","column":"25","value":"39","unit":"백만원"},
+    {"page":111,"row":"정부출연금","column":"24","value":"32,757","unit":"백만원"},
+    {"page":111,"row":"정부출연금","column":"25","value":"33,372","unit":"백만원"},
+    {"page":112,"row":"정부출연금","column":"24","value":"8,544","unit":"백만원"},
+    {"page":112,"row":"정부출연금","column":"25","value":"8,473","unit":"백만원"},
+    {"page":114,"row":"경상운영비","column":"2025","value":"2,638","unit":"백만원","panel":"수입"},
+    {"page":114,"row":"경상운영비","column":"2025","value":"4,566","unit":"백만원","panel":"지출"},
+    {"page":115,"row":"연구사업수익","column":"2024","value":"67,687","unit":"백만원"},
+    {"page":115,"row":"연구사업수익","column":"2025","value":"72,115","unit":"백만원"}
+  ]
+}

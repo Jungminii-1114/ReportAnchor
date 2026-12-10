@@ -6,8 +6,12 @@ from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Iterable
 
+<<<<<<< HEAD
 from rag.contracts import ComparisonPeriod, ComparisonSpec, ComparisonTarget
+=======
+from rag.contracts import ComparisonPeriod, ComparisonSpec, ComparisonTarget, is_search_only, is_table_figure_layer
 from rag.llm.zoro import ZoroClient, ZoroError
+>>>>>>> origin/master
 
 from .public_view import (EXCERPT_CHARS, AnswerNotice, AnswerSegment, ChecklistBlock, ChecklistItem, Citation,
                           ParagraphBlock)
@@ -43,7 +47,7 @@ MAX_CANDIDATES = 3  # PRD 파일럿 범위: 검토 후보는 최대 3개
 # 필수 지출 문구는 모델 후보 문장과 사용자 안내(next_step)·라벨 시트가 함께 쓴다. 항목 이름을 넣고, 비목마다
 # 틀릴 수 있는 예시(인건비·임차료 등)는 넣지 않는다. 계약·법정 의무는 어느 비목에서도 줄이기 어려운 지출의 공통 성격이다.
 ESSENTIAL_FLOOR = "{metric} 가운데 줄이거나 미룰 수 없는 필수 지출(이미 맺은 계약, 법정·의무 지출 등) 내역"
-# 다음에 확인할 정보(Zoro-1의 선택지): increase_reason · essential_floor · reducible_items · increase_basis.
+# 다음에 확인할 정보: increase_reason · essential_floor · reducible_items · increase_basis.
 # 어느 예산 수준 가정을 볼지(초점)는 코드가 조건 검사로 정한다. 모델에 보내는 후보 문장은 candidate_text()가
 # 사용자 안내·라벨 시트와 같은 문장(사례의 금액 포함)으로 만든다. 라벨러가 본 문장과 모델이 본 문장이 다르면
 # 같은 기준으로 채점할 수 없다(2026-12-09: 일반 설명문만 받은 모델이 '조금만 줄이면 되는' 사례를 놓쳤다).
@@ -52,10 +56,6 @@ INFO_LABELS = {"increase_reason": "증감 사유", "essential_floor": "필수 �
 INFO_LABELS_STATED = {**INFO_LABELS, "increase_reason": "문서에 적힌 사유의 항목별 금액"}
 # 보류는 모델이 고르는 행동이 아니다. 근거·질문·상태·모델 문제를 코드가 아래 사유로 기록하고 안내한다.
 HOLD_REASONS = ("evidence_unconfirmed", "request_incomplete", "state_changed")
-# 모델 판단이 약한 기준(초안). 라벨 세트로 다시 맞춘다. 해당하면 제안을 보이되 근거가 약하다고 알린다.
-LOW_CONFIDENCE_TOP = 0.5
-LOW_CONFIDENCE_MARGIN = 0.1
-NEUTRAL_IDS = "abc"  # 모델에 보내는 후보 이름. 최대 후보 수만큼 있다.
 
 
 @dataclass(frozen=True)
@@ -200,17 +200,6 @@ def _eligible(delta: Decimal, operator: str) -> bool:
     return {"<=": delta <= 0, "<": delta < 0, ">=": delta >= 0, ">": delta > 0}[operator]
 
 
-DECISION_QUESTION = ("확인된 예산 조건과 검토 초점에서 다음 결정을 위해 가장 먼저 확인할 정보를 하나 고르세요. "
-                     "운영 효과와 예산 변동 사유는 문서에서 아직 확인되지 않았습니다.")
-# 문서에 사유가 적혀 있으면 질문도 그렇게 말한다. 예전에는 늘 '사유 미확인'이라고 해 상태(stated)와 어긋났다.
-DECISION_QUESTION_STATED = ("확인된 예산 조건과 검토 초점에서 다음 결정을 위해 가장 먼저 확인할 정보를 하나 고르세요. "
-                            "예산 변동 사유는 문서에 적혀 있지만 항목별 금액은 확인되지 않았고, "
-                            "운영 효과는 아직 확인되지 않았습니다.")
-
-
-def decision_question(state: dict[str, Any]) -> str:
-    stated = state.get("document_context", {}).get("change_reason", {}).get("status") == "stated"
-    return DECISION_QUESTION_STATED if stated else DECISION_QUESTION
 SCENARIOS = (("maintain", 1, "최근 예산 수준 유지안"), ("freeze", 0, "기준 연도 예산 수준 동결안"))
 SCENARIO_LABELS = {action: label for action, _, label in SCENARIOS}
 
@@ -222,11 +211,14 @@ DECREASE_SIGNS = ("△", "▲", "-")
 
 @dataclass(frozen=True)
 class StatedReason:
-    text: str  # 원문 블록의 정확한 부분 문자열
+    text: str  # 원문 블록의 정확한 부분 문자열. parts가 있으면 각 하위 행의 '이름: 사유'를 이어 붙인 글
     page: int
     block_id: str
     start: int
     end: int
+    # 사유가 하위 행에만 있을 때 각 행의 사유(각각 원문의 정확한 부분 문자열). 위 위치는 첫 행의 것이다.
+    parts: tuple["StatedReason", ...] = ()
+    label: str = ""  # 하위 행의 이름(예: '일반정규직')
 
 
 def find_stated_reason(blocks: Iterable[dict[str, Any]], metric: str, earlier: Decimal,
@@ -245,7 +237,7 @@ def find_stated_reason(blocks: Iterable[dict[str, Any]], metric: str, earlier: D
     found: dict[str, StatedReason] = {}
     for block in blocks:
         text = block.get("text") or ""
-        if block.get("review_required") or not text:
+        if block.get("review_required") or is_table_figure_layer(block) or is_search_only(block) or not text:
             continue
         lines, offset = [], 0
         for raw in text.splitlines(keepends=True):
@@ -266,7 +258,106 @@ def find_stated_reason(blocks: Iterable[dict[str, Any]], metric: str, earlier: D
             begin = start + line.index(reason)
             found.setdefault(reason, StatedReason(reason, block["pdf_page"], block["block_id"], begin,
                                                   begin + len(reason)))
-    return next(iter(found.values())) if len(found) == 1 else None
+    if found:
+        return next(iter(found.values())) if len(found) == 1 else None
+    return _sub_row_reason(blocks, metric_key, earlier, later)
+
+
+TOTAL_LABELS = {"합계", "계", "총계"}
+SECTION_MARK = re.compile(r"^[❍○◦□■▢\uf000]")
+# 조달 재원·수입 표의 하위 행은 '어디서 왔는지'이지 증감 사유가 아니다.
+FUNDING_SECTION = re.compile(r"재원|수입")
+
+
+@dataclass(frozen=True)
+class _Row:
+    block: dict[str, Any]
+    label: str
+    earlier: Decimal
+    later: Decimal
+    change: Decimal
+    reason: StatedReason | None
+
+
+def _amount(text: str) -> Decimal | None:
+    match = re.fullmatch(r"([+△▲-]?)\s*(\d{1,3}(?:,\d{3})+|\d+)", text.strip())
+    if not match:
+        return None
+    value = Decimal(match[2].replace(",", ""))
+    return -value if match[1] in DECREASE_SIGNS else value
+
+
+def _table_row(block: dict[str, Any]) -> _Row | None:
+    """'이름 / 기준값 / 비교값 / 변동[ ∘ 사유]' 네 줄짜리 표 행. 승인 전 블록은 행으로 보지 않는다."""
+    text = block.get("text") or ""
+    if block.get("review_required") or not text:
+        return None
+    lines, offset = [], 0
+    for raw in text.splitlines(keepends=True):
+        if raw.strip():
+            lines.append((raw.rstrip("\r\n"), offset))
+        offset += len(raw)
+    if len(lines) != 4:
+        return None
+    earlier, later = _amount(lines[1][0]), _amount(lines[2][0])
+    line, start = lines[3]
+    match = REASON_LINE.match(line.strip())
+    change = _amount(f"{match['sign']}{match['number']}") if match else _amount(line)
+    if earlier is None or later is None or change is None or later - earlier != change:
+        return None
+    reason = None
+    if match and len(match["reason"]) <= MAX_REASON_CHARS:
+        begin = start + line.index(match["reason"])
+        reason = StatedReason(match["reason"], block["pdf_page"], block["block_id"], begin, begin + len(match["reason"]))
+    return _Row(block, re.sub(r"\s+", "", lines[0][0]), earlier, later, change, reason)
+
+
+def _sub_row_reason(blocks: Iterable[dict[str, Any]], metric_key: str, earlier: Decimal,
+                    later: Decimal) -> StatedReason | None:
+    """Read reasons written only on the sub-rows of the metric's table: '일반정규직 +880 ∘ 사유', '무기계약직 +206 ∘ 사유'.
+
+    A table is a run of consecutive row blocks. It qualifies when one row is its total (named '합계' or the metric)
+    holding both values, and every other row states a reason and the rows add up exactly to both values. A '합계'
+    row is the metric's only if a block before the table on the same page names the metric with both values.
+    Tables under a funding-source heading are skipped; two qualifying tables are ambiguous, so nothing is read.
+    """
+    blocks = list(blocks)
+    wanted = (_display(earlier), _display(later))
+    found = []
+    index = 0
+    while index < len(blocks):
+        run = []
+        while index < len(blocks) and (row := _table_row(blocks[index])):
+            run.append(row)
+            index += 1
+        start = index - len(run)
+        index += 0 if run else 1
+        totals = [row for row in run if row.label in TOTAL_LABELS | {metric_key}
+                  and (row.earlier, row.later) == (earlier, later) and row.reason is None]
+        if len(totals) != 1 or len(run) < 3:
+            continue
+        subs = [row for row in run if row is not totals[0]]
+        if (any(row.reason is None for row in subs) or sum(row.earlier for row in subs) != earlier
+                or sum(row.later for row in subs) != later):
+            continue
+        before = blocks[:start]
+        heading = next((re.sub(r"\s+", "", b.get("text") or "") for b in reversed(before)
+                        if SECTION_MARK.match((b.get("text") or "").strip())), "")
+        if FUNDING_SECTION.search(heading):
+            continue
+        page = totals[0].block["pdf_page"]
+        named = any(b.get("pdf_page") == page and not b.get("review_required")
+                    and metric_key in re.sub(r"\s+", "", b.get("text") or "")
+                    and all(value in (b.get("text") or "") for value in wanted) for b in before)
+        if totals[0].label != metric_key and not named:
+            continue
+        found.append(tuple(replace(row.reason, label=row.label) for row in subs))
+    if len(found) != 1:
+        return None
+    parts = found[0]
+    text = " · ".join(f"{part.label}: {part.text}" for part in parts)
+    first = parts[0]
+    return StatedReason(text, first.page, first.block_id, first.start, first.end, parts=parts)
 
 
 @dataclass(frozen=True)
@@ -386,21 +477,6 @@ def next_step(info: str | None, options: Options, request: BudgetRequest) -> str
     return f"{lead} 먼저 이 정보를 요청해 보세요 — {ask}. {why}"
 
 
-@dataclass(frozen=True)
-class Decision:
-    action: str | None  # 확인할 정보. 후보가 없으면(두 연도 금액이 같고 모두 충족) None
-    decided_by: str  # "rule": 후보가 하나 이하라 모델을 부르지 않음 · "model": Zoro-1이 고름
-    probabilities: dict[str, float] | None = None
-    input_tokens: int | None = None
-
-    @property
-    def low_confidence(self) -> bool:
-        if self.decided_by != "model" or not self.probabilities:
-            return False
-        ranked = sorted(self.probabilities.values(), reverse=True) + [0.0]
-        return ranked[0] < LOW_CONFIDENCE_TOP or ranked[0] - ranked[1] < LOW_CONFIDENCE_MARGIN
-
-
 # 현행 예산안이 기준값을 넘는 폭이 두 연도 변동폭의 절반보다 작으면 '조금만 줄이면 되는' 경우로 본다.
 # 2026-12-09 LLM 라벨(Codex·Gemini)에서 라벨러들은 이런 사례에서 줄이거나 미룰 항목부터 물었다. 절반은 이 26건을
 # 보고 정한 값이라 새 문서에서 다시 확인해야 한다(docs/zoro-pilot-implementation.md).
@@ -453,35 +529,9 @@ def rule_choice(options: Options) -> str | None:
     return next(info for info in (*order, *offered) if info in offered)
 
 
-def decide(client: ZoroClient | None, state: dict[str, Any], allowed: dict[str, str]) -> Decision:
-    """Pick what to confirm next. One candidate or none needs no model; otherwise Zoro-1 chooses."""
-    if len(allowed) <= 1:
-        return Decision(next(iter(allowed), None), "rule")
-    if client is None:
-        raise ZoroError("not_configured")
-    # 후보 ID는 중립 이름(a·b·c)으로 보낸다. 설명적 ID('essential_floor' 등)가 설명문과 별개로 선택을 끌어당기는
-    # 것을 확인했다(docs/zoro-order-check-20261209.md). 응답은 원래 ID로 되돌린다.
-    names = dict(zip(NEUTRAL_IDS, allowed))
-    choice = client.choose(state, decision_question(state), {name: allowed[info] for name, info in names.items()})
-    return Decision(names[choice.action], "model", {names[name]: p for name, p in choice.probabilities.items()},
-                    choice.input_tokens)
-
-
-def model_state(request: BudgetRequest, options: Options) -> dict[str, Any]:
-    return {"metric": request.metric, "unit": request.unit, "operator": request.operator,
-            "user_bound": str(request.limit), "scenarios": options.scenarios, "focus": options.focus,
-            "change_between_years": str(options.change),
-            # 문서에서 인용으로 확인한 사실만 넣는다. 필수 비용 내역은 아직 읽지 않는다.
-            "document_context": {
-                "change_reason": ({"status": "stated", "text": options.reason.text, "page": options.reason.page}
-                                  if options.reason else {"status": "unknown"}),
-                "essential_costs": {"status": "unknown"}},
-            "operational_impact": "unknown"}
-
-
 def _stated_reason(request: BudgetRequest, raw: dict[int, tuple[Decimal, str, int]],
                    page_blocks: Callable[[int], list[dict[str, Any]]] | None,
-                   chunk_for_block: Callable[[str], str | None] | None) -> tuple[StatedReason, str] | None:
+                   chunk_for_block: Callable[[str], str | None] | None) -> tuple[StatedReason, list[str]] | None:
     """Find the reason on the pages of the cited values; keep it only if a chunk can cite its block."""
     if page_blocks is None or chunk_for_block is None or set(raw) != set(request.years):
         return None
@@ -491,8 +541,10 @@ def _stated_reason(request: BudgetRequest, raw: dict[int, tuple[Decimal, str, in
     pages = dict.fromkeys(page for _, _, page in raw.values() if page)
     blocks = [block for page in pages for block in page_blocks(page)]
     stated = find_stated_reason(blocks, request.metric, earlier, later)
-    chunk_id = chunk_for_block(stated.block_id) if stated else None
-    return (stated, chunk_id) if stated and chunk_id else None
+    if not stated:
+        return None
+    chunks = [chunk_for_block(part.block_id) for part in stated.parts or (stated,)]
+    return (stated, chunks) if all(chunks) else None
 
 
 def _cite(citations: list[Citation], stated: StatedReason, chunk_id: str, document_key: str, version: str) -> int:
@@ -583,14 +635,22 @@ def augment(result: dict[str, Any], view: dict[str, Any], request: BudgetRequest
     limit = f"{_display(request.limit)}{request.unit} {bound_word}"
     answer.blocks.append(ChecklistBlock(summary=f"차년도 가정 · {limit}", items=items))
     if reason:
-        stated, chunk_id = reason
-        n = _cite(answer.citations, stated, chunk_id, document_key, version)
+        stated, chunk_ids = reason
         word = "증가" if options.change > 0 else "감소"
-        answer.blocks.append(ParagraphBlock(segments=[AnswerSegment(
-            text=f"문서에 적힌 {request.years[1]}년 {word} 사유: ‘{stated.text}’", cite=[n])]))
+        if stated.parts:
+            # 하위 행마다 따로 인용한다. 이어 붙인 글은 원문에 그대로 있는 문장이 아니기 때문이다.
+            segments = [AnswerSegment(text=f"문서에 적힌 {request.years[1]}년 {word} 사유(하위 항목별):", cite=[])]
+            for part, chunk_id in zip(stated.parts, chunk_ids):
+                n = _cite(answer.citations, part, chunk_id, document_key, version)
+                segments.append(AnswerSegment(text=f" {part.label} ‘{part.text}’", cite=[n]))
+            answer.blocks.append(ParagraphBlock(segments=segments))
+        else:
+            n = _cite(answer.citations, stated, chunk_ids[0], document_key, version)
+            answer.blocks.append(ParagraphBlock(segments=[AnswerSegment(
+                text=f"문서에 적힌 {request.years[1]}년 {word} 사유: ‘{stated.text}’", cite=[n])]))
 
     # 2026-12-09부터 확인할 정보는 규칙(rule_choice)이 정한다. Zoro-1은 LLM 라벨 대비 단순 규칙보다 낫지 않았다
-    # (docs/zoro-pilot-implementation.md). decide()와 모델 경로는 오프라인 평가 스크립트용으로만 남긴다.
+    # (docs/zoro-pilot-implementation.md). 모델 경로는 오프라인 평가용 scripts/zoro_decide.py로 옮겼다.
     # 확인할 정보 후보는 규칙이 정하고 모두 함께 보여 준다. 하나만 고르는 규칙은 2026-12-09 검증 세트에서
     # 합격선에 못 미쳤다(docs/zoro-labels-heldout/RESULTS.md). rule_choice()는 목록의 순서에만 쓴다.
     order = rule_order(options)

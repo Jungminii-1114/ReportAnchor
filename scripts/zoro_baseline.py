@@ -25,11 +25,12 @@ from decimal import Decimal
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT), str(ROOT / "prototype" / "backend")]
+sys.path[:0] = [str(ROOT), str(ROOT / "prototype" / "backend"), str(ROOT / "scripts")]
 
 from rag.llm.zoro import MAX_STATE_TOKENS, ZoroClient, ZoroError  # noqa: E402
 from reportanchor import decision_support as ds  # noqa: E402
-from vlm.reportanchor_pipeline.zoro_shadow import FILENAME, TABLE_FLAGS, evaluate  # noqa: E402
+import zoro_decide as zd  # noqa: E402
+from zoro_shadow import FILENAME, TABLE_FLAGS, evaluate  # noqa: E402
 
 # KISTEP 2025 사업계획서 p.109, 코드와 원문 인용으로 확인된 값(백만원)
 AMOUNTS = {2024: Decimal("4532"), 2025: Decimal("4566")}
@@ -58,12 +59,12 @@ def decision_cases(client: ZoroClient, repeats: int, reason: ds.StatedReason | N
         options = ds.candidates(AMOUNTS, request, reason)
         allowed = options.allowed
         eligible = [s["id"] for s in options.scenarios if s["eligible"]]
-        state = ds.model_state(request, options)
+        state = zd.model_state(request, options)
         runs = []
         for _ in range(1 if len(allowed) <= 1 else repeats):  # 후보가 하나면 모델을 부르지 않는다
             started = time.perf_counter()
             try:
-                decision = ds.decide(client, state, allowed)
+                decision = zd.decide(client, state, allowed)
                 runs.append({"action": decision.action, "decided_by": decision.decided_by,
                              "probabilities": decision.probabilities, "input_tokens": decision.input_tokens,
                              "low_confidence": decision.low_confidence,
@@ -157,7 +158,7 @@ def markdown(report: dict) -> str:
         f"- 문서 문맥: 변동 사유 " + (f"‘{d['change_reason']}’ (p.109)" if d.get("change_reason") else "미사용"),
         f"- 제약 위반 {d['violations']} · 반복 간 불일치 {d['unstable']}",
         f"- 모델 호출 사례 {d['model_calls']}/{len(d['cases'])}(나머지는 후보 1개라 코드 규칙으로 결정) · "
-        f"약한 판단 {d['low_confidence']} (최고 확률 < {ds.LOW_CONFIDENCE_TOP} 또는 1·2위 차 < {ds.LOW_CONFIDENCE_MARGIN})",
+        f"약한 판단 {d['low_confidence']} (최고 확률 < {zd.LOW_CONFIDENCE_TOP} 또는 1·2위 차 < {zd.LOW_CONFIDENCE_MARGIN})",
         f"- 지연(왕복, 모델 호출만) p50 {d['latency_ms']['p50']} ms · p95 {d['latency_ms']['p95']} ms · n={d['latency_ms']['n']}", "",
         "| 조건 | 통과 가정 | 초점 | 후보 | 결정 | 선택 | 확률 | 약한 판단 | 입력 토큰 |",
         "|---|---|---|---|---|---|---|---|---|",

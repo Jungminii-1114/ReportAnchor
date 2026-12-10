@@ -90,7 +90,7 @@ class ClaimVerificationWorkflow:
         if context.status == "error":
             return ClaimReviewFinding(claim_id, statement, None, "원문 근거 조회를 완료하지 못했습니다.",
                                       error_stage="N-02")
-        items = [item for item in context.data.evidence_items if not item.review_required]
+        items = [item for item in context.data.evidence_items if not (item.review_required or item.search_only)]
         if not items:
             return ClaimReviewFinding(claim_id, statement, Verdict.INSUFFICIENT,
                                        "선택한 문서에서 주장과 대조할 근거를 확보하지 못했습니다.")

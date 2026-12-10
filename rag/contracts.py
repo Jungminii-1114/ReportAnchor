@@ -19,6 +19,20 @@ from enum import Enum
 NodeStatus = Literal["success", "partial", "error"]
 StepStatus = Literal["success", "failed", "skipped"]
 
+# table-figure-v1 추출기가 기존 PyMuPDF 본문 옆에 덧붙이는 블록·청크 표시.
+# 본문을 대체하지 않으므로 본문 직접 읽기(T-05 등)와 쪽 확장에서는 제외한다.
+TABLE_FIGURE_LAYER = "table_figure"
+
+
+def is_table_figure_layer(row) -> bool:
+    """table-figure-v1이 만든 파생 블록·청크인지 확인한다."""
+    return isinstance(row, dict) and row.get("layer") == TABLE_FIGURE_LAYER
+
+
+def is_search_only(row) -> bool:
+    """검색 전용(그림 설명 등) 블록·청크인지 확인한다. 수치 근거로 쓰지 않는다."""
+    return isinstance(row, dict) and row.get("search_only") is True
+
 @dataclass
 class DocumentRef:
     document_id: str
@@ -170,6 +184,8 @@ class EvidenceItem:
     # OCR·VLM으로 읽은 미검증 추출이 섞인 근거. 값은 인용할 수 있지만 원문 확인이 필요하다.
     review_required: bool = False
     human_review: dict | None = None
+    # 검색 전용 청크(그림 설명 등). 승인과 관계없이 수치 근거로 확정하지 않는다.
+    search_only: bool = False
 
 
 @dataclass
@@ -570,6 +586,8 @@ class TargetExtraction:
     evidence_refs: list[str] = field(default_factory=list)
     anchors: dict[str, ComparisonAnchor] = field(default_factory=dict)
     issue_reasons: list[ComparisonIssue] = field(default_factory=list)
+    # 표의 한 행(마크다운 행 또는 정확한 표 칸)에서 읽은 값인지. 같은 행 두 값의 기준 판단에 쓴다(이슈 #59).
+    table_row: bool = False
 
 
 @dataclass(frozen=True)
@@ -594,6 +612,8 @@ class ComparabilityReport:
     conversion_plan: ConversionPlan | None = None
     incomparability_reasons: list[ComparisonIssue] = field(default_factory=list)
     insufficiency_reasons: list[ComparisonIssue] = field(default_factory=list)
+    # 비교를 막지 않는 기준 메모. 예: 같은 표 같은 행이라 표 기준으로 비교함(SAME_TABLE_ROW_BASIS).
+    basis_notes: list[ComparisonIssue] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

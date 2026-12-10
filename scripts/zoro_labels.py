@@ -24,10 +24,11 @@ from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT), str(ROOT / "prototype" / "backend")]
+sys.path[:0] = [str(ROOT), str(ROOT / "prototype" / "backend"), str(ROOT / "scripts")]
 
 from rag.llm.zoro import ZoroClient, ZoroError  # noqa: E402
 from reportanchor import decision_support as ds  # noqa: E402
+import zoro_decide as zd  # noqa: E402
 
 UNIT = "백만원"
 YEARS = (2024, 2025)
@@ -261,7 +262,7 @@ def measure(out: Path) -> None:
         # 시트와 같은 후보 순서로 보낸다(모델 입력 순서도 사례마다 섞인다).
         ordered = {info: options.allowed[info] for info in case["letters"].values()}
         try:
-            decision = ds.decide(client, ds.model_state(request_for(case), options), ordered)
+            decision = zd.decide(client, zd.model_state(request_for(case), options), ordered)
             results[case["case_id"]] = {"action": decision.action, "probabilities": decision.probabilities,
                                         "low_confidence": decision.low_confidence,
                                         "violation": decision.action not in ordered}

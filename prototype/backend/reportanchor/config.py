@@ -31,6 +31,12 @@ def is_cloud_model(model: str) -> bool:
     return tag == "cloud" or tag.endswith("-cloud")
 
 
+
+def _env(name: str, legacy: str) -> str:
+    """새 이름을 먼저 보고, 없으면 옛 이름을 읽는다."""
+    value = os.environ.get(name)
+    return (value if value is not None else os.environ.get(legacy, "")).strip()
+
 @dataclass
 class Settings:
     data_dir: Path = field(default_factory=lambda: BACKEND_DIR / ".data")
@@ -62,7 +68,7 @@ class Settings:
         )
         data_dir = os.environ.get("REPORTANCHOR_DATA_DIR")
         extractor = os.environ.get("REPORTANCHOR_PDF_EXTRACTOR", "auto").strip().lower()
-        ingest_timeout = 900 if extractor == "vlm" else 180
+        ingest_timeout = 900 if extractor in ("vlm", "table-figure") else 180
         return cls(
             data_dir=Path(data_dir) if data_dir else BACKEND_DIR / ".data",
             port=int(os.environ.get("REPORTANCHOR_PORT", "8765")),
@@ -77,9 +83,11 @@ class Settings:
             ingest_timeout=int(os.environ.get("REPORTANCHOR_INGEST_TIMEOUT", str(ingest_timeout))),
             local_model=(os.environ.get("REPORTANCHOR_OLLAMA_MODEL") or "").strip() or None,
             llm_think=os.environ.get("REPORTANCHOR_OLLAMA_THINK", "").strip().lower() in ("1", "true"),
-            zoro_budget_pilot=os.environ.get("REPORTANCHOR_ZORO_BUDGET_PILOT", "").strip().lower() in ("1", "true"),
+            # 예산 파일럿은 코드 규칙만 쓴다(Zoro-1 서버 불필요). 옛 REPORTANCHOR_ZORO_* 이름도 당분간 받는다.
+            zoro_budget_pilot=_env("REPORTANCHOR_BUDGET_PILOT", "REPORTANCHOR_ZORO_BUDGET_PILOT").lower() in ("1", "true"),
             zoro_public_pdf_shas=frozenset(
-                sha.strip().lower() for sha in os.environ.get("REPORTANCHOR_ZORO_PUBLIC_PDF_SHAS", "").split(",")
+                sha.strip().lower()
+                for sha in _env("REPORTANCHOR_BUDGET_PILOT_PDF_SHAS", "REPORTANCHOR_ZORO_PUBLIC_PDF_SHAS").split(",")
                 if sha.strip()
             ),
             context_turns=int(os.environ.get("REPORTANCHOR_CONTEXT_TURNS", "8")),
