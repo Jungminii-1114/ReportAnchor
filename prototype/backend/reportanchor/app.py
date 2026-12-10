@@ -23,7 +23,8 @@ from . import VERSION
 from .config import DEV_UI_ORIGINS, MAX_UPLOAD_BYTES, Settings
 from .llm import ModelError, ModelManager
 from .public_view import MAX_CITATION_BLOCKS
-from .rag_adapter import MAX_ENGINE_TOP_K, RagAdapter, chunk_bboxes, chunk_detail, page_text, render_page_png
+from .rag_adapter import (MAX_ENGINE_TOP_K, RagAdapter, chunk_bboxes, chunk_detail, page_text, render_page_png,
+                          render_region_png)
 from .credentials import CredentialError
 from .store import Store
 
@@ -313,6 +314,31 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
             focus = min(1.0, max(0.0, first_y / layout["height"]))
             headers["X-ReportAnchor-Page-Focus"] = f"{focus:.6f}"
         return Response(png, media_type="image/png", headers=headers)
+
+    @app.get("/api/documents/{document_id}/pages/{page}/region")
+    def get_page_region(
+        document_id: str,
+        page: int,
+        chunk_id: str,
+        scale: float = Query(default=2.0, ge=0.5, le=4.0),
+    ) -> Response:
+        """이슈 #57: 인용한 청크가 이 쪽에서 차지하는 원본 영역만 잘라 보여 준다."""
+        demo = _demo_or_404(document_id)
+        if not 1 <= page <= rag.document_map()[document_id]["page_count"]:
+            raise HTTPException(404, "페이지를 찾을 수 없습니다.")
+        if not demo.pdf or not demo.pdf.is_file():
+            raise HTTPException(404, "원본 PDF가 없습니다.")
+        chunk = demo.lookup.get(chunk_id)
+        if chunk is None:
+            raise HTTPException(404, "청크를 찾을 수 없습니다.")
+        bboxes = chunk_bboxes(demo, chunk, page)
+        if not bboxes:
+            raise HTTPException(404, "이 쪽에서 인용 영역을 찾지 못했습니다.")
+        try:
+            png = render_region_png(demo.pdf, page, bboxes, scale)
+        except ValueError:
+            raise HTTPException(404, "이 쪽에서 인용 영역을 찾지 못했습니다.") from None
+        return Response(png, media_type="image/png", headers={"Cache-Control": "private, max-age=300"})
 
     @app.get("/api/documents/{document_id}/pages/{page}/text")
     def get_page_text(document_id: str, page: int) -> dict[str, Any]:

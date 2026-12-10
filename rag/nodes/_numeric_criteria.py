@@ -143,6 +143,7 @@ def _parse(condition: CriterionCondition, criterion: Criterion):
 
 
 def _actual_values(year, metric, unit, items: list[EvidenceItem]):
+    items = [item for item in items if not item.search_only]
     dimension = _UNITS[unit][0]
     values = {}
 

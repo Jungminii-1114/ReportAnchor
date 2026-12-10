@@ -1,4 +1,8 @@
-"""Record Zoro-1 review suggestions against a saved NW extraction."""
+"""Record Zoro-1 review suggestions against a saved NW extraction (offline evaluation only).
+
+2026-12-10: NW 파이프라인의 섀도 검토 옵션(--zoro-shadow-public-sha256)은 실제로 쓰인 적이 없어 지웠다.
+저장된 NW 결과에 대해 이 스크립트를 직접 실행하는 오프라인 평가(zoro_baseline)만 남긴다.
+"""
 from __future__ import annotations
 
 import argparse
@@ -10,8 +14,8 @@ from pathlib import Path
 import sys
 import time
 
-if str(Path(__file__).resolve().parents[2]) not in sys.path:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+if str(Path(__file__).resolve().parents[1]) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import struct
 

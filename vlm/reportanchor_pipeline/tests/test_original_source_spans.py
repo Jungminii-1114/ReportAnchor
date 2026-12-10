@@ -153,7 +153,8 @@ class OriginalSpans(unittest.TestCase):
         chunks,blocks,report,_,_=self.prepare([record('source',json.dumps(data),'table')])
         c=chunks[0];fact=c['table_context']['cells'][0]
         self.assertLess(len(c['text']),4000)
-        self.assertEqual(fact['column_header_path'],['2025년'])
+        self.assertEqual(fact['display_column_header_path'],['2025년'])
+        self.assertEqual(fact['column_header_path'],['2025\\ub144'])
         header=fact['column_header_sources'][0]['source_span']
         self.assertLess(header['start_char'],c['source_spans'][0]['start_char'])
         self.assertEqual(self.run_node(chunks,blocks).status,'success')

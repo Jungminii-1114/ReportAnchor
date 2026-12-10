@@ -11,7 +11,7 @@ import threading
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from ollama_fake import API_KEY, BASE, N10_T01, SUPPORTED_CLAIM, FakeOllama, make_pdf, run_query, wait_job
+from ollama_fake import API_KEY, BASE, N10_T01, PAGES, SUPPORTED_CLAIM, FakeOllama, make_pdf, run_query, wait_job
 
 from reportanchor.app import create_app
 from reportanchor.config import Settings
@@ -627,6 +627,24 @@ def test_engine_unconfirmed_codes_map_to_fixed_public_codes():
                      ("c4", "insufficient"), ("c5", "verification_failed")]
     assert all(item["reason"] == UNCONFIRMED_REASONS[item["reason_code"]] for item in view["unconfirmed"])
     assert [n.code for n in view["answer"].notices] == ["claims_excluded", "scope_limited"]
+
+
+def test_differing_values_notice_keeps_both_claims_public():
+    from reportanchor.public_view import DIFFERING_VALUES_NOTICE, project_t01
+
+    docs = {"d_1": {"document_id": "d_1", "title": "문서", "document_version": "v1", "page_count": 3}}
+    source = {"chunk_id": "ch1", "document_key": "d_1", "pages": [2], "text": "경상운영비 본예산 4,566 추경 4,700",
+              "source_spans": [{"block_id": "b1", "text": "경상운영비 본예산 4,566 추경 4,700"}]}
+    claims = [{"claim_id": cid, "claim_text": text, "evidence_refs": ["ch1"], "sources": []}
+              for cid, text in (("c1", "2025년 경상운영비는 4,566백만원(본예산)이에요."),
+                                ("c2", "2025년 경상운영비는 추경 기준 4,700백만원이에요."))]
+    item = {"origin": "T-01", "reason_code": "differing_values", "reason": "x", "claim_id": None,
+            "claim_text": None, "evidence_refs": []}
+    view = project_t01({"workflow_result": {"status": "success", "verified_claims": claims,
+                                            "unconfirmed_items": [item]}, "sources": [source]}, docs)
+    assert view["unconfirmed"] == [] and view["status"] == "complete"
+    assert [c["claim_id"] for c in view["verified"]] == ["c1", "c2"]
+    assert [(n.code, n.text) for n in view["answer"].notices] == [("differing_values", DIFFERING_VALUES_NOTICE)]
     assert "카나리아" not in json.dumps(view["unconfirmed"], ensure_ascii=False)
     assert "카나리아" not in view["answer"].model_dump_json()
 
@@ -665,15 +683,38 @@ def test_n10_summary_scope(env, question, scope, route):
         assert node_ids(art) == ["N-10", "T-01", "N-11"]
 
 
-def test_n10_identifies_multiple_document_tasks_without_running_them(env):
-    reply = {**N10_T01, "route": "needs_clarification", "summary_scope": "whole",
-             "requested_tools": ["T-05", "T-03"]}
+def test_n10_runs_multiple_document_tasks_in_the_requested_order(env):
+    """이슈 #59: 문서 작업 두 개를 한 번에 요청하면 되묻지 않고 차례로 실행해 결과를 함께 보여 준다."""
+    reply = {**N10_T01, "route": "T-05", "summary_scope": "whole", "requested_tools": ["T-05", "T-03"]}
     question = "자료 전반의 목적과 구성도 알려주고 2024년과 2025년 경상운영비 차이도 계산해줘."
     review, calls, art = n10_case(env, reply, question, [env["doc_id"]], "req_summary_and_comparison")
-    assert review["thread_status"] == "clarification"
-    assert "문서 전체 요약" in review["summary_text"] and "정량 비교" in review["summary_text"]
-    assert node_ids(art) == ["N-10", "N-11"] and art["n10"]["guard"] == "multiple_tools"
-    assert len(calls) == 1
+    assert art["n10"]["guard"] == "sequential_tools" and art["n10"]["requested_tools"] == ["T-05", "T-03"]
+    assert node_ids(art) == ["N-10", "T-05", "T-03", "N-11"]
+    blocks = review["answer"]["blocks"]
+    headings = [b["segments"][0]["text"] for b in blocks if b["type"] == "paragraph" and b["segments"][0]["text"].startswith("[")]
+    assert headings == ["[문서 전체 요약]", "[정량 비교]"]
+    kinds = [b["type"] for b in blocks]
+    assert kinds.index("document_summary") < kinds.index("paragraph", 1)
+    numbers = [c["n"] for c in review["answer"]["citations"]]
+    assert numbers == list(range(1, len(numbers) + 1))
+    cited = {n for b in blocks for n in json.loads(json.dumps(b)).get("cite", [])}
+    assert cited <= set(numbers)
+    assert review["summary_text"].startswith("문서 전체 요약: ") and "정량 비교: " in review["summary_text"]
+
+
+@pytest.mark.parametrize(("tools", "doc_count", "guard"), [
+    (["T-05", "T-03"], 1, "sequential_tools"),
+    (["T-01", "T-02", "T-03"], 1, "sequential_tools"),
+    (["T-01", "T-04"], 1, "multiple_tools"),          # 주장 검증은 검증할 문장을 따로 받아야 한다
+    (["T-01", "T-02", "T-03", "T-05"], 1, "multiple_tools"),
+    (["T-05", "T-03"], 0, "tool_without_document"),
+])
+def test_n10_sequences_only_tasks_that_can_run_one_after_another(tools, doc_count, guard):
+    from reportanchor.router import interpret
+
+    decision = interpret({**N10_T01, "route": tools[0], "requested_tools": tools}, "여러 작업 요청", doc_count)
+    assert decision.guard == guard
+    assert decision.route == (tools[0] if guard == "sequential_tools" else "needs_clarification")
 
 
 def test_t05_keeps_document_coverage_and_late_page_citations_separate(env):
@@ -841,3 +882,64 @@ def test_static_serving_never_exposes_data_dir(tmp_path):
 def c_text(client: TestClient, path: str) -> str | None:
     r = client.get(path)
     return None if r.status_code == 404 else r.text
+
+
+
+# ---------------------------------------------------------------- 이슈 #56·#57: 원본 영역 이미지와 판독 배지
+def test_citation_flags_follow_the_source_kind():
+    from reportanchor.public_view import CitationRegistry, evidence_index
+
+    docs = {"d1": {"title": "t", "document_version": "v"}}
+    base = {"document_key": "d1", "pages": [3], "text": "경상운영비 4,566", "source_spans": [{"block_id": "b1"}]}
+    sources = [{**base, "chunk_id": "native"},
+               {**base, "chunk_id": "table", "visual_region": True},
+               {**base, "chunk_id": "scan", "visual_region": True, "image_reading": True, "review_required": True}]
+    registry = CitationRegistry(evidence_index(sources, docs), docs)
+    registry.numbers(["native", "table", "scan"])
+    flags = {c.chunk_id: (c.region_image, c.image_reading) for c in registry.citations()}
+    assert flags == {"native": (False, False), "table": (True, False), "scan": (True, True)}
+
+
+def test_region_endpoint_crops_the_cited_chunk(env):
+    cloud(env)
+    review = run_query(env["client"], question="2024년 경상운영비", document_ids=[env["doc_id"]])
+    citation = review["answer"]["citations"][0]
+    base = f"/api/documents/{env['doc_id']}/pages/{citation['page']}"
+    region = env["client"].get(f"{base}/region", params={"chunk_id": citation["chunk_id"]})
+    page = env["client"].get(base)
+    assert region.status_code == 200 and region.headers["content-type"] == "image/png"
+    assert len(region.content) < len(page.content)
+    assert env["client"].get(f"{base}/region", params={"chunk_id": "nope"}).status_code == 404
+    assert env["client"].get(f"/api/documents/{env['doc_id']}/pages/999/region",
+                             params={"chunk_id": citation["chunk_id"]}).status_code == 404
+
+
+def test_comparison_across_two_pdfs_reads_each_year_from_its_own_document(tmp_path):
+    """이슈 #59: 제목 연도가 다른 PDF 두 개를 고르면 문서 하나를 다시 고르라고 하지 않고 연도별로 값을 찾는다."""
+    fake = FakeOllama()
+    settings = Settings(data_dir=tmp_path / "data", frontend_dist=tmp_path / "no-dist", port=8765, api_key=API_KEY,
+                        allow_cloud=True, autodetect_model=False)
+    app = create_app(settings, ollama_transport=httpx.MockTransport(fake))
+    with TestClient(app, base_url=BASE) as client:
+        ids = {}
+        for year, first in ((2024, PAGES[0]), (2025, PAGES[1])):
+            pdf = make_pdf((first, f"{year}년 기관 운영 개요", "정책 사업 계획 및 지침"))
+            r = client.post("/api/documents/upload", files={"file": (f"{year} 결산보고서.pdf", pdf, "application/pdf")})
+            job = wait_job(client, r.json()["job_id"])
+            assert job["status"] == "completed", job
+            ids[year] = job["result"]["document_id"]
+        assert client.post("/api/model", json={"provider": "cloud", "model": "deepseek-v4.1-flash"}).status_code == 200
+        fake.n10 = {"route": "T-03", "summary_scope": "none", "chat_reply": None, "reason": "수치 비교"}
+        review = run_query(client, question="2024년과 2025년 경상운영비 차이를 알려줘",
+                           document_ids=[ids[2024], ids[2025]], request_ref="req_two_pdf_comparison")
+        assert review["route"] == "T-03" and review["thread_status"] != "clarification", review["summary_text"]
+        block = review["answer"]["blocks"][0]
+        assert block["type"] == "comparison", (review["summary_text"], review["thread_status"], review["answer"])
+        cited = {(c["document_id"], c["page"]) for c in review["answer"]["citations"]}
+        assert cited == {(ids[2024], 1), (ids[2025], 1)}
+        assert review.get("comparison_memory") is None
+
+        fake.n10 = {"route": "T-03", "summary_scope": "none", "chat_reply": None, "reason": "수치 비교"}
+        same = run_query(client, question="2023년과 2025년 경상운영비 차이를 알려줘",
+                         document_ids=[ids[2024], ids[2025]], request_ref="req_two_pdf_unpaired")
+        assert same["thread_status"] in ("clarification", "unsupported", "insufficient")

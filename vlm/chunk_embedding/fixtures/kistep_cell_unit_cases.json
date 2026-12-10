@@ -1,0 +1,208 @@
+{
+  "schema_version": "table-context-regression/2",
+  "pdf_sha256": "0530d100e08517b60bb2acb9504d7ead70107f0c23a586738fb37e2191d1add8",
+  "page_numbering": "PDF viewer, 1-based",
+  "cases": [
+    {
+      "page": 109,
+      "row": "경상운영비",
+      "column": "24",
+      "value": "4,532",
+      "unit": "백만원"
+    },
+    {
+      "page": 109,
+      "row": "경상운영비",
+      "column": "25",
+      "value": "4,566",
+      "unit": "백만원"
+    },
+    {
+      "page": 109,
+      "row": "출연금",
+      "column": "24",
+      "value": "2,607",
+      "unit": "백만원"
+    },
+    {
+      "page": 109,
+      "row": "출연금",
+      "column": "25",
+      "value": "2,638",
+      "unit": "백만원"
+    },
+    {
+      "page": 109,
+      "row": "수탁사업",
+      "column": "24",
+      "value": "1,865",
+      "unit": "백만원"
+    },
+    {
+      "page": 109,
+      "row": "수탁사업",
+      "column": "25",
+      "value": "1,889",
+      "unit": "백만원"
+    },
+    {
+      "page": 109,
+      "row": "기타수입",
+      "column": "24",
+      "value": "60",
+      "unit": "백만원"
+    },
+    {
+      "page": 109,
+      "row": "기타수입",
+      "column": "25",
+      "value": "39",
+      "unit": "백만원"
+    },
+    {
+      "page": 111,
+      "row": "정부출연금",
+      "column": "24",
+      "value": "32,757",
+      "unit": "백만원"
+    },
+    {
+      "page": 111,
+      "row": "정부출연금",
+      "column": "25",
+      "value": "33,372",
+      "unit": "백만원"
+    },
+    {
+      "page": 112,
+      "row": "정부출연금",
+      "column": "24",
+      "value": "8,544",
+      "unit": "백만원"
+    },
+    {
+      "page": 112,
+      "row": "정부출연금",
+      "column": "25",
+      "value": "8,473",
+      "unit": "백만원"
+    },
+    {
+      "page": 114,
+      "row": "경상운영비",
+      "column": "2025",
+      "value": "2,638",
+      "unit": "백만원",
+      "panel": "수입"
+    },
+    {
+      "page": 114,
+      "row": "경상운영비",
+      "column": "2025",
+      "value": "4,566",
+      "unit": "백만원",
+      "panel": "지출"
+    },
+    {
+      "page": 115,
+      "row": "연구사업수익",
+      "column": "2024",
+      "value": "67,687",
+      "unit": "백만원"
+    },
+    {
+      "page": 115,
+      "row": "연구사업수익",
+      "column": "2025",
+      "value": "72,115",
+      "unit": "백만원"
+    }
+  ],
+  "cell_unit_cases": [
+    {
+      "page": 104,
+      "row": "기타 정부수탁사업",
+      "column": "인원",
+      "value": "14",
+      "unit": "명"
+    },
+    {
+      "page": 104,
+      "row": "기타 정부수탁사업",
+      "column": "비율",
+      "value": "25%",
+      "unit": "%"
+    },
+    {
+      "page": 104,
+      "row": "합계",
+      "column": "인원",
+      "value": "58",
+      "unit": "명"
+    },
+    {
+      "page": 104,
+      "row": "합계",
+      "column": "비율",
+      "value": "100%",
+      "unit": "%"
+    },
+    {
+      "page": 117,
+      "row": "합계",
+      "column": "24년 예산",
+      "value": "32,757",
+      "unit": "백만원"
+    },
+    {
+      "page": 117,
+      "row": "합계",
+      "column": "25년 예산",
+      "value": "33,372",
+      "unit": "백만원"
+    },
+    {
+      "page": 117,
+      "row": "합계",
+      "column": "(B-A)",
+      "value": "615",
+      "unit": "백만원"
+    },
+    {
+      "page": 117,
+      "row": "합계",
+      "column": "%",
+      "value": "1.9",
+      "unit": "%"
+    },
+    {
+      "page": 117,
+      "row": "경상비",
+      "column": "24년 예산",
+      "value": "2,607",
+      "unit": "백만원"
+    },
+    {
+      "page": 117,
+      "row": "경상비",
+      "column": "25년 예산",
+      "value": "2,638",
+      "unit": "백만원"
+    },
+    {
+      "page": 117,
+      "row": "경상비",
+      "column": "(B-A)",
+      "value": "31",
+      "unit": "백만원"
+    },
+    {
+      "page": 117,
+      "row": "경상비",
+      "column": "%",
+      "value": "1.2",
+      "unit": "%"
+    }
+  ],
+  "description": "Original 16 shared cases plus 12 per-cell unit cases on PDF pages 104 and 117."
+}

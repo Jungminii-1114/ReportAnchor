@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import argparse
 from copy import deepcopy
-from dataclasses import asdict, is_dataclass
+from dataclasses import asdict, is_dataclass, replace
 import json
 import os
 from pathlib import Path
@@ -31,7 +31,7 @@ from rag.nodes.structure_criteria import StructureCriteriaNode
 from rag.nodes.evaluate_criterion import EvaluateCriterionNode, claim_id_for, grounding_draft_claim
 from rag.nodes.get_source_context import build_chunk_lookup, get_source_context, load_block_lookup
 from rag.nodes.retrieve_evidence import retrieve_evidence
-from rag.nodes.verify_grounding import VerifyGroundingNode
+from rag.nodes.verify_grounding import VerifyGroundingNode, evidence_withhold_reason, verifiable_evidence
 from rag.retrieval.bm25 import BM25Retriever, answer_chunks, load_chunks
 from rag.workflows.document_qa import _checked, _error_from
 
@@ -155,6 +155,30 @@ class CriteriaReviewWorkflow:
             except (TypeError, ValueError, AttributeError): r = _contract_failure()
         return {"n05": r}
 
+    CONDITION_HITS = 2  # 조건마다 더 가져올 후보 수
+
+    def _add_condition_hits(self, r, t, c):
+        """이슈 #59: 조건이 여러 개면 조건 문장으로도 검색해, 기준 문장 검색에서 빠진 조건의 근거를 보탠다.
+
+        기준 문장 검색 결과를 앞에 두고, 조건별 상위 후보 가운데 아직 없는 것만 뒤에 붙인다(순위는 다시 매긴다).
+        조건 검색이 실패하면 기준 문장 검색 결과만 쓴다.
+        """
+        merged = list(r.data.candidates)
+        seen = {candidate.chunk_id for candidate in merged}
+        for condition in c.conditions:
+            extra = retrieve_evidence(RetrievalRequest(t.request_ref, condition.text, t.document_scope,
+                                                       t.retrieval_profile), self.retriever, top_k=self.CONDITION_HITS)
+            if extra.status == "error" or not isinstance(extra.data, RetrievalCandidates):
+                continue
+            for candidate in extra.data.candidates:
+                if candidate.chunk_id not in seen:
+                    seen.add(candidate.chunk_id)
+                    merged.append(candidate)
+        if len(merged) == len(r.data.candidates):
+            return r
+        ranked = [replace(candidate, rank=rank) for rank, candidate in enumerate(merged, 1)]
+        return replace(r, data=replace(r.data, candidates=ranked))
+
     def _criterion(self, state):
         return state["n05"].data.criteria[state["index"]]
 
@@ -162,6 +186,8 @@ class CriteriaReviewWorkflow:
         t, c = state["task"], self._criterion(state)
         r = _checked(retrieve_evidence(RetrievalRequest(t.request_ref, c.original_text, t.document_scope,
             t.retrieval_profile), self.retriever, top_k=self.top_k), RetrievalCandidates, t.request_ref)
+        if r.status != "error" and len(c.conditions) > 1:
+            r = self._add_condition_hits(r, t, c)
         if r.status != "error":
             try:
                 allowed = {(d.document_id, d.document_version) for d in t.document_scope}; ids = set()
@@ -255,13 +281,16 @@ class CriteriaReviewWorkflow:
             if finding.verdict == CriterionVerdict.UNDETERMINED:
                 continue
             evidence = [items[ref] for ref in finding.evidence_refs]
+            if reason := evidence_withhold_reason(evidence):
+                checks.append(ClaimVerification(finding.claim_id, Verdict.INSUFFICIENT,
+                    reason, list(finding.evidence_refs)))
+                continue
+            evidence = verifiable_evidence(evidence)
             comparison = compare_condition(criterion, conditions[finding.condition_id], evidence)
             anchors = all(
                 items[q.chunk_id].context_text[q.context_start:q.context_end] == q.text for q in finding.quotes
             )
-            if any(item.review_required for item in evidence):
-                verdict, reason = Verdict.INSUFFICIENT, "미검증 추출을 원문 이미지에서 대조해야 합니다."
-            elif not comparison or not anchors or not finding.quotes or comparison.fact != finding.claim_text:
+            if not comparison or not anchors or not finding.quotes or comparison.fact != finding.claim_text:
                 verdict, reason = Verdict.INSUFFICIENT, "원문 위치·연도·값을 다시 연결하지 못했습니다."
             elif comparison.verdict == finding.verdict:
                 verdict, reason = Verdict.SUPPORTED, comparison.reason
@@ -287,8 +316,8 @@ class CriteriaReviewWorkflow:
     def _confirm(criterion, condition, proposal, check, items):
         """모델 판정을 확정하기 전에 수치와 사실 문장을 코드로 확인한다. 판정을 바꾸지 않고 보류만 한다."""
         hold = CriterionVerdict.UNDETERMINED
-        if any(item.review_required for item in items):
-            return hold, None, "미검증 추출을 원문 이미지에서 대조해야 합니다."
+        if reason := evidence_withhold_reason(items):
+            return hold, None, reason
         restated = restates_requirement(proposal.claim_text, criterion, condition)
         numeric = compare_condition(criterion, condition, items)
         if numeric is None:

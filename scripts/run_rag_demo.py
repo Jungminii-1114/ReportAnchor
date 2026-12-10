@@ -24,7 +24,7 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from rag.contracts import ContextExpansionConfig, DocumentRef, RetrievalRequest
+from rag.contracts import ContextExpansionConfig, DocumentRef, RetrievalRequest, is_table_figure_layer
 from rag.nodes.retrieve_evidence import retrieve_evidence
 from rag.nodes.draft_answer import DraftAnswerNode
 from rag.nodes.get_source_context import (
@@ -32,9 +32,11 @@ from rag.nodes.get_source_context import (
     reconstruct_chunk_text, group_blocks_by_page,
     get_source_context,
 )
-from rag.retrieval.bm25 import BM25Retriever, load_chunks
+from rag.retrieval.bm25 import BM25Retriever, evidence_candidates, is_search_only_chunk, load_chunks
 from rag.retrieval.tokenizer import tokenize, TOKENIZER_VERSION
 from rag.web.workspace import Workspace, MAX_UPLOAD_BYTES
+
+SEARCH_ONLY_LABEL = "[검색 전용 · 미검증] "
 
 
 class Demo:
@@ -124,12 +126,13 @@ class Demo:
         sources = []
         context_result = None
         if result.data:
-            context_result = get_source_context(result.data, self.lookup, self.blocks,
+            evidence = evidence_candidates(result.data, self.lookup, self.blocks)
+            context_result = get_source_context(evidence, self.lookup, self.blocks,
                 document_scope=request.document_scope, config=self.context_config)
             context_by_chunk = {i.chunk_id: i for i in context_result.data.evidence_items} if context_result.data else {}
             for candidate in result.data.candidates:
                 item = context_by_chunk.get(candidate.chunk_id)
-                if item is not None:
+                if item is not None or is_search_only_chunk(self.lookup[candidate.chunk_id], self.blocks):
                     sources.append(self.source_for_candidate(candidate, item, tokens))
         if context_result is not None and context_result.data is not None:
             with self.lock:
@@ -191,18 +194,33 @@ class Demo:
             block = self.blocks[span["block_id"]]
             spans.append({**span, "text": block["text"][span["start_char"]:span["end_char"]],
                           "source_locator": block["source_locator"]})
-        return dict(chunk_id=candidate.chunk_id, rank=candidate.rank,
+        source = dict(chunk_id=candidate.chunk_id, rank=candidate.rank,
             score=candidate.score_metadata.get("bm25_score", 0), document_id=candidate.document_id,
             document_version=candidate.document_version, title=chunk.get("document_title", ""),
             pages=chunk["pdf_pages"], text=text,
             matched_tokens=sorted(set(tokens) & set(tokenize(chunk["search_text"]))),
-            reconstruction_match=True, verification_status=chunk.get("verification_status", "unverified"),
-            review_required=item.review_required, human_review=item.human_review, text_origin=chunk.get("text_origin", "pdf_native_text"),
-            source_spans=spans, context_text=item.context_text, context_source_spans=spans,
-            evidence_refs=[item.chunk_id], context_chunk_ids=[item.chunk_id],
-            context_verification_status=chunk.get("verification_status", "unverified"),
+            reconstruction_match=True, text_origin=chunk.get("text_origin", "pdf_native_text"), source_spans=spans,
             page_block_count=sum(len(self.page_blocks.get((self.doc_id, self.version, page), []))
                                  for page in chunk["pdf_pages"]))
+        if is_search_only_chunk(chunk, self.blocks):
+            display_text = SEARCH_ONLY_LABEL + chunk["search_text"]
+            return dict(source, search_only=True, verification_status="unverified", review_required=True,
+                        visual_region=True, image_reading=True,
+                        human_review=None, text=display_text, context_text=display_text,
+                        context_source_spans=[], evidence_refs=[], context_chunk_ids=[],
+                        context_verification_status="unverified")
+        cited_blocks = [self.blocks[span["block_id"]] for span in chunk["source_spans"]]
+        # 이슈 #57: 표·그림·스캔에서 온 근거는 답변에 원본 영역 이미지를 함께 붙인다. 판독이 확실한지와 관계없다.
+        source["visual_region"] = bool(chunk.get("table_context") or item.review_required or any(
+            is_table_figure_layer(block) or block.get("kind") in ("table", "figure") or block.get("review_required")
+            for block in cited_blocks))
+        # OCR·VLM처럼 이미지를 읽어 만든 글자는 작은 '이미지 판독' 배지로만 구분한다.
+        source["image_reading"] = bool(item.review_required or any(block.get("review_required") for block in cited_blocks))
+        verification = chunk.get("verification_status", "unverified")
+        return dict(source, verification_status=verification, review_required=item.review_required,
+                    human_review=item.human_review, context_text=item.context_text, context_source_spans=spans,
+                    evidence_refs=[item.chunk_id], context_chunk_ids=[item.chunk_id],
+                    context_verification_status=verification)
     @lru_cache(maxsize=24)
     def page(self, page: int):
         """검색 전에도 원본 PDF의 물리 페이지를 볼 수 있다."""
@@ -381,11 +399,11 @@ def main():
     parser.add_argument("--provider", choices=("local", "cloud"), default="local")
     parser.add_argument("--model", help="생략하면 웹의 모델 설정에서 적용할 수 있습니다.")
     parser.add_argument("--timeout", type=float, default=120.0)
-    parser.add_argument("--extractor", choices=("pymupdf", "vlm"), default="pymupdf",
-                        help="업로드 PDF 추출기. vlm은 NW 통합 파이프라인(Docling·OCR·VLM)을 사용")
+    parser.add_argument("--extractor", choices=("pymupdf", "vlm", "table-figure"), default="pymupdf",
+                        help="업로드 PDF 추출기. table-figure는 Docling으로 표·그림 구조를 추출합니다.")
     parser.add_argument("--vlm-arg", action="append", default=[],
                         help="vlm 추출기의 run_pipeline.py 인자. 예: --vlm-arg=--run-ocr")
-    parser.add_argument("--ingest-timeout", type=float, default=180.0, help="업로드 한 건의 추출 제한 시간(초)")
+    parser.add_argument("--ingest-timeout", type=float, help="업로드 한 건의 추출 제한 시간(초)")
     args = parser.parse_args()
     if bool(args.chunks) != bool(args.blocks):
         parser.error("--chunks와 --blocks는 함께 지정하세요.")
@@ -405,8 +423,11 @@ def main():
     print("자료함과 검색 색인을 준비합니다…", flush=True)
     seed = Demo(args.chunks.resolve(), args.blocks.resolve(), args.pdf.resolve() if args.pdf else None,
                 Path(pdf_python) if pdf_python else None, context, generator) if args.chunks and not args.empty else None
+    ingest_timeout = args.ingest_timeout
+    if ingest_timeout is None:
+        ingest_timeout = 900.0 if args.extractor == "table-figure" else 180.0
     workspace = Workspace(args.library_dir, Demo, seed=seed, pdf_python=pdf_python,
-                          extractor=args.extractor, vlm_args=args.vlm_arg, ingest_timeout=args.ingest_timeout,
+                          extractor=args.extractor, vlm_args=args.vlm_arg, ingest_timeout=ingest_timeout,
                           context_config=context, draft_node=generator)
     server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(workspace))
     server.daemon_threads = True

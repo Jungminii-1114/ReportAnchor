@@ -19,6 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from zoro_baseline import AMOUNTS, CASES, ds  # noqa: E402  (also puts the repo on sys.path)
+import zoro_decide as zd  # noqa: E402
 
 from rag.llm.zoro import ZoroClient  # noqa: E402
 
@@ -30,14 +31,14 @@ def run_case(client: ZoroClient, limit, operator) -> dict | None:
     options = ds.candidates(AMOUNTS, request)
     if len(options.allowed) <= 1:
         return None
-    state = ds.model_state(request, options)
+    state = zd.model_state(request, options)
     rows = []
     for order in permutations(options.allowed):
         for naming in ("descriptive", "neutral"):
             ids = list(order) if naming == "descriptive" else list(NEUTRAL[:len(order)])
             back = dict(zip(ids, order))
             sent = {qid: options.allowed[info] for qid, info in zip(ids, order)}
-            choice = client.choose(state, ds.decision_question(state), sent)
+            choice = client.choose(state, zd.decision_question(state), sent)
             rows.append({"order": list(order), "naming": naming, "action": back[choice.action],
                          "position": ids.index(choice.action),
                          "probabilities": {back[k]: v for k, v in choice.probabilities.items()}})
