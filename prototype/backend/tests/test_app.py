@@ -632,14 +632,16 @@ def test_engine_unconfirmed_codes_map_to_fixed_public_codes():
 def test_differing_values_notice_keeps_both_claims_public():
     from reportanchor.public_view import DIFFERING_VALUES_NOTICE, project_t01
 
-    docs = {"d_1": {"title": "문서", "document_version": "v1"}}
-    claims = [{"claim_id": cid, "claim_text": text, "evidence_refs": [], "sources": []}
+    docs = {"d_1": {"document_id": "d_1", "title": "문서", "document_version": "v1", "page_count": 3}}
+    source = {"chunk_id": "ch1", "document_key": "d_1", "pages": [2], "text": "경상운영비 본예산 4,566 추경 4,700",
+              "source_spans": [{"block_id": "b1", "text": "경상운영비 본예산 4,566 추경 4,700"}]}
+    claims = [{"claim_id": cid, "claim_text": text, "evidence_refs": ["ch1"], "sources": []}
               for cid, text in (("c1", "2025년 경상운영비는 4,566백만원(본예산)이에요."),
                                 ("c2", "2025년 경상운영비는 추경 기준 4,700백만원이에요."))]
     item = {"origin": "T-01", "reason_code": "differing_values", "reason": "x", "claim_id": None,
             "claim_text": None, "evidence_refs": []}
     view = project_t01({"workflow_result": {"status": "success", "verified_claims": claims,
-                                            "unconfirmed_items": [item]}, "sources": []}, docs)
+                                            "unconfirmed_items": [item]}, "sources": [source]}, docs)
     assert view["unconfirmed"] == [] and view["status"] == "complete"
     assert [c["claim_id"] for c in view["verified"]] == ["c1", "c2"]
     assert [(n.code, n.text) for n in view["answer"].notices] == [("differing_values", DIFFERING_VALUES_NOTICE)]
