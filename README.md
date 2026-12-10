@@ -101,7 +101,7 @@ Copy-Item .env.example .env
 
 For public-document cloud experiments, set `REPORTANCHOR_ALLOW_CLOUD=1`, then open Settings, enter your Ollama Cloud API key, and select Cloud. The key is verified before it is saved and is kept in the OS credential vault (macOS and Windows). `OLLAMA_API_KEY` in `.env` still works as a fallback when no key is saved in the vault. Startup stays local unless a Cloud profile was explicitly saved and Cloud is allowed.
 
-The decision-support pilot stays off unless you set `REPORTANCHOR_ZORO_BUDGET_PILOT=1` and `REPORTANCHOR_ZORO_PUBLIC_PDF_SHAS`; it no longer needs a Zoro-1 server. The other `REPORTANCHOR_ZORO_*` variables in `.env.example` (server URL, model ID, revision) are for the offline evaluation scripts and the NW shadow review. A local server for Apple Silicon is in [`scripts/zoro_local_server.py`](scripts/zoro_local_server.py); see the [implementation notes](docs/zoro-pilot-implementation.md).
+The decision-support pilot stays off unless you set `REPORTANCHOR_BUDGET_PILOT=1` and `REPORTANCHOR_BUDGET_PILOT_PDF_SHAS` (the older `REPORTANCHOR_ZORO_BUDGET_PILOT` and `REPORTANCHOR_ZORO_PUBLIC_PDF_SHAS` names still work); it uses code rules and needs no Zoro-1 server. The `REPORTANCHOR_ZORO_*` variables in `.env.example` (server URL, model ID, revision) are only for the offline evaluation scripts. A local server for Apple Silicon is in [`scripts/zoro_local_server.py`](scripts/zoro_local_server.py); see the [implementation notes](docs/zoro-pilot-implementation.md).
 
 If you use a local Ollama instance (`http://127.0.0.1:11434`) or search-only mode, you can skip this step and select your model inside the web app's Settings dialog.
 
