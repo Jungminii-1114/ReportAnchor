@@ -161,6 +161,15 @@ def precheck(question: str) -> RouteDecision | None:
     return None
 
 
+def summary_scope(question: str) -> str:
+    """요약 요청의 범위를 코드로만 판단한다: 'partial'(장·절·쪽 한정) · 'whole'(전체·모든 쪽) · 'unscoped' · 'none'."""
+    if not _SUMMARY_RE.search(question):
+        return "none"
+    if _PARTIAL_SCOPE_RE.search(_WHOLE_SCOPE_RE.sub(" ", question)):
+        return "partial"
+    return "whole" if _WHOLE_SCOPE_RE.search(question) else "unscoped"
+
+
 def interpret(resp: dict[str, Any], question: str, doc_count: int, *,
               decision_support: bool = False) -> RouteDecision:
     """AI 출력 검사 + Fail-closed 가드. 형식 위반은 `ModelError`(→ error)로 올린다."""
