@@ -517,3 +517,15 @@ def test_rounding_notice_names_both_figures_and_says_the_amounts_were_used():
                                       "calculation_at_reported_precision": "0.8%"}])
     assert "+0.7% → 0.8%" in text and "원문 금액 기준" in text
     assert reported_rounding_notice([{"matches": True}]) is None
+
+
+def test_table_row_basis_notice_names_only_the_missing_bases():
+    from reportanchor.public_view import table_row_basis_notice
+
+    issues = [{"dimension": "value_nature", "code": "SAME_TABLE_ROW_BASIS"},
+              {"dimension": "aggregation_scope", "code": "SAME_TABLE_ROW_BASIS"},
+              {"dimension": "value", "code": "VALUE_NOT_VERIFIED"}]
+    text = table_row_basis_notice(issues)
+    assert "같은 표의 같은 행" in text and "예산 종류·집계 범위" in text
+    assert "집계 범위가" in table_row_basis_notice(issues[1:]) and "예산 종류" not in table_row_basis_notice(issues[1:])
+    assert table_row_basis_notice(issues[2:]) is None

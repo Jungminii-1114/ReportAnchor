@@ -404,8 +404,13 @@ def withhold_reason(claim_text: str, items: list[EvidenceItem]) -> str | None:
     return None
 
 
-def conflicting_claims(claims: list[tuple[str, str]]) -> set[str]:
-    """같은 항목·연도·단위에 다른 금액을 주장하는 claim_id."""
+def differing_value_claims(claims: list[tuple[str, str]]) -> set[str]:
+    """같은 항목·연도·단위에 서로 다른 금액을 말하는 claim_id.
+
+    이 검사는 원문 대조(N-03)를 통과한 문장에만 쓴다. 예전에는 이런 문장을 모두 숨겼지만, 목표 대 실적,
+    본예산 대 추경, 연결 대 별도처럼 기준이 다른 값은 어느 문서에서나 함께 나온다(이슈 #59). 그래서 숨기지
+    않고, 호출한 쪽이 두 값을 각 출처와 함께 보여 주며 기준을 확인하라고 안내한다.
+    """
     seen = {}
     for claim_id, text in claims:
         subject = re.sub(r"^(?:(?:19|20)\d{2}|[’'‘]\d{2})\s*년(?:도)?\s*", "", text.strip())

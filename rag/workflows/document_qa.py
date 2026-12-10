@@ -22,10 +22,14 @@ from rag.contracts import (
     StepDiagnostic, UnconfirmedItem, VerificationReport, VerifiedClaim, Verdict, WorkflowError,
     WorkflowResult,
 )
+<<<<<<< HEAD
+from rag.nodes._claim_guards import asks_for_whole_document, differing_value_claims, is_request_not_statement
+=======
 from rag.nodes._claim_guards import (
     asks_for_whole_document, conflicting_claims, is_request_not_statement, is_table_figure_item,
     table_amount_withhold_reason,
 )
+>>>>>>> origin/master
 from rag.nodes.draft_answer import DraftAnswerNode
 from rag.nodes.get_source_context import build_chunk_lookup, get_source_context, load_block_lookup
 from rag.nodes.retrieve_evidence import retrieve_evidence
@@ -336,12 +340,13 @@ class DocumentQAWorkflow:
                     unconfirmed.append(UnconfirmedItem("N-03", code, reason, claim.claim_id,
                         None if check.verdict == Verdict.CONTRADICTED else claim.claim_text,
                         list(check.evidence_refs)))
-            conflicts = conflicting_claims([(claim.claim_id, claim.claim_text) for claim in verified])
-            for claim in [claim for claim in verified if claim.claim_id in conflicts]:
-                verified.remove(claim)
-                unconfirmed.append(UnconfirmedItem("T-01", "conflicting_claims",
-                    "같은 항목과 연도에 서로 다른 금액이 있어 확정하지 않았다.", claim.claim_id, None,
-                    list(claim.evidence_refs)))
+            # 이슈 #59: 원문으로 확인된 서로 다른 값은 숨기지 않는다. 두 값을 각 출처와 함께 두고 안내만 남긴다.
+            differing = differing_value_claims([(claim.claim_id, claim.claim_text) for claim in verified])
+            if differing:
+                refs = [ref for claim in verified if claim.claim_id in differing for ref in claim.evidence_refs]
+                unconfirmed.append(UnconfirmedItem("T-01", "differing_values",
+                    "같은 항목과 연도에 원문 값이 둘 이상이다. 각 출처의 기준을 확인해야 한다.", None, None,
+                    list(dict.fromkeys(refs))))
             if verified and asks_for_whole_document(task.question):
                 unconfirmed.append(UnconfirmedItem("T-01", "scope_limited",
                     f"검색한 근거 {len(sources)}개에서 확인한 내용이며 문서 전체를 요약한 결과가 아니다."))
@@ -353,7 +358,9 @@ class DocumentQAWorkflow:
             result = WorkflowResult(request_ref, "error", None, [], unconfirmed, False, fatal)
         else:
             partial = any(result is not None and result.status != "success" for _, result in called)
-            outcome = "insufficient_evidence" if not verified else ("partial_answer" if unconfirmed else None)
+            # 값이 둘 이상이라는 안내는 빠진 주장이 아니므로 부분 답변으로 보지 않는다.
+            missing = [item for item in unconfirmed if item.reason_code != "differing_values"]
+            outcome = "insufficient_evidence" if not verified else ("partial_answer" if missing else None)
             result = WorkflowResult(request_ref, "partial" if partial else "success", outcome,
                                     verified, unconfirmed, self._evidence_incomplete(state), None)
         return {"result": result}
