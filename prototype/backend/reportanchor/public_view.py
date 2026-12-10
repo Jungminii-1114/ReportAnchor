@@ -678,13 +678,9 @@ def project_t01(result: dict, docs: dict, rejected_texts: frozenset[str] = froze
         if item["reason_code"] == "scope_limited":
             notices.append(AnswerNotice(code="scope_limited", text=SCOPE_LIMITED_NOTICE))
             continue
-<<<<<<< HEAD
         if item["reason_code"] == "differing_values":
             notices.append(AnswerNotice(code="differing_values", text=DIFFERING_VALUES_NOTICE))
             continue
-        unconfirmed.append(unconfirmed_item(item.get("claim_id") or f"item_{number:03d}",
-                                            list(item.get("evidence_refs") or []), public_code(item["reason_code"])))
-=======
         claim_id = item.get("claim_id") or f"item_{number:03d}"
         refs = list(item.get("evidence_refs") or [])
         unconfirmed.append(unconfirmed_item(claim_id, refs, public_code(item["reason_code"])))
@@ -696,7 +692,6 @@ def project_t01(result: dict, docs: dict, rejected_texts: frozenset[str] = froze
                     display_text = "표 값을 확인하지 못한 문장이 있습니다."
                 table_checks.append((f"[표 확인 필요] {display_text}",
                                      [ref for ref in refs if ref in table_refs and ref in evidence]))
->>>>>>> origin/master
     cited = [ref for entry in (*verified, *unconfirmed) for ref in entry["evidence_refs"]]
     used = [evidence[ref] for ref in (list(dict.fromkeys(cited)) or list(evidence))
             if ref in evidence and evidence[ref]["chunk_id"] == ref]

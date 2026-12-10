@@ -22,14 +22,10 @@ from rag.contracts import (
     StepDiagnostic, UnconfirmedItem, VerificationReport, VerifiedClaim, Verdict, WorkflowError,
     WorkflowResult,
 )
-<<<<<<< HEAD
-from rag.nodes._claim_guards import asks_for_whole_document, differing_value_claims, is_request_not_statement
-=======
 from rag.nodes._claim_guards import (
-    asks_for_whole_document, conflicting_claims, is_request_not_statement, is_table_figure_item,
+    asks_for_whole_document, differing_value_claims, is_request_not_statement, is_table_figure_item,
     table_amount_withhold_reason,
 )
->>>>>>> origin/master
 from rag.nodes.draft_answer import DraftAnswerNode
 from rag.nodes.get_source_context import build_chunk_lookup, get_source_context, load_block_lookup
 from rag.nodes.retrieve_evidence import retrieve_evidence
