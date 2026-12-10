@@ -116,7 +116,8 @@ def validate_spec(spec: ComparisonSpec, request_ref: str) -> None:
         ids.add(target.target_id)
         years.add(target.period.value)
         documents.add((doc.document_id, doc.document_version))
-    if (len(ids) != 2 or len(years) != 2 or len(documents) != 1
+    # 대상 두 개는 같은 문서이거나, 이슈 #59처럼 연도마다 다른 문서(최대 2개)다.
+    if (len(ids) != 2 or len(years) != 2 or not 1 <= len(documents) <= 2
             or not isinstance(spec.operations, list)
             or any(op not in ("difference", "percent_change") for op in spec.operations)
             or len(set(spec.operations)) != len(spec.operations)):
@@ -258,6 +259,21 @@ def _document(scope, mentions):
     return (scope[0] if len(scope) == 1 else None), False
 
 
+def _paired_documents(task, periods):
+    """이슈 #59: 두 연도가 서로 다른 선택 문서에 하나씩 연결되면 {연도: 문서}. 아니면 None."""
+    allowed = {(doc.document_id, doc.document_version) for doc in task.document_scope}
+    mapping = {}
+    for year, doc in task.period_documents or ():
+        if (type(year) is not int or not isinstance(doc, DocumentRef) or year in mapping
+                or (doc.document_id, doc.document_version) not in allowed):
+            return None
+        mapping[year] = doc
+    if len(periods) != 2 or any(period.value not in mapping for period in periods):
+        return None
+    chosen = [mapping[period.value] for period in periods]
+    return mapping if chosen[0] != chosen[1] else None
+
+
 def _operation_word(metric, alone=False):
     words = metric.split()
     last = words[-1]
@@ -384,7 +400,8 @@ class DefineComparisonNode:
             metric = None  # '증가액'만으로는 무엇의 증가액인지 알 수 없다.
         elif metric and not operations and _operation_word(metric):
             metric = None  # '경상운영비 증가액'을 지표로 묶으면 요청 연산이 사라진다.
-        if cross:
+        paired = _paired_documents(task, periods) if document is None else None
+        if cross and paired is None:
             unsupported.append("cross_document")
         extent = _PERIOD_RANGE.search(question)
         if len(periods) > 2 or (extent and abs(int(extent[1]) - int(extent[2])) > 1):
@@ -401,7 +418,7 @@ class DefineComparisonNode:
             missing.append("metric")
         if len(periods) != 2 or unresolved:
             missing.append("period")
-        if document is None and not cross:
+        if document is None and not cross and paired is None:
             missing.append("document")
         # 기준 표지는 있는데 어느 연도인지 모르면 이전 시점으로 추정하지 않는다.
         directed = "period" not in missing and (
@@ -415,8 +432,10 @@ class DefineComparisonNode:
                               list(dict.fromkeys(unsupported))), diagnostics,
                               "unsupported_comparison" if unsupported else "needs_clarification")
 
-        targets = [ComparisonTarget(f"target_{index:03d}", period, document.document_id,
-                                   document.document_version) for index, period in enumerate(periods, 1)]
+        targets = [ComparisonTarget(f"target_{index:03d}", period, *(
+                       (paired[period.value].document_id, paired[period.value].document_version) if paired
+                       else (document.document_id, document.document_version)))
+                   for index, period in enumerate(periods, 1)]
         baseline = None
         baseline_source = None
         if operations:
