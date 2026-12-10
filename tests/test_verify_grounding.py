@@ -297,3 +297,22 @@ class GroundingCliTests(GroundingFixture):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VisualEvidencePolicyTests(unittest.TestCase):
+    """이슈 #56·#58-3: 승인 대기로 보류하지 않고, 검색 전용 조각만 빼고 검증한다."""
+
+    def item(self, chunk_id, text, **flags):
+        from rag.contracts import EvidenceItem
+        return EvidenceItem(chunk_id, "doc", "v1", 1, text, [], False, **flags)
+
+    def test_search_only_pieces_are_dropped_but_other_evidence_is_kept(self):
+        from rag.nodes.verify_grounding import evidence_withhold_reason, verifiable_evidence
+        native = self.item("n", "경상운영비 4,566백만원")
+        scan = self.item("s", "경상운영비 4,566백만원", review_required=True)
+        figure = self.item("f", "[그림 설명] 막대 약 4,500", review_required=True, search_only=True)
+        self.assertEqual(verifiable_evidence([native, figure]), [native])
+        self.assertEqual(verifiable_evidence([scan]), [scan])
+        self.assertIsNone(evidence_withhold_reason([native, figure]))
+        self.assertIsNone(evidence_withhold_reason([scan]))
+        self.assertIsNotNone(evidence_withhold_reason([figure]))

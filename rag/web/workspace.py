@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -19,12 +19,13 @@ import time
 from uuid import uuid4
 
 from rag.ingest.limits import MAX_PDF_PAGES
-from rag.contracts import ComparisonTask, ContextExpansionConfig, CriteriaReviewTask, DocumentRef, RetrievalRequest, RoutedTask
+from rag.contracts import (ComparisonTask, ContextExpansionConfig, CriteriaReviewTask, DocumentRef, RetrievalRequest,
+                           RoutedTask, is_search_only, is_table_figure_layer)
 from rag.nodes.draft_answer import DraftAnswerNode
 from rag.nodes.get_source_context import anchored_table_cells, anchored_table_unit, build_chunk_lookup, get_source_context, load_block_lookup
 from rag.nodes.retrieve_evidence import retrieve_evidence
 from rag.nodes.verify_grounding import _validate_client_config
-from rag.retrieval.bm25 import BM25Retriever
+from rag.retrieval.bm25 import BM25Retriever, covered_by_native_text, evidence_candidates, is_search_only_chunk
 from rag.retrieval.tokenizer import tokenize
 from rag.workflows.document_qa import DocumentQAWorkflow
 from rag.workflows.comparative_analysis import ComparativeAnalysisWorkflow
@@ -71,8 +72,8 @@ class Workspace:
         self.directory.mkdir(parents=True, exist_ok=True)
         self.factory = factory
         self.pdf_python = str(pdf_python) if pdf_python else None
-        if extractor not in ("pymupdf", "auto", "vlm"):
-            raise ValueError("추출기는 pymupdf 또는 vlm이어야 합니다.")
+        if extractor not in ("pymupdf", "auto", "vlm", "table-figure"):
+            raise ValueError("추출기는 pymupdf, auto, vlm, table-figure 중 하나여야 합니다.")
         self.extractor = extractor
         self.vlm_args = list(vlm_args or [])
         self.ocr_language = ocr_language
@@ -165,7 +166,7 @@ class Workspace:
     def _public(row):
         fields = ("id", "kind", "title", "active", "doc_id", "version", "page_count", "chunk_count", "block_count",
                   "created_at", "no_native_text_pages", "extractor", "review_chunks",
-                  "ocr_pages", "ocr_unavailable_pages", "extraction_notice")
+                  "ocr_pages", "ocr_unavailable_pages", "extraction_notice", "table_count", "figure_count", "vlm")
         return {key: deepcopy(row[key]) for key in fields if key in row}
 
     def _record(self, key, *, active=True):
@@ -297,8 +298,9 @@ class Workspace:
     def _upload_worker(self, key, filename, content, version):
         temporary = Path(tempfile.mkdtemp(prefix=".upload-", dir=self.directory))
         try:
-            self._update_job(key, status="running", stage=("PDF 레이아웃·표·이미지 추출 중" if self.extractor == "vlm"
-                                                           else "PDF 텍스트 추출·청킹 중"))
+            stage = ("PDF 레이아웃·표·이미지 추출 중" if self.extractor in ("vlm", "table-figure")
+                     else "PDF 텍스트 추출·청킹 중")
+            self._update_job(key, status="running", stage=stage)
             pdf = temporary / "document.pdf"
             pdf.write_bytes(content)
             folder = self.directory / ("pdf_" + version)
@@ -307,11 +309,12 @@ class Workspace:
                 "--extractor", self.extractor]
             if self.extractor == "vlm":
                 command += [f"--vlm-arg={value}" for value in self.vlm_args]
+            if self.extractor in ("vlm", "table-figure"):
                 command += ["--vlm-timeout", str(self.ingest_timeout)]
             use_vlm_fallback = self.extractor == "vlm" and self.vlm_fallback
             if use_vlm_fallback:
                 command.append("--vlm-fallback")
-            if self.extractor == "auto" or use_vlm_fallback:
+            if self.extractor in ("auto", "table-figure") or use_vlm_fallback:
                 command += ["--ocr-language", self.ocr_language]
                 if self.ocr_tessdata:
                     command += ["--ocr-tessdata", self.ocr_tessdata]
@@ -319,7 +322,17 @@ class Workspace:
             fallback_window = 180 if use_vlm_fallback else 0
             process = subprocess.run(command, capture_output=True, timeout=self.ingest_timeout + fallback_window + 60)
             try:
-                report = json.loads(process.stdout)
+                stdout_text = process.stdout.decode("utf-8") if isinstance(process.stdout, bytes) else process.stdout
+                try:
+                    report = json.loads(stdout_text)
+                except ValueError:
+                    # Docling 등 외부 라이브러리가 표준 출력에 경고 줄을 섞어 내더라도 마지막 JSON 응답 줄을 읽는다.
+                    lines = [line.strip() for line in stdout_text.splitlines() if line.strip()]
+                    if not lines:
+                        raise
+                    report = json.loads(lines[-1])
+                if not isinstance(report, dict):
+                    raise ValueError("응답이 JSON 객체가 아닙니다.")
             except (ValueError, UnicodeError):
                 raise ValueError("PDF 처리에 실패했습니다. PyMuPDF 환경과 파일을 확인하세요.") from None
             if process.returncode or report.get("status") != "success":
@@ -348,6 +361,7 @@ class Workspace:
                     extractor=data.get("extractor", "pymupdf"), review_chunks=data.get("review_chunks", 0),
                     ocr_pages=data.get("ocr_pages", []), ocr_unavailable_pages=data.get("ocr_unavailable_pages", []),
                     extraction_notice=data.get("extraction_notice"))
+                row.update({field: data[field] for field in ("table_count", "figure_count", "vlm") if field in data})
                 self.records[doc_key] = row
                 try:
                     self.demo(doc_key)
@@ -397,6 +411,7 @@ class Workspace:
         return {chunk_id: approval for chunk_id, approval in approvals.items()
                 if isinstance(approval, dict) and approval.get("table_scope") in (None, "지출", "수입", "기관 전체")
                 and (chunk := demo.lookup.get(chunk_id)) is not None and chunk.get("review_required")
+                and not is_search_only_chunk(chunk, demo.blocks)
                 and approval.get("fingerprint") == self._review_fingerprint(demo, chunk)}
 
     @staticmethod
@@ -473,7 +488,7 @@ class Workspace:
             counts = {}
             visible = []
             for chunk in demo.chunks:
-                if not chunk.get("review_required"):
+                if not chunk.get("review_required") or is_search_only_chunk(chunk, demo.blocks):
                     continue
                 pending = chunk["chunk_id"] not in approvals
                 if status == "pending" and not pending or status == "approved" and pending:
@@ -502,6 +517,8 @@ class Workspace:
         with self.model_lock, self.lock:
             demo = self.demo(key)
             chunk = demo.lookup.get(chunk_id) if isinstance(chunk_id, str) else None
+            if chunk and is_search_only_chunk(chunk, demo.blocks):
+                raise ValueError("검색 전용 항목은 원문 근거로 승인할 수 없습니다.")
             if not chunk or not chunk.get("review_required") or fingerprint != self._review_fingerprint(demo, chunk):
                 raise ValueError("검토 대상이 바뀌었습니다. 내용을 다시 열어 원문을 확인하세요.")
             original = self.records[key].get("human_approvals", {})
@@ -549,14 +566,24 @@ class Workspace:
             if cache_key not in self.indexes:
                 index_chunks = []
                 for _, demo in demos:
-                    if source_mode == "primary":
-                        index_chunks.extend(c for c in demo.chunks if not c.get("review_required") or c["chunk_id"] in approvals)
-                    elif source_mode == "review":
-                        index_chunks.extend(c for c in demo.chunks if c.get("review_required") and c["chunk_id"] not in approvals)
-                    else:
+                    if source_mode == "all":
                         index_chunks.extend(demo.chunks)
+                        continue
+                    eligible = [c for c in demo.chunks if not is_search_only_chunk(c, demo.blocks)]
+                    # 이슈 #56: 승인 여부로 답변 근거를 막지 않는다. 원문 텍스트가 이미 있는 쪽의 OCR·VLM 보완본만
+                    # (승인되지 않았으면) 답변 인덱스에서 빼고 검토 목록에 남긴다.
+                    native = [c for c in eligible if not c.get("review_required")]
+                    native_pages = {page for c in native for page in c["pdf_pages"]}
+                    duplicate = {c["chunk_id"] for c in eligible
+                                 if covered_by_native_text(c, native_pages, bool(native)) and c["chunk_id"] not in approvals}
+                    if source_mode == "primary":
+                        index_chunks.extend(c for c in eligible if c["chunk_id"] not in duplicate)
+                    elif source_mode == "review":
+                        index_chunks.extend(c for c in eligible if c["chunk_id"] in duplicate)
+                    else:
+                        index_chunks.extend(eligible)
                 indexed_scope = (frozenset((demo.doc_id, demo.version) for _, demo in demos)
-                                 if source_mode in ("primary", "review") else None)
+                                 if source_mode != "all" else None)
                 self.indexes[cache_key] = BM25Retriever(index_chunks, indexed_scope=indexed_scope)
                 while len(self.indexes) > 4:
                     self.indexes.popitem(last=False)
@@ -564,11 +591,13 @@ class Workspace:
         chunks = {chunk_id: chunk for _, demo in demos for chunk_id, chunk in demo.lookup.items()}
         blocks = {block_id: block for _, demo in demos for block_id, block in demo.blocks.items()}
         scope = [DocumentRef(demo.doc_id, demo.version) for _, demo in demos
-                 if source_mode != "review" or any(c.get("review_required") for c in demo.chunks)]
+                 if source_mode != "review" or any(c.get("review_required") and not is_search_only_chunk(c, demo.blocks)
+                                                   for c in demo.chunks)]
         return demos, retriever, chunks, blocks, scope
 
     def _review_sources(self, demos, query, top_k, request_ref, tokens):
-        ids = [key for key, demo in demos if any(c.get("review_required") for c in demo.chunks)]
+        ids = [key for key, demo in demos if any(c.get("review_required") and not is_search_only_chunk(c, demo.blocks)
+                                                for c in demo.chunks)]
         if not ids:
             return []
         selected, retriever, chunks, blocks, scope = self._inputs(ids, "review")
@@ -585,33 +614,38 @@ class Workspace:
         if type(top_k) is not int or not 1 <= top_k <= 10:
             raise ValueError("검색 결과 수는 1~10개로 선택하세요.")
 
-    def _sources(self, demos, retrieval, context, tokens):
-        if not retrieval or not retrieval.data or not context or not context.data:
+    def _sources(self, demos, retrieval, context, tokens, *, include_search_only=False):
+        if not retrieval or not retrieval.data:
             return []
-        items = {item.chunk_id: item for item in context.data.evidence_items}
+        items = {item.chunk_id: item for item in context.data.evidence_items} if context and context.data else {}
         by_identity = {(demo.doc_id, demo.version): (key, demo) for key, demo in demos}
         result = []
         for candidate in retrieval.data.candidates:
-            item = items.get(candidate.chunk_id)
-            if item is None:
-                continue
             key, demo = by_identity[(candidate.document_id, candidate.document_version)]
+            item = items.get(candidate.chunk_id)
+            search_only = is_search_only_chunk(demo.lookup[candidate.chunk_id], demo.blocks)
+            if not (include_search_only if search_only else item is not None):
+                continue
             source = demo.source_for_candidate(candidate, item, tokens)
             source.update(document_key=key, title=self.records[key]["title"])
             result.append(source)
         return result
 
-    def search(self, query, top_k, ids):
+    def search(self, query, top_k, ids, *, include_search_only=True):
         self._validate_query(query, top_k)
         started = time.monotonic()
         approvals = {}
         with self.lock:
             review_revision = self.review_revision
-            demos, retriever, chunks, blocks, scope = self._inputs(ids, approval_snapshot=approvals)
+            demos, retriever, chunks, blocks, scope = self._inputs(
+                ids, "all" if include_search_only else "evidence", approval_snapshot=approvals)
         request = RetrievalRequest("ui_" + uuid4().hex[:16], query, scope, "bm25-baseline-v1")
         result = retrieve_evidence(request, retriever, top_k=top_k)
-        context = get_source_context(result.data, chunks, blocks, document_scope=scope,
-                    config=self.context_config, human_approvals=approvals) if result.status != "error" else None
+        context = None
+        if result.data:
+            evidence = evidence_candidates(result.data, chunks, blocks)
+            context = get_source_context(evidence, chunks, blocks, document_scope=scope,
+                                         config=self.context_config, human_approvals=approvals)
         tokens = tokenize(query)
         with self.lock:
             if review_revision == self.review_revision and context is not None and context.data is not None:
@@ -622,7 +656,7 @@ class Workspace:
             query_tokens=tokens, retrieval=asdict(result), source_context=asdict(context) if context else None,
             evidence_report=summarize_searches([(None, result)], chunks,
                 {(demo.doc_id, demo.version): (key, self.records[key]["title"]) for key, demo in demos}),
-            sources=self._sources(demos, result, context, tokens), draft=None,
+            sources=self._sources(demos, result, context, tokens, include_search_only=include_search_only), draft=None,
             elapsed_ms=round((time.monotonic() - started) * 1000), generation=self.generation_info())
 
     def draft(self, request_ref):
@@ -1185,6 +1219,12 @@ class Workspace:
                             self._update_job(key, stage=labels[node])
                 self._emit_private(request_ref, "comparison", state)
                 result = state["result"]
+                reported_changes = []
+                for change in result.reported_changes:
+                    block = blocks[change.source_ref["block_id"]]
+                    if not is_table_figure_layer(block) and not is_search_only(block):
+                        reported_changes.append(change)
+                result = replace(result, reported_changes=reported_changes)
                 sources = []
                 selected_docs = {(demo.doc_id, demo.version): (doc_key, demo) for doc_key, demo in demos}
                 if result.spec:

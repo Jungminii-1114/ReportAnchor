@@ -27,24 +27,25 @@ from . import router
 from .config import Settings, is_cloud_model
 from .llm import ModelError, ModelManager
 from .model_bridge import ManagedChatClient
-from .public_view import (
-    CHAT_STATUS_LABEL, PublicAnswer, build_review, comparison_choices, compose_text, merge_reviews,
-    project_evidence_audit,
-    project_search, project_t01, project_t02, project_t03, project_t04, project_t05,
-)
 from .store import now_iso
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 if str(REPO_ROOT) not in sys.path:  # 루트 `rag`·`scripts` 패키지를 한 번만 import 경로에 둔다.
     sys.path.insert(0, str(REPO_ROOT))
 
+from rag.contracts import is_search_only, is_table_figure_layer  # noqa: E402
+from rag.retrieval.bm25 import is_search_only_chunk  # noqa: E402
 from rag.web.comparison_context import followup_request, load_history  # noqa: E402
 from rag.web.conversation import audit_evidence, evidence_question, is_followup, replace_question_year, year_followup  # noqa: E402
 from rag.web.query_router import claim_request  # noqa: E402
 from rag.web.workspace import Workspace  # noqa: E402
-from scripts.run_rag_demo import Demo  # noqa: E402
+from scripts.run_rag_demo import Demo, SEARCH_ONLY_LABEL  # noqa: E402
 
 from . import decision_support  # noqa: E402
+from .public_view import (  # noqa: E402
+    CHAT_STATUS_LABEL, PublicAnswer, build_review, comparison_choices, compose_text, merge_reviews, project_evidence_audit,
+    project_search, project_t01, project_t02, project_t03, project_t04, project_t05,
+)
 
 MAX_RENDER_PX = 4096
 HIGHLIGHT_RGB = (0x1F / 255, 0x6B / 255, 0x54 / 255)  # #1F6B54
@@ -110,6 +111,28 @@ def render_page_png(path: Path, page_no: int, scale: float, highlight_bboxes: li
         return page.get_pixmap(matrix=pymupdf.Matrix(eff, eff), alpha=False).tobytes("png")
 
 
+REGION_MARGIN_PT = 6.0
+
+
+def render_region_png(path: Path, page_no: int, bboxes: list[list[float]], scale: float) -> bytes:
+    """인용한 블록들을 감싸는 영역만 잘라 PNG로 렌더링한다(이슈 #57). 하이라이트는 그리지 않는다."""
+    import pymupdf
+
+    with pymupdf.open(path) as doc:
+        page = doc[page_no - 1]
+        area = pymupdf.Rect(bboxes[0])
+        for bbox in bboxes[1:]:
+            area |= pymupdf.Rect(bbox)
+        # 블록 좌표는 회전 전 페이지 기준이다. 잘라 낼 영역은 화면(회전 후) 좌표로 바꾼다.
+        area = (area * page.rotation_matrix) + (-REGION_MARGIN_PT, -REGION_MARGIN_PT, REGION_MARGIN_PT, REGION_MARGIN_PT)
+        area &= page.rect
+        if area.is_empty:
+            raise ValueError("잘라 낼 영역이 페이지 밖에 있습니다.")
+        longest = max(area.width, area.height) or 1
+        eff = min(scale, MAX_RENDER_PX / longest)
+        return page.get_pixmap(matrix=pymupdf.Matrix(eff, eff), clip=area, alpha=False).tobytes("png")
+
+
 def t01_question(question: str, history: list[dict[str, str]], lookup: str | None) -> str | None:
     """Turn an elliptical follow-up into a question the document engine can search."""
     if not is_followup(question):
@@ -150,6 +173,10 @@ def chunk_bboxes(demo: Any, chunk: dict[str, Any], page: int,
 
 def chunk_detail(demo: Any, chunk: dict[str, Any], document_id: str) -> dict[str, Any]:
     """프론트 `ChunkDetail`: 청크 원문과 블록 위치."""
+    if is_search_only_chunk(chunk, demo.blocks):
+        return {"chunk_id": chunk["chunk_id"], "document_id": document_id, "document_version": demo.version,
+                "pages": chunk["pdf_pages"], "context_text": SEARCH_ONLY_LABEL + chunk["search_text"],
+                "source_refs": [], "expanded_source_refs": [], "search_only": True}
     refs = []
     for span in chunk["source_spans"]:
         locator = demo.blocks[span["block_id"]]["source_locator"]
@@ -161,8 +188,15 @@ def chunk_detail(demo: Any, chunk: dict[str, Any], document_id: str) -> dict[str
 
 
 def page_text(demo: Any, page: int) -> str:
-    blocks = demo.page_blocks.get((demo.doc_id, demo.version, page), [])
-    return "\n\n".join(block["text"] for block in blocks)
+    from rag.workflows.document_summary import include_table_figure_block
+
+    blocks = [block for block in demo.page_blocks.get((demo.doc_id, demo.version, page), [])
+              if not is_search_only(block)]
+    has_native_text = any(block["text"].strip() and not block.get("review_required")
+                          for block in blocks if not is_table_figure_layer(block))
+    return "\n\n".join(block["text"] for block in blocks
+                       if not is_table_figure_layer(block)
+                       or include_table_figure_block(block, has_native_text=has_native_text))
 
 
 def document_item(row: dict[str, Any]) -> dict[str, Any]:
@@ -172,7 +206,8 @@ def document_item(row: dict[str, Any]) -> dict[str, Any]:
             "block_count": row.get("block_count"), "created_at": row.get("created_at"),
             "extractor": row.get("extractor") or "pymupdf", "ocr_pages": row.get("ocr_pages") or [],
             "ocr_unavailable_pages": row.get("ocr_unavailable_pages") or [],
-            "extraction_notice": row.get("extraction_notice")}
+            "extraction_notice": row.get("extraction_notice"),
+            **{field: row[field] for field in ("table_count", "figure_count", "vlm") if field in row}}
 
 
 class RagAdapter:
@@ -184,7 +219,7 @@ class RagAdapter:
             if is_cloud_model(settings.vlm_model):
                 raise ValueError("REPORTANCHOR_VLM_MODEL에 로컬 모델을 지정하세요.")
             vlm_args += ["--run-vlm", "--model", settings.vlm_model]
-        pdf_python = settings.vlm_python if settings.pdf_extractor == "vlm" else None
+        pdf_python = settings.vlm_python if settings.pdf_extractor in ("vlm", "table-figure") else None
         self.workspace = Workspace(settings.data_dir / "library", Demo, pdf_python=pdf_python or sys.executable,
                                    extractor=settings.pdf_extractor, vlm_args=vlm_args, vlm_fallback=True,
                                    ocr_language=settings.ocr_language, ocr_tessdata=settings.ocr_tessdata,
@@ -385,7 +420,7 @@ class RagAdapter:
             if not ids:
                 return build_review(ref, mode, "error", summary="답변을 생성하지 못했습니다.", route=route,
                                     answer=compose_text(NO_MODEL_NO_DOCUMENT), error_message=NO_MODEL_NO_DOCUMENT)
-            searched = project_search(self.workspace.search(question, top_k, ids), docs)
+            searched = project_search(self.workspace.search(question, top_k, ids, include_search_only=False), docs)
             return build_review(ref, mode, "error", summary="답변을 생성하지 못했습니다.", route=route,
                                 notice="AI 응답 없이 검색된 원문만 제공합니다." if searched["sources"] else None,
                                 sources=searched["sources"], answer=compose_text(NO_MODEL), error_message=NO_MODEL)
@@ -435,6 +470,22 @@ class RagAdapter:
         review = build_review(ref, mode, view["status"], summary=view["summary"], notice=view["notice"],
                               sources=view["sources"], answer=view["answer"])
         return {**review, "evidence_audit": project_evidence_audit(result.get("evidence_report"), compose_text(""), docs)}
+
+    def _related_figures(self, question: str, ids: list[str]) -> list[dict]:
+        try:
+            search = self.workspace.search(question, MAX_ENGINE_TOP_K, ids, include_search_only=True)
+            figures = []
+            for source in search.get("sources") or []:
+                if not is_search_only(source):
+                    continue
+                chunk = self.workspace.demo(source["document_key"]).lookup.get(source["chunk_id"])
+                if chunk and chunk.get("figure_context"):
+                    figures.append(source)
+                    if len(figures) == 3:
+                        break
+            return figures
+        except Exception:
+            return []
 
     def _route(self, job_id: str, question: str, titles: list[str], cfg: Any, nodes: list[dict[str, Any]],
                history: list[dict[str, str]], *, comparison_reference: bool) -> router.RouteDecision | ModelError:
@@ -524,6 +575,7 @@ class RagAdapter:
 
         def chunk_for_block(block_id):  # 승인 전(검토 필요) 청크는 근거로 쓰지 않는다
             return next((chunk["chunk_id"] for chunk in demo.chunks if not chunk.get("review_required")
+                         and not is_search_only_chunk(chunk, demo.blocks)
                          and any(span["block_id"] == block_id for span in chunk["source_spans"])), None)
 
         trace = decision_support.augment(result, view, budget, version, key, page_blocks, chunk_for_block)
@@ -592,7 +644,10 @@ class RagAdapter:
         result = job["result"]
         kind = result.get("kind")
         if kind == "workflow":
-            view = project_t01(result, docs, self._rejected_texts(captured))
+            table_check_texts, table_refs = self._table_check_details(captured)
+            figures = self._related_figures(question, ids) if result["workflow_result"]["status"] != "error" else []
+            view = project_t01(result, docs, self._rejected_texts(captured), table_check_texts=table_check_texts,
+                               table_refs=table_refs, related_figures=figures)
         elif kind == "criteria_review":
             view = project_t02(result, docs, self._criteria_labels(captured))
         elif kind == "comparison":
@@ -627,20 +682,36 @@ class RagAdapter:
         return None
 
     @staticmethod
-    def _rejected_texts(captured: dict[str, Any] | None) -> frozenset[str]:
-        """H-02 원본에서 N-03 `supported`를 받지 못한 초안 문장(반박·근거 부족·근거 없음·검증 실패).
+    def _table_check_details(captured: dict[str, Any] | None) -> tuple[dict[str, str], set[str]]:
+        """Workspace가 반환 전에 지운 표 확인 문장과 N-02 표 근거 ID를 가져온다."""
+        state = (captured or {}).get("state") or {}
+        items = (state.get("result") or {}).get("unconfirmed_items") or []
+        texts = {item["claim_id"]: item["claim_text"] for item in items
+                 if item.get("reason_code") == "table_check_needed" and isinstance(item.get("claim_id"), str)
+                 and isinstance(item.get("claim_text"), str)}
+        if not texts:
+            return texts, set()
+        evidence = ((state.get("n02") or {}).get("data") or {}).get("evidence_items") or []
+        table_refs = {item["chunk_id"] for item in evidence if not is_search_only(item)
+                      and any(is_table_figure_layer(ref) for ref in item.get("source_refs") or [])}
+        return texts, table_refs
 
-        같은 문장의 확정 사본을 공개하지 않는 데 쓴다(판정이 충돌한 문장은 보류).
+    @staticmethod
+    def _rejected_texts(captured: dict[str, Any] | None) -> frozenset[str]:
+        """H-02 원본에서 N-03이 반박(contradicted)한 초안 문장.
+
+        같은 문장의 확정 사본을 공개하지 않는 데 쓴다(판정이 충돌한 문장은 보류). 이슈 #58-4: 근거 부족·근거
+        없음·검증 실패는 반대 근거가 아니므로 여기에 넣지 않는다. 그런 사본 때문에 확인된 답을 숨기지 않는다.
         """
         state = (captured or {}).get("state") or {}
         texts = set()
         for draft_key, check_key in (("n04", "n03"), ("n04_revision", "n03_recheck")):
             claims = ((state.get(draft_key) or {}).get("data") or {}).get("claims") or []
             checks = ((state.get(check_key) or {}).get("data") or {}).get("checks") or []
-            supported = {check.get("claim_id") for check in checks if check.get("verdict") == "supported"}
+            contradicted = {check.get("claim_id") for check in checks if check.get("verdict") == "contradicted"}
             for claim in claims:
                 text = claim.get("claim_text") if isinstance(claim, dict) else None
-                if isinstance(text, str) and claim.get("claim_id") not in supported:
+                if isinstance(text, str) and claim.get("claim_id") in contradicted:
                     texts.add(_norm(text))
         return frozenset(texts)
 

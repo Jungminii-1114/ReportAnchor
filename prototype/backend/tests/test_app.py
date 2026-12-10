@@ -627,6 +627,24 @@ def test_engine_unconfirmed_codes_map_to_fixed_public_codes():
                      ("c4", "insufficient"), ("c5", "verification_failed")]
     assert all(item["reason"] == UNCONFIRMED_REASONS[item["reason_code"]] for item in view["unconfirmed"])
     assert [n.code for n in view["answer"].notices] == ["claims_excluded", "scope_limited"]
+
+
+def test_differing_values_notice_keeps_both_claims_public():
+    from reportanchor.public_view import DIFFERING_VALUES_NOTICE, project_t01
+
+    docs = {"d_1": {"document_id": "d_1", "title": "문서", "document_version": "v1", "page_count": 3}}
+    source = {"chunk_id": "ch1", "document_key": "d_1", "pages": [2], "text": "경상운영비 본예산 4,566 추경 4,700",
+              "source_spans": [{"block_id": "b1", "text": "경상운영비 본예산 4,566 추경 4,700"}]}
+    claims = [{"claim_id": cid, "claim_text": text, "evidence_refs": ["ch1"], "sources": []}
+              for cid, text in (("c1", "2025년 경상운영비는 4,566백만원(본예산)이에요."),
+                                ("c2", "2025년 경상운영비는 추경 기준 4,700백만원이에요."))]
+    item = {"origin": "T-01", "reason_code": "differing_values", "reason": "x", "claim_id": None,
+            "claim_text": None, "evidence_refs": []}
+    view = project_t01({"workflow_result": {"status": "success", "verified_claims": claims,
+                                            "unconfirmed_items": [item]}, "sources": [source]}, docs)
+    assert view["unconfirmed"] == [] and view["status"] == "complete"
+    assert [c["claim_id"] for c in view["verified"]] == ["c1", "c2"]
+    assert [(n.code, n.text) for n in view["answer"].notices] == [("differing_values", DIFFERING_VALUES_NOTICE)]
     assert "카나리아" not in json.dumps(view["unconfirmed"], ensure_ascii=False)
     assert "카나리아" not in view["answer"].model_dump_json()
 
@@ -864,6 +882,36 @@ def test_static_serving_never_exposes_data_dir(tmp_path):
 def c_text(client: TestClient, path: str) -> str | None:
     r = client.get(path)
     return None if r.status_code == 404 else r.text
+
+
+
+# ---------------------------------------------------------------- 이슈 #56·#57: 원본 영역 이미지와 판독 배지
+def test_citation_flags_follow_the_source_kind():
+    from reportanchor.public_view import CitationRegistry, evidence_index
+
+    docs = {"d1": {"title": "t", "document_version": "v"}}
+    base = {"document_key": "d1", "pages": [3], "text": "경상운영비 4,566", "source_spans": [{"block_id": "b1"}]}
+    sources = [{**base, "chunk_id": "native"},
+               {**base, "chunk_id": "table", "visual_region": True},
+               {**base, "chunk_id": "scan", "visual_region": True, "image_reading": True, "review_required": True}]
+    registry = CitationRegistry(evidence_index(sources, docs), docs)
+    registry.numbers(["native", "table", "scan"])
+    flags = {c.chunk_id: (c.region_image, c.image_reading) for c in registry.citations()}
+    assert flags == {"native": (False, False), "table": (True, False), "scan": (True, True)}
+
+
+def test_region_endpoint_crops_the_cited_chunk(env):
+    cloud(env)
+    review = run_query(env["client"], question="2024년 경상운영비", document_ids=[env["doc_id"]])
+    citation = review["answer"]["citations"][0]
+    base = f"/api/documents/{env['doc_id']}/pages/{citation['page']}"
+    region = env["client"].get(f"{base}/region", params={"chunk_id": citation["chunk_id"]})
+    page = env["client"].get(base)
+    assert region.status_code == 200 and region.headers["content-type"] == "image/png"
+    assert len(region.content) < len(page.content)
+    assert env["client"].get(f"{base}/region", params={"chunk_id": "nope"}).status_code == 404
+    assert env["client"].get(f"/api/documents/{env['doc_id']}/pages/999/region",
+                             params={"chunk_id": citation["chunk_id"]}).status_code == 404
 
 
 def test_comparison_across_two_pdfs_reads_each_year_from_its_own_document(tmp_path):
