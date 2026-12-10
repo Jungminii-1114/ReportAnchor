@@ -5,6 +5,7 @@ import json
 import re
 from urllib.error import HTTPError, URLError
 
+from rag.llm.response_schemas import unwrap_code_fence
 from rag.contracts import (
     Criterion, CriterionVerdict, EvidenceBundle, NodeResult, ReviewDraft, StepDiagnostic,
 )
@@ -29,7 +30,7 @@ def strict_json(raw):
         return obj
     def reject_constant(_):
         raise ValueError("비유한 JSON 값")
-    return json.loads(raw, object_pairs_hook=unique, parse_constant=reject_constant)
+    return json.loads(unwrap_code_fence(raw), object_pairs_hook=unique, parse_constant=reject_constant)
 
 
 def exact_keys(value, keys):

@@ -631,3 +631,63 @@ class ComparisonSourceMapTests(unittest.TestCase):
         item = source_case.run_node(config=ContextExpansionConfig(3, 3, 3)).data.evidence_items[0]
         self.assertEqual(item.context_text, "GHI")
         self.assertEqual(item.expanded_source_refs, [])
+
+
+class FencedClient(Client):
+    """Ollama Cloud 모델처럼 JSON을 코드 블록으로 감싸 보내는 모의 모델."""
+
+    def __init__(self, wrap, **kwargs):
+        super().__init__(**kwargs)
+        self.wrap = wrap
+
+    def chat(self, messages, *, response_format=None):
+        return self.wrap(super().chat(messages, response_format=response_format))
+
+
+class CodeFenceTests(unittest.TestCase):
+    TABLE = "(단위: 백만원)\n| 구분 | 2024년 | 2025년 |\n|---|---|---|\n| 경상운영비 | 4,532 | 4,566 |"
+
+    def run_check(self, wrap):
+        d = spec().data.spec
+        bundles = [TargetBundle(t.target_id, "retrieved", EvidenceBundle(
+            "test", [EvidenceItem("shared", t.document_id, t.document_version, 1, self.TABLE, [], False)],
+            "comparison-context-v1")) for t in d.targets]
+        return CheckComparabilityNode(FencedClient(wrap)).run("test", d, bundles)
+
+    def test_one_outer_json_fence_is_read(self):
+        plain = self.run_check(lambda raw: raw)
+        fenced = self.run_check(lambda raw: f"```json\n{raw}\n```")
+        self.assertEqual(plain.status, "success")
+        self.assertEqual(fenced.status, "success")
+        self.assertEqual(fenced.data.comparability, plain.data.comparability)
+        self.assertEqual(self.run_check(lambda raw: f"```\n{raw}\n```").status, "success")
+
+    def test_prose_or_partial_fences_are_still_rejected(self):
+        for wrap in (lambda raw: f"결과입니다.\n```json\n{raw}\n```", lambda raw: f"```json\n{raw}",
+                     lambda raw: f"```json\n{raw}\n```\n```json\n{raw}\n```"):
+            result = self.run_check(wrap)
+            self.assertEqual(result.status, "error")
+            self.assertEqual(result.diagnostics["extract_candidates"].error_code, "MODEL_RESPONSE_ERROR")
+
+    def test_unwrap_helper_only_strips_one_outer_block(self):
+        from rag.llm.response_schemas import unwrap_code_fence
+        self.assertEqual(unwrap_code_fence('```json\n{"a": 1}\n```'), '{"a": 1}')
+        self.assertEqual(unwrap_code_fence('  ```JSON\r\n{"a": 1}\r\n```  '), '{"a": 1}')
+        self.assertEqual(unwrap_code_fence('{"a": 1}'), '{"a": 1}')
+        self.assertEqual(unwrap_code_fence('설명 ```json\n{}\n```'), '설명 ```json\n{}\n```')
+        self.assertIsNone(unwrap_code_fence(None))
+
+
+class PickPromptTests(unittest.TestCase):
+    def test_pick_prompt_spells_out_the_output_shape(self):
+        # Ollama Cloud 모델은 형식 스키마를 무시하고 대상 ID를 키로 쓴 객체를 보낸 적이 있다(KISTEP 인건비 비교).
+        llm = Client()
+        d = spec().data.spec
+        table = "(단위: 백만원)\n| 구분 | 2024년 | 2025년 |\n|---|---|---|\n| 경상운영비 | 4,532 | 4,566 |"
+        bundles = [TargetBundle(t.target_id, "retrieved", EvidenceBundle(
+            "test", [EvidenceItem("shared", t.document_id, t.document_version, 1, table, [], False)],
+            "comparison-context-v1")) for t in d.targets]
+        CheckComparabilityNode(llm).run("test", d, bundles)
+        prompt = llm.system_prompts["comparability"]
+        self.assertIn('{"targets": [{"target_id"', prompt)
+        self.assertIn("raw_value_text", prompt)

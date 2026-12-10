@@ -59,7 +59,7 @@ from rag.contracts import (
     EvidenceBundle, EvidenceItem, DraftClaim, ReviewDraft, RevisionTarget, NodeResult, StepDiagnostic,
 )
 from rag.llm.ollama_client import OllamaClient
-from rag.llm.response_schemas import draft_response_schema
+from rag.llm.response_schemas import draft_response_schema, unwrap_code_fence
 
 
 def __post_init__():
@@ -344,7 +344,7 @@ class DraftAnswerNode:
                                   revision_targets=None) -> ReviewDraft:
         if not isinstance(response_text, str) or not response_text.strip():
             raise ValueError('모델 응답이 비었습니다.')
-        data = json.loads(response_text)
+        data = json.loads(unwrap_code_fence(response_text))
         if not isinstance(data, dict):
             raise ValueError('출력은 JSON 객체여야 합니다.')
         rows, unanswered = data.get('claims'), data.get('unanswered_items')

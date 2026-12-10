@@ -44,7 +44,7 @@ from rag.contracts import (
     Verdict,
 )
 from rag.llm.ollama_client import OllamaClient
-from rag.llm.response_schemas import verification_response_schema
+from rag.llm.response_schemas import unwrap_code_fence, verification_response_schema
 from rag.retrieval.tokenizer import tokenize
 
 
@@ -471,7 +471,7 @@ class VerifyGroundingNode:
             return result
 
         try:
-            payload = json.loads(response_text, object_pairs_hook=unique_keys)
+            payload = json.loads(unwrap_code_fence(response_text), object_pairs_hook=unique_keys)
         except json.JSONDecodeError as exc:
             raise ValueError("모델 응답이 올바른 JSON이 아닙니다.") from exc
         if not isinstance(payload, dict):
