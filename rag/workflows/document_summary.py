@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 import re
 
-from rag.contracts import DocumentRef
+from rag.contracts import DocumentRef, is_search_only, is_table_figure_layer
 from rag.nodes.get_source_context import load_block_lookup
 
 _SECTION = re.compile(r"^(?:[Ⅰ-Ⅻ]{1,4}|[IVX]{1,5})[.]?\s+[가-힣A-Za-z0-9].{1,64}$|^붙임\s*\d*\s+[가-힣0-9].{1,60}$")
@@ -84,9 +84,9 @@ def _kind(text, source_method):
     return "plan" if _PLAN.search(text) else "text"
 
 
-def _priority(passage):
+def _priority(passage, *, table_figure=False):
     text = passage.text
-    if _CATALOG.search(text) or not _TEXT.search(text):
+    if _CATALOG.search(text) or (not table_figure and not _TEXT.search(text)):
         return 0
     score = 2 if len(text) >= 25 else 1
     if _SECTION.fullmatch(text) or _LABEL.match(text):
@@ -107,7 +107,8 @@ def _passage(block, begin, end, *, approved=False):
     segment = raw[begin:end]
     left = begin + len(segment) - len(segment.lstrip())
     right = begin + len(segment.rstrip())
-    if left >= right or not _TEXT.search(raw[left:right]):
+    table_figure = is_table_figure_layer(block)
+    if left >= right or (not table_figure and not _TEXT.search(raw[left:right])):
         return None
     # Keep a complete raw line or a short paragraph as a verbatim excerpt.
     if right - left > 320:
@@ -117,17 +118,18 @@ def _passage(block, begin, end, *, approved=False):
         right = cut if cut >= 0 else left + 320
     key = block["block_id"]
     return SummaryPassage(f"{key}:{left}:{right}", block["pdf_page"], raw[left:right],
-        _kind(raw[left:right], block.get("extraction_method")),
+        block["kind"] if table_figure else _kind(raw[left:right], block.get("extraction_method")),
         dict(block_id=key, start_offset=left, end_offset=right, source_locator=block["source_locator"],
              verified_anchor=True, human_reviewed=approved))
 
 
-def _select(passages, limit):
+def _select(passages, limit, *, table_block_ids=()):
     accepted = []
     seen = set()
-    for passage in sorted(passages, key=lambda item: -_priority(item)):
+    ranked = [(_priority(p, table_figure=p.source_ref["block_id"] in table_block_ids), p) for p in passages]
+    for score, passage in sorted(ranked, key=lambda item: -item[0]):
         normalized = " ".join(passage.text.split())
-        if normalized in seen or not _priority(passage):
+        if normalized in seen or not score:
             continue
         accepted.append(passage)
         if len(accepted) == limit:
@@ -136,7 +138,15 @@ def _select(passages, limit):
     return accepted
 
 
-def _section_outlines(pages):
+def _with_table_labels(passages, table_labels):
+    excerpts = []
+    for passage in passages:
+        excerpts.extend(table_labels.get(passage.source_ref["block_id"], ()))
+        excerpts.append(passage)
+    return excerpts
+
+
+def _section_outlines(pages, table_labels):
     grouped = {}
     for page in pages:
         if not page.passages:
@@ -147,16 +157,30 @@ def _section_outlines(pages):
         third = max(1, len(content) // 3)
         # Pick from the beginning, middle and end to cover long chapters.
         windows = [content[:third], content[third:2*third], content[2*third:]]
-        evidence = [p for window in windows for p in _select([p for entry in window for p in entry.passages], 1)]
+        evidence = []
+        for window in windows:
+            passages = [p for entry in window for p in entry.passages]
+            body = [p for p in passages if p.kind not in ("table_title", "table_unit")
+                    and p.source_ref["block_id"] not in table_labels]
+            tables = [p for p in passages if p.source_ref["block_id"] in table_labels]
+            evidence.extend(_select(body, 1))
+            evidence.extend(_with_table_labels(_select(tables, 1, table_block_ids=table_labels), table_labels))
         result.append(dict(title=title, first_page=content[0].pdf_page, last_page=content[-1].pdf_page,
                            passage_refs=[item.ref for item in evidence]))
     return result
 
 
-def _themes(pages):
+def _themes(pages, table_labels):
     evidence = [passage for page in pages for passage in page.passages]
-    budget = [p for p in evidence if p.kind in ("budget", "table")
-              and _BUDGET.search(p.text) and (_MONEY.search(p.text) or _TABLE_NUMBERS.search(p.text))]
+    budget = []
+    for passage in evidence:
+        labels = table_labels.get(passage.source_ref["block_id"])
+        if labels is not None:
+            if _NUMBER.search(passage.text) and any(_BUDGET.search(p.text) for p in (passage, *labels)):
+                budget.append(passage)
+        elif (passage.kind in ("budget", "table") and _BUDGET.search(passage.text)
+              and (_MONEY.search(passage.text) or _TABLE_NUMBERS.search(passage.text))):
+            budget.append(passage)
     plans = [p for p in evidence if p.kind == "plan" and not _MONEY.search(p.text)]
     groups = [("사업 계획", plans), ("예산", budget)]
     sections = {page.pdf_page: page.section for page in pages}
@@ -166,23 +190,39 @@ def _themes(pages):
         for item in items:
             by_section[sections[item.pdf_page]].append(item)
         # Spread the excerpts across sections before choosing any second excerpt from a section.
-        spread = [entry for group in by_section.values() for entry in _select(group, 1)]
-        selected = _select(spread, 5)
-        selected += _select([item for item in items if item not in selected], 5 - len(selected)) if len(selected) < 5 else []
-        result.append(dict(title=label, passage_refs=[item.ref for item in selected]))
+        spread = [entry for group in by_section.values() for entry in _select(group, 1, table_block_ids=table_labels)]
+        selected = _select(spread, 5, table_block_ids=table_labels)
+        if len(selected) < 5:
+            selected += _select([item for item in items if item not in selected], 5 - len(selected),
+                                table_block_ids=table_labels)
+        result.append(dict(title=label, passage_refs=[item.ref for item in _with_table_labels(selected, table_labels)]))
     return result
 
 
+def include_table_figure_block(block, *, has_native_text: bool) -> bool:
+    """Include image tables and tables from pages without readable native text."""
+    return (block.get("kind") in ("table", "table_title", "table_unit")
+            and not is_search_only(block) and not block.get("review_required")
+            and (not has_native_text or block.get("extraction_method") == "table_figure:image_model")
+            and bool(block["text"].strip()))
+
+
 def summarize_document(document: SummaryDocument, blocks, chunks=(), approvals=None):
-    """Read every physical page and include only native or explicitly reviewed spans."""
+    """Read every physical page for native, approved and applicable table spans."""
     doc = document.document
     if document.page_count is not None and (type(document.page_count) is not int or document.page_count < 1):
         raise ValueError("PDF의 전체 페이지 수를 확인하세요.")
     pending = Counter()
     by_page = defaultdict(list)
     native_counts = Counter()
+    table_blocks = []
     for block in blocks.values():
+        if is_search_only(block):
+            continue
         if (block.get("doc_id"), block.get("version_sha256")) != (doc.document_id, doc.document_version):
+            continue
+        if is_table_figure_layer(block):
+            table_blocks.append(block)
             continue
         page = block["pdf_page"]
         if document.page_count is not None and page > document.page_count:
@@ -194,6 +234,8 @@ def summarize_document(document: SummaryDocument, blocks, chunks=(), approvals=N
             native_counts[page] += 1
     approved_spans = set()
     for chunk in chunks:
+        if is_table_figure_layer(chunk) or is_search_only(chunk):
+            continue
         if (chunk["doc_id"], chunk["version_sha256"]) != (doc.document_id, doc.document_version):
             continue
         if not chunk.get("review_required") or chunk["chunk_id"] not in (approvals or {}):
@@ -204,7 +246,8 @@ def summarize_document(document: SummaryDocument, blocks, chunks=(), approvals=N
         for span in chunk["source_spans"]:
             key = span["block_id"], span["start_char"], span["end_char"]
             block = blocks[key[0]]
-            if key in approved_spans or not block.get("review_required"):
+            if (key in approved_spans or not block.get("review_required")
+                    or is_table_figure_layer(block) or is_search_only(block)):
                 continue
             if ((block["doc_id"], block["version_sha256"], block["pdf_page"])
                     != (doc.document_id, doc.document_version, span["pdf_page"])
@@ -215,11 +258,30 @@ def summarize_document(document: SummaryDocument, blocks, chunks=(), approvals=N
             approved_spans.add(key)
             if key[1:] == (0, len(block["text"])):
                 pending[page] -= 1
+    tables_by_page = defaultdict(list)
+    table_labels = defaultdict(list)
+    table_counts = Counter()
+    for block in table_blocks:
+        page = block["pdf_page"]
+        if not include_table_figure_block(block, has_native_text=bool(native_counts[page])):
+            continue
+        if document.page_count is not None and page > document.page_count:
+            raise ValueError("추출 블록이 PDF 페이지 범위를 벗어났습니다.")
+        excerpt = _passage(block, 0, len(block["text"]))
+        if excerpt is None:
+            continue
+        table_counts[page] += 1
+        if excerpt.kind == "table":
+            tables_by_page[page].append(excerpt)
+            table_labels.setdefault(block["block_id"], [])
+        else:
+            # The dataset uses the table block ID plus _title or _unit for its labels.
+            table_labels[block["block_id"].rsplit("_", 1)[0]].append(excerpt)
     chapter = "표지 및 문서 개요"
     examined = []
     unavailable = []
     pages = []
-    remaining = document.page_count or max([0, *by_page, *pending])
+    remaining = document.page_count or max([0, *by_page, *pending, *tables_by_page])
     for page in range(1, remaining + 1):
         snippets = []
         entries = by_page[page]
@@ -229,20 +291,24 @@ def summarize_document(document: SummaryDocument, blocks, chunks=(), approvals=N
         heading = next((p for p in snippets[:4] if _SECTION.fullmatch(p.text) and not _CATALOG.search(p.text)), None)
         if heading:
             chapter = " ".join(heading.text.split())
-        if entries:
+        tables = tables_by_page[page]
+        if entries or tables:
             examined.append(page)
-            status = "native" if native_counts[page] else "reviewed_extraction"
+            status = "native" if native_counts[page] else "reviewed_extraction" if entries else "table_extraction"
         else:
             unavailable.append(page)
             status = "pending_review" if pending[page] else "no_extracted_text"
         # One leading passage and the best table or budget evidence when present.
         primary = _select([p for p in snippets if p is not heading], 1) or ([heading] if heading else [])
         supplementary = _select([p for p in snippets if p not in primary and p.kind in ("table", "budget")], 1)
-        pages.append(PageSummary(page, status, chapter, len(entries), primary + supplementary, pending[page]))
+        table_excerpts = _with_table_labels(tables, table_labels)
+        pages.append(PageSummary(page, status, chapter, len(entries) + table_counts[page],
+                                 primary + supplementary + table_excerpts, pending[page]))
     status = ("coverage_unknown" if document.page_count is None else
               "complete" if not unavailable else "partial" if examined else "insufficient_evidence")
     return DocumentSummary(doc.document_id, doc.document_version, document.title, document.page_count,
-                           examined, unavailable, pages, _section_outlines(pages), _themes(pages), status)
+                           examined, unavailable, pages, _section_outlines(pages, table_labels),
+                           _themes(pages, table_labels), status)
 
 
 def main(argv=None):

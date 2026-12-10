@@ -55,7 +55,10 @@ def check(folder,values=()):
     if len(result.data.evidence_items)!=len(chunks):raise ValueError('N-02 dropped a chunk')
     for item in result.data.evidence_items:
         c=lookup[item.chunk_id]
-        if item.table_context!=c.get('table_context') or item.review_required!=c['review_required']:
+        exported = item.table_context
+        if isinstance(exported, dict):
+            exported = {key: value for key, value in exported.items() if key != 'exact_cell_positions'}
+        if exported!=c.get('table_context') or item.review_required!=c['review_required']:
             raise ValueError('Table metadata/review status changed in N-02')
         for span in item.context_spans:
             length=span.context_end-span.context_start

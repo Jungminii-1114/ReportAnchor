@@ -68,7 +68,7 @@ class Settings:
         )
         data_dir = os.environ.get("REPORTANCHOR_DATA_DIR")
         extractor = os.environ.get("REPORTANCHOR_PDF_EXTRACTOR", "auto").strip().lower()
-        ingest_timeout = 900 if extractor == "vlm" else 180
+        ingest_timeout = 900 if extractor in ("vlm", "table-figure") else 180
         return cls(
             data_dir=Path(data_dir) if data_dir else BACKEND_DIR / ".data",
             port=int(os.environ.get("REPORTANCHOR_PORT", "8765")),

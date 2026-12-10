@@ -6,7 +6,12 @@ from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Iterable
 
+<<<<<<< HEAD
 from rag.contracts import ComparisonPeriod, ComparisonSpec, ComparisonTarget
+=======
+from rag.contracts import ComparisonPeriod, ComparisonSpec, ComparisonTarget, is_search_only, is_table_figure_layer
+from rag.llm.zoro import ZoroClient, ZoroError
+>>>>>>> origin/master
 
 from .public_view import (EXCERPT_CHARS, AnswerNotice, AnswerSegment, ChecklistBlock, ChecklistItem, Citation,
                           ParagraphBlock)
@@ -206,11 +211,14 @@ DECREASE_SIGNS = ("△", "▲", "-")
 
 @dataclass(frozen=True)
 class StatedReason:
-    text: str  # 원문 블록의 정확한 부분 문자열
+    text: str  # 원문 블록의 정확한 부분 문자열. parts가 있으면 각 하위 행의 '이름: 사유'를 이어 붙인 글
     page: int
     block_id: str
     start: int
     end: int
+    # 사유가 하위 행에만 있을 때 각 행의 사유(각각 원문의 정확한 부분 문자열). 위 위치는 첫 행의 것이다.
+    parts: tuple["StatedReason", ...] = ()
+    label: str = ""  # 하위 행의 이름(예: '일반정규직')
 
 
 def find_stated_reason(blocks: Iterable[dict[str, Any]], metric: str, earlier: Decimal,
@@ -229,7 +237,7 @@ def find_stated_reason(blocks: Iterable[dict[str, Any]], metric: str, earlier: D
     found: dict[str, StatedReason] = {}
     for block in blocks:
         text = block.get("text") or ""
-        if block.get("review_required") or not text:
+        if block.get("review_required") or is_table_figure_layer(block) or is_search_only(block) or not text:
             continue
         lines, offset = [], 0
         for raw in text.splitlines(keepends=True):
@@ -250,7 +258,106 @@ def find_stated_reason(blocks: Iterable[dict[str, Any]], metric: str, earlier: D
             begin = start + line.index(reason)
             found.setdefault(reason, StatedReason(reason, block["pdf_page"], block["block_id"], begin,
                                                   begin + len(reason)))
-    return next(iter(found.values())) if len(found) == 1 else None
+    if found:
+        return next(iter(found.values())) if len(found) == 1 else None
+    return _sub_row_reason(blocks, metric_key, earlier, later)
+
+
+TOTAL_LABELS = {"합계", "계", "총계"}
+SECTION_MARK = re.compile(r"^[❍○◦□■▢\uf000]")
+# 조달 재원·수입 표의 하위 행은 '어디서 왔는지'이지 증감 사유가 아니다.
+FUNDING_SECTION = re.compile(r"재원|수입")
+
+
+@dataclass(frozen=True)
+class _Row:
+    block: dict[str, Any]
+    label: str
+    earlier: Decimal
+    later: Decimal
+    change: Decimal
+    reason: StatedReason | None
+
+
+def _amount(text: str) -> Decimal | None:
+    match = re.fullmatch(r"([+△▲-]?)\s*(\d{1,3}(?:,\d{3})+|\d+)", text.strip())
+    if not match:
+        return None
+    value = Decimal(match[2].replace(",", ""))
+    return -value if match[1] in DECREASE_SIGNS else value
+
+
+def _table_row(block: dict[str, Any]) -> _Row | None:
+    """'이름 / 기준값 / 비교값 / 변동[ ∘ 사유]' 네 줄짜리 표 행. 승인 전 블록은 행으로 보지 않는다."""
+    text = block.get("text") or ""
+    if block.get("review_required") or not text:
+        return None
+    lines, offset = [], 0
+    for raw in text.splitlines(keepends=True):
+        if raw.strip():
+            lines.append((raw.rstrip("\r\n"), offset))
+        offset += len(raw)
+    if len(lines) != 4:
+        return None
+    earlier, later = _amount(lines[1][0]), _amount(lines[2][0])
+    line, start = lines[3]
+    match = REASON_LINE.match(line.strip())
+    change = _amount(f"{match['sign']}{match['number']}") if match else _amount(line)
+    if earlier is None or later is None or change is None or later - earlier != change:
+        return None
+    reason = None
+    if match and len(match["reason"]) <= MAX_REASON_CHARS:
+        begin = start + line.index(match["reason"])
+        reason = StatedReason(match["reason"], block["pdf_page"], block["block_id"], begin, begin + len(match["reason"]))
+    return _Row(block, re.sub(r"\s+", "", lines[0][0]), earlier, later, change, reason)
+
+
+def _sub_row_reason(blocks: Iterable[dict[str, Any]], metric_key: str, earlier: Decimal,
+                    later: Decimal) -> StatedReason | None:
+    """Read reasons written only on the sub-rows of the metric's table: '일반정규직 +880 ∘ 사유', '무기계약직 +206 ∘ 사유'.
+
+    A table is a run of consecutive row blocks. It qualifies when one row is its total (named '합계' or the metric)
+    holding both values, and every other row states a reason and the rows add up exactly to both values. A '합계'
+    row is the metric's only if a block before the table on the same page names the metric with both values.
+    Tables under a funding-source heading are skipped; two qualifying tables are ambiguous, so nothing is read.
+    """
+    blocks = list(blocks)
+    wanted = (_display(earlier), _display(later))
+    found = []
+    index = 0
+    while index < len(blocks):
+        run = []
+        while index < len(blocks) and (row := _table_row(blocks[index])):
+            run.append(row)
+            index += 1
+        start = index - len(run)
+        index += 0 if run else 1
+        totals = [row for row in run if row.label in TOTAL_LABELS | {metric_key}
+                  and (row.earlier, row.later) == (earlier, later) and row.reason is None]
+        if len(totals) != 1 or len(run) < 3:
+            continue
+        subs = [row for row in run if row is not totals[0]]
+        if (any(row.reason is None for row in subs) or sum(row.earlier for row in subs) != earlier
+                or sum(row.later for row in subs) != later):
+            continue
+        before = blocks[:start]
+        heading = next((re.sub(r"\s+", "", b.get("text") or "") for b in reversed(before)
+                        if SECTION_MARK.match((b.get("text") or "").strip())), "")
+        if FUNDING_SECTION.search(heading):
+            continue
+        page = totals[0].block["pdf_page"]
+        named = any(b.get("pdf_page") == page and not b.get("review_required")
+                    and metric_key in re.sub(r"\s+", "", b.get("text") or "")
+                    and all(value in (b.get("text") or "") for value in wanted) for b in before)
+        if totals[0].label != metric_key and not named:
+            continue
+        found.append(tuple(replace(row.reason, label=row.label) for row in subs))
+    if len(found) != 1:
+        return None
+    parts = found[0]
+    text = " · ".join(f"{part.label}: {part.text}" for part in parts)
+    first = parts[0]
+    return StatedReason(text, first.page, first.block_id, first.start, first.end, parts=parts)
 
 
 @dataclass(frozen=True)
@@ -424,7 +531,7 @@ def rule_choice(options: Options) -> str | None:
 
 def _stated_reason(request: BudgetRequest, raw: dict[int, tuple[Decimal, str, int]],
                    page_blocks: Callable[[int], list[dict[str, Any]]] | None,
-                   chunk_for_block: Callable[[str], str | None] | None) -> tuple[StatedReason, str] | None:
+                   chunk_for_block: Callable[[str], str | None] | None) -> tuple[StatedReason, list[str]] | None:
     """Find the reason on the pages of the cited values; keep it only if a chunk can cite its block."""
     if page_blocks is None or chunk_for_block is None or set(raw) != set(request.years):
         return None
@@ -434,8 +541,10 @@ def _stated_reason(request: BudgetRequest, raw: dict[int, tuple[Decimal, str, in
     pages = dict.fromkeys(page for _, _, page in raw.values() if page)
     blocks = [block for page in pages for block in page_blocks(page)]
     stated = find_stated_reason(blocks, request.metric, earlier, later)
-    chunk_id = chunk_for_block(stated.block_id) if stated else None
-    return (stated, chunk_id) if stated and chunk_id else None
+    if not stated:
+        return None
+    chunks = [chunk_for_block(part.block_id) for part in stated.parts or (stated,)]
+    return (stated, chunks) if all(chunks) else None
 
 
 def _cite(citations: list[Citation], stated: StatedReason, chunk_id: str, document_key: str, version: str) -> int:
@@ -526,11 +635,19 @@ def augment(result: dict[str, Any], view: dict[str, Any], request: BudgetRequest
     limit = f"{_display(request.limit)}{request.unit} {bound_word}"
     answer.blocks.append(ChecklistBlock(summary=f"차년도 가정 · {limit}", items=items))
     if reason:
-        stated, chunk_id = reason
-        n = _cite(answer.citations, stated, chunk_id, document_key, version)
+        stated, chunk_ids = reason
         word = "증가" if options.change > 0 else "감소"
-        answer.blocks.append(ParagraphBlock(segments=[AnswerSegment(
-            text=f"문서에 적힌 {request.years[1]}년 {word} 사유: ‘{stated.text}’", cite=[n])]))
+        if stated.parts:
+            # 하위 행마다 따로 인용한다. 이어 붙인 글은 원문에 그대로 있는 문장이 아니기 때문이다.
+            segments = [AnswerSegment(text=f"문서에 적힌 {request.years[1]}년 {word} 사유(하위 항목별):", cite=[])]
+            for part, chunk_id in zip(stated.parts, chunk_ids):
+                n = _cite(answer.citations, part, chunk_id, document_key, version)
+                segments.append(AnswerSegment(text=f" {part.label} ‘{part.text}’", cite=[n]))
+            answer.blocks.append(ParagraphBlock(segments=segments))
+        else:
+            n = _cite(answer.citations, stated, chunk_ids[0], document_key, version)
+            answer.blocks.append(ParagraphBlock(segments=[AnswerSegment(
+                text=f"문서에 적힌 {request.years[1]}년 {word} 사유: ‘{stated.text}’", cite=[n])]))
 
     # 2026-12-09부터 확인할 정보는 규칙(rule_choice)이 정한다. Zoro-1은 LLM 라벨 대비 단순 규칙보다 낫지 않았다
     # (docs/zoro-pilot-implementation.md). 모델 경로는 오프라인 평가용 scripts/zoro_decide.py로 옮겼다.

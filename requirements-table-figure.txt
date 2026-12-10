@@ -1,0 +1,3 @@
+# Install in the PDF worker's Python environment alongside PyMuPDF.
+# For CPU-only workers, install torch and torchvision from the PyTorch CPU wheel index first.
+docling==2.157.0

@@ -31,6 +31,8 @@ def quote_options(bundle):
     """
     options = []
     for i, item in enumerate(bundle.evidence_items, 1):
+        if item.search_only:
+            continue
         pieces, current = [], ""
         for line in item.context_text.splitlines(keepends=True):
             if current and len(current) + len(line) > 600:
@@ -75,7 +77,8 @@ class EvaluateCriterionNode:
             validate_bundle(self.client, request_ref, evidence_bundle)
         except (TypeError, ValueError, AttributeError):
             return failure("validate_criterion_input", "INVALID_CRITERION_INPUT", "기준·요청 ID·원문 근거 계약을 확인하세요.")
-        if not evidence_bundle.evidence_items:
+        options = quote_options(evidence_bundle)
+        if not options:
             findings = [ConditionFinding(c.condition_id, claim_id_for(criterion, c),
                 CriterionVerdict.UNDETERMINED, "판정할 원문 근거를 확보하지 못했다.",
                 "검색 후보가 없다는 사실은 문서 내 정보 부재의 증거가 아니다.", [], [])
@@ -88,7 +91,6 @@ class EvaluateCriterionNode:
             _validate_client_config(self.client)
         except (TypeError, ValueError, AttributeError):
             return failure("validate_model_config", "INVALID_MODEL_CONFIG", "모델 접속 설정을 확인하세요.")
-        options = quote_options(evidence_bundle)
         if self.prefer_explicit_numeric and all(explicit_numeric_limits(c.text) for c in criterion.conditions):
             finding = self._numeric_finding(request_ref, criterion, evidence_bundle, options)
             outcome = "insufficient_evidence" if finding.verdict == CriterionVerdict.UNDETERMINED else None
@@ -169,7 +171,7 @@ The code aggregates the criterion as a whole. Do not generate a model claim_id, 
             "chunk_id": item.chunk_id, "document_id": item.document_id,
             "document_version": item.document_version, "context_truncated": item.context_truncated,
             "passages": [{"quote_id": q.quote_id, "text": q.text} for q in options if q.chunk_id == item.chunk_id],
-        } for item in bundle.evidence_items]}
+        } for item in bundle.evidence_items if not item.search_only]}
         return [{"role": "system", "content": system}, {"role": "user", "content": json.dumps(
             payload, ensure_ascii=False, allow_nan=False)}]
 

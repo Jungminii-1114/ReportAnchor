@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 import re
 
-from rag.contracts import ClaimVerification, ContextSpan, DraftClaim, EvidenceItem, Verdict
+from rag.contracts import ClaimVerification, ContextSpan, DraftClaim, EvidenceItem, Verdict, is_search_only, is_table_figure_layer
 
 _YEAR = r"(?:(?:19|20)\d{2}|[’'‘]\d{2})년"
 _NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
@@ -371,6 +371,8 @@ def find_reported_changes(source_blocks, document, metric, totals):
     """
     pages = defaultdict(list)
     for block in source_blocks.values():
+        if is_table_figure_layer(block) or is_search_only(block):
+            continue
         if (block["doc_id"], block["version_sha256"]) == (document.document_id, document.document_version):
             locator = block.get("source_locator") or {}
             if not block.get("review_required") and locator.get("type") == "pdf_page_bbox":
