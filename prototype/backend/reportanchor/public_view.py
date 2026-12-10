@@ -827,3 +827,61 @@ def comparison_choices(context: dict | None) -> list[AnswerChoice]:
         choices.append(AnswerChoice(label=label, choice=candidate["ref"],
                                     baseline_year=candidate.get("baseline_year") if baseline else None))
     return choices
+
+
+def _shift_cites(value, offset: int):
+    """답변 블록 안의 각주 번호(cite)를 offset만큼 민다. 블록 구조는 그대로 둔다."""
+    if isinstance(value, dict):
+        return {key: ([n + offset for n in item] if key == "cite" else _shift_cites(item, offset))
+                for key, item in value.items()}
+    if isinstance(value, list):
+        return [_shift_cites(item, offset) for item in value]
+    return value
+
+
+def merge_reviews(request_ref: str, mode: str, parts: list[tuple[str, dict]], *, route: str | None) -> dict:
+    """이슈 #59: 차례로 실행한 작업 결과를 작업 이름 문단 아래 순서대로 잇는다.
+
+    각주 번호는 앞 결과 뒤로 이어 매기고, 상태는 모두 완료면 완료, 하나라도 결과가 있으면 일부 확인,
+    결과가 하나도 없으면 첫 결과의 상태를 쓴다. 후보 선택 칩은 작업 하나에만 해당하므로 합친 답에는 넣지 않는다.
+    """
+    blocks, citations, notices, verified, unconfirmed, sources = [], [], [], [], [], []
+    candidates, summaries, errors, statuses, memory, search_status = [], [], [], [], None, None
+    for label, review in parts:
+        answer = review["answer"] if isinstance(review["answer"], AnswerView) else AnswerView.model_validate(review["answer"])
+        offset = len(citations)
+        blocks.append(ParagraphBlock(segments=[AnswerSegment(text=f"[{label}]", cite=[])]))
+        if not answer.blocks:
+            blocks.append(ParagraphBlock(segments=[AnswerSegment(text=review["summary_text"], cite=[])]))
+        blocks.extend(_shift_cites(block.model_dump(), offset) for block in answer.blocks)
+        citations.extend(citation.model_copy(update={"n": citation.n + offset}) for citation in answer.citations)
+        notices.extend(notice for notice in answer.notices if notice not in notices)
+        verified.extend(review["verified_claims"])
+        unconfirmed.extend(review["unconfirmed_items"])
+        sources.extend(source for source in review["sources"] if source not in sources)
+        summaries.append(f"{label}: {review['summary_text']}")
+        if review.get("error_message"):
+            errors.append(f"{label}: {review['error_message']}")
+        statuses.append(review["thread_status"])
+        memory = memory or review.get("comparison_memory")
+        audit = review.get("evidence_audit")
+        if audit is not None:
+            audit = audit if isinstance(audit, EvidenceAudit) else EvidenceAudit.model_validate(audit)
+            candidates.extend(audit.candidates)
+            if audit.search_status is not None:
+                order = {"success": 0, "partial": 1, "error": 2}
+                search_status = max(filter(None, (search_status, audit.search_status)), key=order.__getitem__)
+    if all(status == "complete" for status in statuses):
+        status = "complete"
+    elif any(status in ("complete", "partial") for status in statuses):
+        status = "partial"
+    else:
+        status = statuses[0]
+    answer = AnswerView.model_validate({"blocks": blocks, "citations": [c.model_dump() for c in citations],
+                                       "notices": [n.model_dump() for n in notices]})
+    review = build_review(request_ref, mode, status, summary=" / ".join(summaries), answer=answer, verified=verified,
+                          unconfirmed=unconfirmed, sources=sources, error_message="\n".join(errors) or None,
+                          route=route, comparison_memory=memory)
+    audit = (EvidenceAudit(search_status=search_status, candidates=candidates, citations=answer.citations)
+             if any(review.get("evidence_audit") is not None for _, review in parts) else None)
+    return {**review, "evidence_audit": audit}

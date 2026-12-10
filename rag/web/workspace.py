@@ -722,6 +722,10 @@ class Workspace:
     def _new_browser_comparison(self, query, top_k, ids, request_ref, turn):
         demos = self._selected_demos(ids)
         named = [(key, self.records[key]["title"]) for key, _ in demos if self.records[key]["title"] in query]
+        if len(demos) == 2 and (paired := self._period_documents(demos)):
+            # 이슈 #59: 연도가 다른 PDF 두 개는 연도마다 제 문서에서 값을 찾는다. 비교 이력은 문서 하나 기준이라 남기지 않는다.
+            job = self.compare(query, top_k, [key for key, _ in demos], request_ref, period_documents=paired)
+            return dict(route=job["kind"], job_id=job["id"])
         if len(named) > 1 or (not named and len(demos) != 1):
             return self._comparison_clarification(query, request_ref, "document_required",
                 "선택한 자료 중 비교할 PDF 한 개의 이름을 질문에 적어 주세요.")
@@ -799,13 +803,25 @@ class Workspace:
             raise ValueError("문서 요약 요청을 확인하세요.")
         return self._submit_review("summary", query.strip() or "문서 전체 요약", top_k, ids, request_ref)
 
-    def compare(self, query, top_k, ids, request_ref, *, conversation=None, resolved_spec=None):
+    _TITLE_YEAR = re.compile(r"(?<!\d)(20\d{2})(?!\d)")
+
+    def _period_documents(self, demos):
+        """선택한 두 문서의 제목에 서로 다른 연도가 하나씩만 적혀 있으면 ((연도, 문서), ...)."""
+        paired = []
+        for key, demo in demos:
+            years = set(self._TITLE_YEAR.findall(self.records[key]["title"]))
+            if len(years) != 1:
+                return None
+            paired.append((int(years.pop()), DocumentRef(demo.doc_id, demo.version)))
+        return tuple(sorted(paired, key=lambda item: item[0])) if paired[0][0] != paired[1][0] else None
+
+    def compare(self, query, top_k, ids, request_ref, *, conversation=None, resolved_spec=None, period_documents=()):
         if not isinstance(query, str) or len(query) > 1000:
             raise ValueError("정량 비교 질문을 1~1,000자로 입력하세요.")
-        if not isinstance(ids, list) or len(ids) != 1:
+        if not isinstance(ids, list) or len(ids) != (2 if period_documents else 1):
             raise ValueError("정량 비교에서는 PDF 한 개를 선택하세요.")
         return self._submit_review("comparison", query, top_k, ids, request_ref, conversation=conversation,
-                                   resolved_spec=resolved_spec)
+                                   resolved_spec=resolved_spec, period_documents=period_documents)
 
     def _emit_private(self, request_ref, kind, state):
         """private_sink 호출. 보관 훅의 실패가 엔진 잡을 실패시키지 않는다."""
@@ -869,7 +885,8 @@ class Workspace:
         return self._submit_review("criteria_review", query, top_k, ids, request_ref)
 
     def _submit_review(self, kind, query, top_k, ids, request_ref, *, previous_request_ref=None, audit_pages=None,
-                       conversation=None, resolved_spec=None, chat_context=None, split_summary=True):
+                       conversation=None, resolved_spec=None, chat_context=None, split_summary=True,
+                       period_documents=()):
         self._validate_query(query, top_k)
         refs = [request_ref] if previous_request_ref is None else [request_ref, previous_request_ref]
         if any(not isinstance(ref, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", ref) for ref in refs):
@@ -887,7 +904,9 @@ class Workspace:
                 chat_key = [[asdict(turn) for turn in turns], *routing]
             fingerprint = hashlib.sha256(json.dumps(
                 [kind, query, top_k, ids, self.review_revision, previous_request_ref, conversation,
-                 asdict(resolved_spec) if resolved_spec else None, chat_key], ensure_ascii=False).encode()).hexdigest()
+                 asdict(resolved_spec) if resolved_spec else None, chat_key,
+                 [[year, doc.document_id, doc.document_version] for year, doc in period_documents]],
+                ensure_ascii=False).encode()).hexdigest()
             existing = next((job for job in self.jobs.values() if job.get("request_ref") == request_ref), None)
             if existing:
                 if existing.get("fingerprint") != fingerprint:
@@ -907,7 +926,7 @@ class Workspace:
                   "claim_verification": self._claim_worker, "summary": self._summary_worker,
                   "criteria_review": self._criteria_worker, "chat": self._chat_worker}[kind]
         context_args = ((previous, previous_request_ref, split_summary) if kind == "qa"
-                        else (conversation, resolved_spec) if kind == "comparison"
+                        else (conversation, resolved_spec, period_documents) if kind == "comparison"
                         else (chat_context, previous, previous_request_ref) if kind == "chat" else ())
         self.qa_pool.submit(worker, key, query, top_k, list(ids), request_ref, *context_args)
         return self.job(key)
@@ -1141,7 +1160,8 @@ class Workspace:
         except Exception:
             self._update_job(key, status="error", stage="실행 실패", error="검토를 완료하지 못했습니다. 서버 실행 창을 확인하세요.")
 
-    def _comparison_worker(self, key, query, top_k, ids, request_ref, conversation=None, resolved_spec=None):
+    def _comparison_worker(self, key, query, top_k, ids, request_ref, conversation=None, resolved_spec=None,
+                           period_documents=()):
         started = time.monotonic()
         try:
             with self.model_lock:
@@ -1152,7 +1172,8 @@ class Workspace:
                     raise ValueError("정량 비교는 로컬 Ollama 모델을 사용합니다.")
                 workflow = ComparativeAnalysisWorkflow(retriever, chunks, blocks, self.draft_node.client,
                                                        top_k=top_k, prefer_source_evidence=True, human_approvals=approvals)
-                task = ComparisonTask(request_ref, query, scope, resolved_spec=resolved_spec)
+                task = ComparisonTask(request_ref, query, scope, resolved_spec=resolved_spec,
+                                      period_documents=period_documents)
                 state = dict(task=task, index=0, target_bundles=[], errors=[])
                 labels = {"N-07": "비교 기준 정리 완료", "N-01": "관련 근거 검색 완료",
                           "N-02": "원문 문맥 연결 완료", "N-08": "비교 가능성 검사 완료",

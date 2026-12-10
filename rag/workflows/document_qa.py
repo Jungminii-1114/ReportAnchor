@@ -24,6 +24,7 @@ from rag.contracts import (
 )
 from rag.nodes._claim_guards import asks_for_whole_document, conflicting_claims, is_request_not_statement
 from rag.nodes.draft_answer import DraftAnswerNode
+from rag.retrieval.query_expansion import expand_query
 from rag.nodes.get_source_context import build_chunk_lookup, get_source_context, load_block_lookup
 from rag.nodes.retrieve_evidence import retrieve_evidence
 from rag.nodes.verify_grounding import VerifyGroundingNode
@@ -155,6 +156,13 @@ class DocumentQAWorkflow:
         result = _checked(result, RetrievalCandidates, task.request_ref)
         if result.status != "error" and not isinstance(result.data.candidates, list):
             result = _contract_error()
+        if result.status != "error" and not result.data.candidates and (expanded := expand_query(task.question)):
+            # 이슈 #59: 질문 표현과 원문 단어가 달라 후보가 없으면 동의어·약칭을 붙여 한 번 더 찾는다.
+            retry = _checked(retrieve_evidence(RetrievalRequest(task.request_ref, expanded,
+                task.document_scope, task.retrieval_profile), self.retriever, top_k=self.top_k),
+                RetrievalCandidates, task.request_ref)
+            if retry.status != "error" and isinstance(retry.data.candidates, list) and retry.data.candidates:
+                result = retry
         return {"n01": result}
 
     def _context(self, state):

@@ -300,6 +300,20 @@ class ComparisonNodeTests(unittest.TestCase):
         text = "A 보고서랑 B 보고서 2024년 2025년 경상운영비 비교"
         self.assertEqual(run("A 보고서", "B 보고서", scope=two, text=text).data.unsupported_reasons, ["cross_document"])
 
+    def test_two_documents_pair_each_year_with_its_own_document(self):
+        """이슈 #59: 앱이 연도마다 문서를 정해 주면 PDF 두 개 비교도 문서별로 값을 찾는다."""
+        a, b = DocumentRef("doc", "v1"), DocumentRef("other", "v1")
+        def run(pairs, mentions=(), text="2024년 대비 2025년 경상운영비 증가액"):
+            llm = Client(slots={"metric": METRIC, "document_mentions": list(mentions), "constraints": [], "unsupported": []})
+            return spec(text, llm, document_scope=[a, b], period_documents=pairs)
+        paired = run(((2024, a), (2025, b))).data.spec
+        self.assertEqual([(t.period.value, t.document_id) for t in paired.targets], [(2024, "doc"), (2025, "other")])
+        named = run(((2024, a), (2025, b)), ("A 보고서", "B 보고서"), "A 보고서랑 B 보고서 2024년 대비 2025년 경상운영비 증가액")
+        self.assertIsNotNone(named.data.spec)
+        for pairs in ((), ((2024, a), (2025, a)), ((2023, a), (2025, b)),
+                      ((2024, a), (2025, DocumentRef("doc", "v2")))):
+            self.assertEqual(run(pairs).data.missing_fields, ["document"], pairs)
+
     def test_operations_are_not_silently_dropped_or_added(self):
         both = ["difference", "percent_change"]
         for wording, expected in (

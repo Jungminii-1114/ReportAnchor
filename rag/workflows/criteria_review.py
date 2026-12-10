@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import argparse
 from copy import deepcopy
-from dataclasses import asdict, is_dataclass
+from dataclasses import asdict, is_dataclass, replace
 import json
 import os
 from pathlib import Path
@@ -155,6 +155,30 @@ class CriteriaReviewWorkflow:
             except (TypeError, ValueError, AttributeError): r = _contract_failure()
         return {"n05": r}
 
+    CONDITION_HITS = 2  # 조건마다 더 가져올 후보 수
+
+    def _add_condition_hits(self, r, t, c):
+        """이슈 #59: 조건이 여러 개면 조건 문장으로도 검색해, 기준 문장 검색에서 빠진 조건의 근거를 보탠다.
+
+        기준 문장 검색 결과를 앞에 두고, 조건별 상위 후보 가운데 아직 없는 것만 뒤에 붙인다(순위는 다시 매긴다).
+        조건 검색이 실패하면 기준 문장 검색 결과만 쓴다.
+        """
+        merged = list(r.data.candidates)
+        seen = {candidate.chunk_id for candidate in merged}
+        for condition in c.conditions:
+            extra = retrieve_evidence(RetrievalRequest(t.request_ref, condition.text, t.document_scope,
+                                                       t.retrieval_profile), self.retriever, top_k=self.CONDITION_HITS)
+            if extra.status == "error" or not isinstance(extra.data, RetrievalCandidates):
+                continue
+            for candidate in extra.data.candidates:
+                if candidate.chunk_id not in seen:
+                    seen.add(candidate.chunk_id)
+                    merged.append(candidate)
+        if len(merged) == len(r.data.candidates):
+            return r
+        ranked = [replace(candidate, rank=rank) for rank, candidate in enumerate(merged, 1)]
+        return replace(r, data=replace(r.data, candidates=ranked))
+
     def _criterion(self, state):
         return state["n05"].data.criteria[state["index"]]
 
@@ -162,6 +186,8 @@ class CriteriaReviewWorkflow:
         t, c = state["task"], self._criterion(state)
         r = _checked(retrieve_evidence(RetrievalRequest(t.request_ref, c.original_text, t.document_scope,
             t.retrieval_profile), self.retriever, top_k=self.top_k), RetrievalCandidates, t.request_ref)
+        if r.status != "error" and len(c.conditions) > 1:
+            r = self._add_condition_hits(r, t, c)
         if r.status != "error":
             try:
                 allowed = {(d.document_id, d.document_version) for d in t.document_scope}; ids = set()
