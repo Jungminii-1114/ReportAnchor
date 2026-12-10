@@ -91,6 +91,13 @@ class ReviewedRepairs(unittest.TestCase):
                 self.assertFalse(any('table_source_layout_requires_review' in r['review_reasons']for r in c['block_reviews']))
         self.assertEqual(check(out)['status'],'PASS')
 
+    def test_unicode_review_report_is_utf8(self):
+        out,plan,_,_=self.setup_case()
+        plan['plan_id']='검토 보고서'
+        self.apply(out,plan)
+        report=json.loads((out/'reviewed_table_repairs_report.json').read_text(encoding='utf-8'))
+        self.assertEqual(report['plan_id'],plan['plan_id'])
+
     def test_plan_on_another_page_is_not_silently_applied(self):
         out,plan,action,_=self.setup_case();action['pdf_page']=9
         report=self.apply(out,plan)

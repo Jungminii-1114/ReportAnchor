@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "ReportAnchor table-context/4",
-  "description": "Exact extraction evidence plus separate readable projections. JSON Schema validates shape; check_table_context_contract.py validates source slices, header-block equality, units, statuses and shared regression cases.",
+  "title": "ReportAnchor table-context/5",
+  "description": "Exact extraction evidence plus separate readable projections. JSON Schema validates shape; check_table_context_contract.py validates source slices, header-block equality, units, statuses and shared regression cases. Schema /5 adds per-cell units with exact sources and explicit applicability scope; table-level units retain their existing meaning.",
   "$comment": "Keep text/source_spans under the existing contiguous original-text N-02 contract. table_context enriches evidence without changing that contract. Unknown extension fields are permitted; changing documented field shape/meaning requires a new schema_version.",
   "type": "object",
   "required": [
@@ -16,7 +16,7 @@
   ],
   "properties": {
     "schema_version": {
-      "const": "table-context/4",
+      "const": "table-context/5",
       "description": "Contract version. Increment when field meaning or structure changes; producer bug fixes keep this version."
     },
     "table_id": {
@@ -446,7 +446,8 @@
         "row_header_sources",
         "column_header_sources",
         "source_cell",
-        "header_status"
+        "header_status",
+        "unit_status"
       ],
       "properties": {
         "value": {
@@ -625,8 +626,72 @@
               "const": false
             }
           }
+        },
+        "unit": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Explicit unit applicable to this cell, not necessarily the table-wide unit. No conversion or unit inference from values."
+        },
+        "unit_source": {
+          "$ref": "#/$defs/metadata",
+          "description": "Exact uniquely occurring original substring; may be a column/row header, this cell, or a scoped table note."
+        },
+        "unit_status": {
+          "$ref": "#/$defs/status"
+        },
+        "unit_scope": {
+          "enum": [
+            "column_header",
+            "row_header",
+            "cell_literal",
+            "table_note"
+          ],
+          "description": "Why this original source applies to this cell. Column headers take precedence over table notes; conflicts with a literal cell suffix remain unresolved."
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "unit_status": {
+                "properties": {
+                  "status": {
+                    "const": "anchored"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "unit",
+              "unit_source",
+              "unit_scope"
+            ]
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "unit"
+                  ]
+                },
+                {
+                  "required": [
+                    "unit_source"
+                  ]
+                },
+                {
+                  "required": [
+                    "unit_scope"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
     }
   }
 }

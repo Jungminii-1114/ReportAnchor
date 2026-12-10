@@ -189,8 +189,15 @@ def apply_reviewed_repairs(folder,plan_path):
             ctx['reextraction_provenance']=dict(method=extra['method'],source_pdf_sha256=plan['source_pdf_sha256'],
                 replaces_incomplete_alternative=False,**provenance)
             force_review(c,'native_reextraction_requires_user_review');identify(c);chunks.append(c)
+    # Rebind units after reviewed header/subcell repairs and fresh extraction.
+    from source_anchors import SourceAnchors
+    from table_context_contract import bind_cell_units
+    unit_anchors=SourceAnchors(records,blocks)
     for c in chunks:
-        if c.get('table_context'):c['table_context']['schema_version']=SCHEMA_VERSION
+        if c.get('table_context'):
+            c['table_context']['schema_version']=SCHEMA_VERSION
+            bind_cell_units(c['table_context'],unit_anchors)
+            identify(c)
     for bid,b in originals.items():
         if blocks[bid]!=b:raise ValueError('Original source block mutated')
     # Original inventory stays byte-identical; a newly extracted ORIGINAL block
@@ -213,5 +220,5 @@ def apply_reviewed_repairs(folder,plan_path):
         source_records_change_reason=('fresh_native_reextraction_appended_original_bytes_preserved' if extra_added else 'no_source_record_change'),
         incomplete_old_alternative_kept_for_review=sum(a['kind']=='reextract_missing_parent'for a in actions),
         output_chunks=len(chunks),output_source_records=len(records),model_calls=0,human_approval_claimed=False)
-    (root/'reviewed_table_repairs_report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n')
+    (root/'reviewed_table_repairs_report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
     return report

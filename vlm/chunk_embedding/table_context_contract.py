@@ -1,4 +1,4 @@
-"""table-context/4: exact extraction references, separate display projections.
+"""table-context/5: exact extraction references, separate display projections.
 
 `value` and header paths equal the referenced serialized block slices (JSON
 escapes are NOT decoded). `display_value` and display_*_header_path normalize
@@ -11,7 +11,7 @@ import copy
 import json
 import re
 
-SCHEMA_VERSION = 'table-context/4'
+SCHEMA_VERSION = 'table-context/5'
 _UNIT_NOTE = re.compile(r'[（(]?\s*단위\s*[:：]\s*([^()（）\n]{1,40})[）)]?')
 _HEADER_UNIT = re.compile(r'[（(]\s*((?:백만|천|억)?원|%|퍼센트|명|개|건|회|시간|일|개월|년|톤|kg|km|㎡)\s*[）)]')
 _STANDALONE_UNIT = re.compile(r'\s*((?:백만|천|억)?원|%|명|개|건|회)\s*')
@@ -41,7 +41,13 @@ def unique_source(ref, anchors):
         ref['source_scope'] = 'enclosing_original_cell_or_row'
         parent = copy.deepcopy(ref)
         pointer = parent['json_pointer']
-        if pointer.endswith('/text') or pointer.endswith('/unit') or pointer.rsplit('/',1)[-1].isdigit():
+        from source_anchors import resolve_pointer
+        record=anchors.records[parent['source_record']['block_id']]
+        _,_,parsed,_=anchors.field(record,parent['source_record'].get('alternative_index'))
+        node=resolve_pointer(parsed,pointer)
+        # A reference may already address a cell OBJECT. Do not widen /cells/1
+        # to the complete /cells array just because its last token is numeric.
+        if not isinstance(node,(dict,list)):
             parent['json_pointer'] = pointer.rsplit('/', 1)[0]
         span = anchors.object_span(parent)
         text = anchors.blocks[span['block_id']]['text'][span['start_char']:span['end_char']]
@@ -244,3 +250,91 @@ def finalize(context, anchors):
             status['column']=dict(status='unresolved', reason='retained_table_column_structure_inconsistent')
             fact['structure_status']=dict(status='review_required', reason='header_mapping_blocked_by_source_layout')
         fact['header_status'] = status
+    bind_cell_units(context, anchors)
+
+
+_ATOMIC_UNIT = re.compile(r'(?:(?:백만|천|억)?원|%|퍼센트|명|개|건|회|시간|일|개월|년|톤|kg|km|㎡)')
+_NUMERIC_CELL = re.compile(r'[△Δ▲+−-]?(?:[0-9][0-9,]*(?:\.[0-9]+)?|[-–—])')
+
+
+def _unit_tokens(text):
+    """Only explicit parenthesized units or a standalone unit label."""
+    values=[display(m[1]) for m in _HEADER_UNIT.finditer(text)]
+    if _STANDALONE_UNIT.fullmatch(text):values.append(display(text))
+    return set(values)
+
+
+def _cell_unit_source(ref, context, anchors):
+    ref=copy.deepcopy(ref)
+    if 'source_record' not in ref and ref.get('json_pointer'):
+        ref['source_record']=copy.deepcopy(context['source_record'])
+    return unique_source(ref, anchors)
+
+
+def _axis_unit(fact, axis, context, anchors):
+    # Paths are outer-to-inner. A nearer explicit header overrides its ancestor;
+    # unrelated body text never contributes a unit.
+    for label,ref in reversed(list(zip(fact['display_'+axis+'_header_path'],fact[axis+'_header_sources']))):
+        units=_unit_tokens(label)
+        if not units:continue
+        src=_cell_unit_source(ref,context,anchors)
+        if len(units)!=1 or not src:
+            return dict(status='unresolved',reason='ambiguous_or_unanchored_'+axis+'_header_unit')
+        unit=next(iter(units))
+        if unit not in reference_text(ref,anchors):
+            return dict(status='unresolved',reason='unit_not_literal_in_original_header')
+        return dict(status='anchored',unit=unit,source=src,scope=axis+'_header')
+    return None
+
+
+def _table_note_unit(context, anchors):
+    candidates=[]
+    if context.get('unit_source'):
+        candidates.append(dict(unit=context['unit'],source=context['unit_source']))
+    candidates.extend(context.get('unit_status',{}).get('candidates',[]))
+    found=[]
+    for candidate in candidates:
+        unit,src=candidate['unit'],candidate['source']
+        if not _ATOMIC_UNIT.fullmatch(unit):continue
+        # A header labelled 'people' does not establish a unit for other columns.
+        # A table-wide fallback requires an explicit note/unit field.
+        note=_UNIT_NOTE.search(src['text'])
+        marked=False
+        if src.get('source_record') and src.get('json_pointer'):
+            marked=unit_field_kind(src,anchors)=='unit_note'
+        if not (note and display(note[1])==unit or marked):continue
+        if unit in src['text']:found.append((unit,src))
+    if len({u for u,_ in found})==1:
+        return dict(status='anchored',unit=found[0][0],source=found[0][1],scope='table_note')
+    if found:return dict(status='unresolved',reason='conflicting_table_unit_notes')
+    return None
+
+
+def bind_cell_units(context, anchors):
+    """Attach exact, uniquely locatable per-cell units; never approve evidence.
+
+    Precedence: explicit column header, row header, literal suffix in the cell,
+    then an explicit table unit note for bare numeric values. Header/literal
+    conflicts remain unresolved. A percent column overrides a monetary note.
+    Table-level unit fields retain their original conservative meaning.
+    """
+    default=_table_note_unit(context,anchors)
+    for fact in context['cells']:
+        for name in ('unit','unit_source','unit_scope'):fact.pop(name,None)
+        direct=_INLINE_AMOUNT_UNIT.fullmatch(fact['display_value'])
+        literal=None
+        if direct:
+            src=_cell_unit_source(fact['source_cell'],context,anchors)
+            if src and direct[1]in reference_text(fact['source_cell'],anchors):
+                literal=dict(status='anchored',unit=direct[1],source=src,scope='cell_literal')
+            else:literal=dict(status='unresolved',reason='cell_literal_unit_source_not_unique')
+        chosen=_axis_unit(fact,'column',context,anchors) or _axis_unit(fact,'row',context,anchors)
+        if chosen and chosen['status']=='anchored' and direct and chosen['unit']!=direct[1]:
+            chosen=dict(status='unresolved',reason='cell_literal_unit_conflicts_with_header')
+        if chosen is None:chosen=literal
+        if chosen is None and _NUMERIC_CELL.fullmatch(fact['display_value']):chosen=default
+        if chosen is None:chosen=dict(status='unavailable',reason='no_explicit_scoped_cell_unit')
+        fact['unit_status']={k:v for k,v in chosen.items()if k in ('status','reason')}
+        if chosen['status']=='anchored':
+            fact.update(unit=chosen['unit'],unit_source=copy.deepcopy(chosen['source']),unit_scope=chosen['scope'])
+    return context

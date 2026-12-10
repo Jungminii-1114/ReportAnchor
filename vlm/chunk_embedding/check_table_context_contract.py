@@ -1,4 +1,4 @@
-"""Check table-context/4 exact references and shared cases without model calls."""
+"""Check table-context/5 exact references and shared cases without model calls."""
 import argparse
 import collections
 import json
@@ -73,6 +73,32 @@ def check(folder, cases_path=None):
             raise ValueError('Unit is absent in its source')
         for f in t['cells']:
             exact(f['source_cell'],f['value']); refs += 1
+            unit_status=f.get('unit_status',{})
+            if unit_status.get('status')=='anchored':
+                src=f['unit_source'];span=src['source_span'];scope=f['unit_scope']
+                if src['block_id']!=span['block_id'] or span['pdf_page']!=t['pdf_page']:
+                    raise ValueError('Cell unit source identity/page mismatch')
+                exact(src,src['text']);refs+=1
+                if blocks[src['block_id']]['text'].count(src['text'])!=1 or f['unit']not in src['text']:
+                    raise ValueError('Cell unit source is ambiguous or lacks its unit')
+                if scope in {'column_header','row_header'}:
+                    axis=scope.split('_')[0]
+                    relevant=[r['source_span']for r in f[axis+'_header_sources']]
+                    if not any(h['block_id']==span['block_id'] and
+                        f['unit']in blocks[h['block_id']]['text'][h['start_char']:h['end_char']] and
+                        ((span['start_char']<=h['start_char']<h['end_char']<=span['end_char'])or
+                         (h['start_char']<=span['start_char']<span['end_char']<=h['end_char']))for h in relevant):
+                        raise ValueError('Cell unit does not reference its own axis headers')
+                elif scope=='cell_literal':
+                    v=f['source_cell']['source_span']
+                    if span['block_id']!=v['block_id'] or f['unit']not in f['value'] or not (
+                        span['start_char']<=v['start_char']<v['end_char']<=span['end_char']):
+                        raise ValueError('Cell literal unit source does not contain its value')
+                elif scope!='table_note':raise ValueError('Unknown cell unit scope')
+            elif unit_status.get('status') in {'unavailable','unresolved'} and unit_status.get('reason'):
+                if any(k in f for k in ('unit','unit_source','unit_scope')):
+                    raise ValueError('Unresolved cell unit cannot claim an anchored unit')
+            else:raise ValueError('Cell unit status/reason missing')
             original=f['source_cell'].get('original_cell_source_span')
             if original:
                 exact({'source_span':original});sp=f['source_cell']['source_span']
@@ -106,6 +132,7 @@ def check(folder, cases_path=None):
             key = (src['block_id'],src['start_char'],src['end_char'])
             facts.setdefault(key,(c,t,f))
     case_results=[]
+    cell_unit_case_results=[]
     if cases_path:
         gold=json.loads(Path(cases_path).read_text(encoding='utf-8'))
         identities={c['version_sha256'] for c in chunks}
@@ -126,6 +153,16 @@ def check(folder, cases_path=None):
             if not matches:
                 raise ValueError('Missing anchored regression case: '+str(case))
             case_results.append(dict(**case, matched_chunks=sorted(set(matches))))
+        for case in gold.get('cell_unit_cases',[]):
+            matches=[]
+            for c,t,f in facts.values():
+                if c['search_projection']['role']!='primary' or t['pdf_page']!=case['page']:continue
+                if (f['display_value']==case['value'] and norm(case['row'])in norm(' / '.join(f['display_row_header_path']))
+                    and norm(case['column'])in norm(' / '.join(f['display_column_header_path']))
+                    and f.get('unit')==case['unit'] and f['unit_status']['status']=='anchored'):
+                    matches.append(c['chunk_id'])
+            if not matches:raise ValueError('Missing exact cell-unit regression case: '+str(case))
+            cell_unit_case_results.append(dict(**case,matched_chunks=sorted(set(matches))))
     return dict(status='PASS',schema_version=SCHEMA_VERSION,chunks=windows,unique_cells=len(facts),
         exact_reference_checks=refs,table_variants=len(tables),
         cells_with_both_header_axes=sum(bool(f['row_header_sources'] and f['column_header_sources']) for c,t,f in facts.values()),
@@ -134,6 +171,8 @@ def check(folder, cases_path=None):
         cells_with_structural_column_header_failure=sum(f['header_status']['column']['status']=='unresolved' for c,t,f in facts.values()),
         cells_with_explicit_missing_axis=sum(not(f['row_header_sources'] and f['column_header_sources']) for c,t,f in facts.values()),
         units=dict(collections.Counter(t['unit_status']['status'] for t in tables.values())),
+        cell_units=dict(collections.Counter(f['unit_status']['status']for c,t,f in facts.values())),
+        cell_unit_regression_cases=cell_unit_case_results,
         regression_cases=case_results,model_calls=0,
         scope='Exact serialized extraction references and regression cases; no semantic accuracy or human approval claim')
 

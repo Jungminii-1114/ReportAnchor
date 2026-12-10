@@ -12,7 +12,7 @@ import unicodedata
 from source_anchors import SourceAnchors
 from table_context_contract import augment_metadata
 
-VERSION='readable-search/14-reviewed-source-links'
+VERSION='readable-search/17-pdf-header-geometry'
 def read(path):
     return [json.loads(x) for x in Path(path).read_text(encoding='utf-8-sig').splitlines() if x.strip()]
 def write(path,rows):
@@ -727,12 +727,15 @@ def pack_native(chunks,max_chars):
     return result
 
 
-def prepare(folder,output,max_chars=1000,max_source_chars=4000,reviewed_repairs=None):
+def prepare(folder,output,max_chars=1000,max_source_chars=4000,reviewed_repairs=None,source_pdf=None):
     root=Path(folder).resolve();out=Path(output).resolve()
     if out==root or (out.exists() and any(out.iterdir())):
         raise ValueError('새 빈 output 폴더를 지정하세요.')
     records=read(root/'source_records.jsonl')
     manifest=json.loads((root/'manifest.json').read_text(encoding='utf-8-sig'))
+    if source_pdf:
+        from pdf_header_geometry import validate_pdf
+        validate_pdf(source_pdf,manifest['version_sha256'])
     original_blocks={b['block_id']:b for b in read(root/'blocks.jsonl')}
     input_blocks=copy.deepcopy(original_blocks)
     anchors=SourceAnchors(records,original_blocks)
@@ -933,6 +936,12 @@ def prepare(folder,output,max_chars=1000,max_source_chars=4000,reviewed_repairs=
                       canonical_blocks_byte_identical=(root/'blocks.jsonl').read_bytes()==(out/'blocks.jsonl').read_bytes(),
                       table_layout_chunks=dict(collections.Counter(c['search_projection']['table_layout'] for c in final_chunks if c['search_projection'].get('table_layout'))))
         (out/'search_prepare_report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
+    if source_pdf:
+        from pdf_header_geometry import apply_pdf_header_links
+        report['pdf_header_geometry']=apply_pdf_header_links(out,source_pdf)
+        final_chunks=read(out/'chunks.jsonl')
+        report['review_chunks']=sum(c['review_required'] for c in final_chunks)
+        (out/'search_prepare_report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
     return report
 
 def main():
@@ -942,9 +951,10 @@ def main():
     p.add_argument('--max-source-chars',type=int,default=4000,
                    help='Target original-window characters; a single atomic table cell/row may exceed it')
     p.add_argument('--reviewed-table-repairs',help='Explicit PDF-reviewed linkage plan; original block hashes must match')
+    p.add_argument('--source-pdf',help='Optional hash-matched original PDF for conservative grid-based header links; requires PyMuPDF and NumPy')
     a=p.parse_args()
     if a.max_chars<500:p.error('max-chars >=500')
     if a.max_source_chars<500:p.error('max-source-chars >=500')
-    print(json.dumps(prepare(a.input,a.output,a.max_chars,a.max_source_chars,a.reviewed_table_repairs),ensure_ascii=False,indent=2))
+    print(json.dumps(prepare(a.input,a.output,a.max_chars,a.max_source_chars,a.reviewed_table_repairs,a.source_pdf),ensure_ascii=False,indent=2))
 if __name__=='__main__':main()
 
