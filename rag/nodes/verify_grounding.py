@@ -18,7 +18,7 @@ N-03 · verify_grounding — 주장과 원문 근거의 정합성 검증.
 from __future__ import annotations
 
 import argparse
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import json
 import math
 import os
@@ -48,11 +48,18 @@ from rag.llm.response_schemas import verification_response_schema
 from rag.retrieval.tokenizer import tokenize
 
 
+def verifiable_evidence(items: list[EvidenceItem]) -> list[EvidenceItem]:
+    """사실 검증에 쓸 근거. 검색 전용(그림 설명) 조각은 빼고 나머지로 검증한다(이슈 #58-3).
+
+    OCR·VLM으로 읽은 근거(review_required)도 그대로 검증한다. 업로드 승인 단계는 없애고(#56), 대신 화면이
+    원본 영역 이미지와 '이미지 판독' 배지를 함께 보여 준다(#57).
+    """
+    return [item for item in items if not item.search_only]
+
+
 def evidence_withhold_reason(items: list[EvidenceItem]) -> str | None:
-    if any(item.search_only for item in items):
+    if items and not verifiable_evidence(items):
         return "검색 전용 자료는 사실 검증의 근거로 사용할 수 없습니다."
-    if any(item.review_required for item in items):
-        return "미검증 추출을 원문 이미지에서 대조해야 합니다."
     return None
 
 
@@ -158,6 +165,11 @@ class VerifyGroundingNode:
                 checks.append(ClaimVerification(claim.claim_id, Verdict.INSUFFICIENT,
                     reason, list(claim.evidence_refs)))
                 continue
+            if len(usable := verifiable_evidence(evidence)) != len(evidence):
+                # 검색 전용 조각을 함께 인용했으면 그 조각만 빼고 확인 가능한 근거로 검증한다.
+                evidence = usable
+                claim = replace(claim, evidence_refs=[ref for ref in claim.evidence_refs
+                                                      if any(item.chunk_id == ref for item in usable)])
 
             if check := verify_source_amount(claim, evidence, self.source_blocks):
                 if check.verdict == Verdict.SUPPORTED and (hold := table_amount_withhold_reason(claim.claim_text, evidence)):

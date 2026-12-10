@@ -62,15 +62,27 @@ def evidence_candidates(retrieval: RetrievalCandidates, chunks, blocks) -> Retri
     ])
 
 
-def answer_chunks(chunks: list[dict]) -> list[dict]:
-    """답변 근거로 검색할 청크. OCR·VLM 보완 청크(review_required)는 원문 청크가 있으면 뺀다.
+def covered_by_native_text(chunk: dict, native_pages: set, has_native: bool) -> bool:
+    """OCR·VLM 청크의 모든 쪽에 이미 원문 텍스트 청크가 있으면 중복 보완본으로 본다.
 
-    보완 청크는 원문 이미지와 대조해야 하는 미검증 추출이므로 확정 근거로 쓰지 않는다.
-    문서 전체가 보완 청크뿐이면 그대로 두고, 근거 검증 단계에서 확정을 보류한다.
+    쪽 정보가 없는 청크는 예전처럼 문서에 원문 청크가 하나라도 있으면 보완본으로 본다.
+    """
+    if not chunk.get("review_required"):
+        return False
+    pages = set(chunk.get("pdf_pages") or ())
+    return pages <= native_pages if pages else has_native
+
+
+def answer_chunks(chunks: list[dict]) -> list[dict]:
+    """답변 근거로 검색할 청크. 검색 전용 청크와, 원문 텍스트가 이미 있는 쪽의 OCR·VLM 보완 청크만 뺀다.
+
+    이슈 #56: 승인 대기 때문에 빼지 않는다. 원문 텍스트가 없는 쪽(스캔 쪽 OCR 등)은 답변 근거로 쓰고,
+    화면이 원본 영역 이미지와 '이미지 판독' 배지를 함께 보여 준다.
     """
     eligible = [chunk for chunk in chunks if not is_search_only(chunk)]
-    primary = [chunk for chunk in eligible if not chunk.get("review_required")]
-    return primary or eligible
+    native = [chunk for chunk in eligible if not chunk.get("review_required")]
+    native_pages = {page for chunk in native for page in chunk.get("pdf_pages") or ()}
+    return [chunk for chunk in eligible if not covered_by_native_text(chunk, native_pages, bool(native))]
 
 
 class BM25Retriever:

@@ -112,6 +112,10 @@ class Citation(BaseModel):
     quote: str = Field(max_length=EXCERPT_CHARS)
     highlight_block_ids: list[str]
     block_only: bool = False
+    # 이슈 #57: 표·그림·스캔 근거는 원본 영역 이미지를 함께 보여 준다(GET …/pages/{page}/region).
+    region_image: bool = Field(default=False, exclude_if=lambda value: not value)
+    # 이슈 #56: OCR·VLM으로 읽은 근거는 승인 대신 작은 '이미지 판독' 배지로 구분한다.
+    image_reading: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class EvidenceCandidate(BaseModel):
@@ -263,6 +267,8 @@ class CitationRegistry:
                     quote=quote,
                     highlight_block_ids=blocks,
                     block_only=ev.get("block_only", False),
+                    region_image=bool(ev.get("visual_region")),
+                    image_reading=bool(ev.get("image_reading")),
                 )
                 self._by_key[key] = citation
             numbers[citation.n] = None
@@ -401,7 +407,8 @@ def _evidence_entry(source: dict, docs: dict, *, summary: bool = False, include_
             return None
         return {"chunk_id": chunk_id, "document_id": key, "document_version": docs[key]["document_version"],
                 "pages": pages, "chunk_text": source["context_text"], "expanded_pages": [],
-                "review_required": True, "source_refs": [], "search_only": True}
+                "review_required": True, "source_refs": [], "search_only": True,
+                "visual_region": True, "image_reading": True}
     spans = source.get("source_spans") or source.get("context_source_spans") or []
     with_text = [*(source.get("context_source_spans") or []), *spans]
     return {
@@ -410,6 +417,8 @@ def _evidence_entry(source: dict, docs: dict, *, summary: bool = False, include_
         "chunk_id": chunk_id, "document_id": key, "document_version": docs[key]["document_version"],
         "pages": pages, "chunk_text": source.get("text") or "", "expanded_pages": [],
         "review_required": source.get("review_required", False),
+        "visual_region": bool(source.get("visual_region")),
+        "image_reading": bool(source.get("image_reading")),
         "source_refs": [{"block_id": s["block_id"]} for s in spans if isinstance(s.get("block_id"), str)],
     }
 
@@ -607,9 +616,6 @@ def project_search(result: dict, docs: dict) -> dict:
     answer = compose_search(used, docs)
     if any(is_search_only(entry) for entry in used):
         answer.notices.append(AnswerNotice(code="search_only", text="검색 전용 항목은 미검증 그림 설명이며 인용 근거로 쓰이지 않습니다."))
-    if any(entry["review_required"] and not is_search_only(entry) for entry in used):
-        answer.notices.append(AnswerNotice(code="extraction_review_required",
-                                           text="OCR·VLM 추출 결과는 원문과 대조해 주세요."))
     return {"status": "complete" if used else "insufficient",
             "summary": answer.blocks[0].segments[0].text,
             "notice": None if used else "검색어를 바꾸거나 다른 문서를 선택해 보세요.",
@@ -625,8 +631,9 @@ def project_t01(result: dict, docs: dict, rejected_texts: frozenset[str] = froze
                 related_figures: list[dict] | None = None) -> dict:
     """T-01 → paragraph. 확정 주장과 표 확인이 필요한 주장을 각각 표시한다.
 
-    `rejected_texts`: H-02 원본에서 확정되지 못한 초안 문장(정규화). 엔진 결과의 미확정 문장과 함께,
-    같은 문장의 확정 사본도 공개하지 않는다(판정이 충돌한 문장은 보류).
+    `rejected_texts`: H-02 원본에서 반박(contradicted)된 초안 문장(정규화). 같은 문장의 확정 사본도
+    공개하지 않는다(판정이 충돌한 문장은 보류). 이슈 #58-4: 단순 근거 부족·검증 실패 사본은 반대 근거가
+    아니므로 확인된 사본을 숨기지 않는다.
     """
     workflow = result["workflow_result"]
     sources = result.get("sources") or []
@@ -637,7 +644,8 @@ def project_t01(result: dict, docs: dict, rejected_texts: frozenset[str] = froze
     verified, unconfirmed = [], []
     table_checks: list[tuple[str, list[str]]] = []
     blocked = set(rejected_texts) | {_norm(item["claim_text"]) for item in workflow["unconfirmed_items"]
-                                     if isinstance(item.get("claim_text"), str)}
+                                     if isinstance(item.get("claim_text"), str)
+                                     and item.get("reason_code") in _CONTRADICTED_CODES}
     blocked.update(_norm(claim_text) for claim_text in table_check_texts.values())
     cite_refs: dict[str, list[str]] = {}
     for claim in workflow["verified_claims"]:
