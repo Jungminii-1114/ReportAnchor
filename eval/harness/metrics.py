@@ -154,15 +154,19 @@ def _numbers_present(gold: dict, text: str) -> bool | None:
     if not numbers:
         return None
     body = norm(text)
-    return all(norm(number) in body for number in numbers)
+    return all(re.search(r"(?<![\d.])" + re.escape(norm(number)) + r"(?!\d|\.\d)", body)
+               for number in numbers)
 
 
 def citation_scores(question: dict, result: dict, doc_keys: dict[str, str]) -> dict:
     """쪽 단위 인용 정확도. precision: 인용 중 정답 근거 쪽을 가리키는 비율. recall: 정답 근거 중 인용된 비율."""
     evidence = question.get("evidence") or []
     citations = ((result or {}).get("answer") or {}).get("citations") or []
-    if not evidence or not citations:
-        return {"citation_precision": None, "citation_recall": None, "citations": len(citations)}
+    if not evidence:
+        return {"citation_precision": None, "citation_recall": None, "quote_recall": None,
+                "citations": len(citations)}
+    if not citations:
+        return {"citation_precision": None, "citation_recall": 0.0, "quote_recall": 0.0, "citations": 0}
     docs = question.get("doc_ids") or []
 
     def wanted(ev):
@@ -174,7 +178,11 @@ def citation_scores(question: dict, result: dict, doc_keys: dict[str, str]) -> d
     cited = {(doc_keys.get(c.get("document_id")), c.get("page")) for c in citations}
     precision = sum(1 for c in citations if (doc_keys.get(c.get("document_id")), c.get("page")) in gold_pages) / len(citations)
     recall = sum(1 for ev in evidence if wanted(ev) & cited) / len(evidence)
-    return {"citation_precision": precision, "citation_recall": recall, "citations": len(citations)}
+    quote_recall = sum(any((doc_keys.get(c.get("document_id")), c.get("page")) in wanted(ev)
+                           and evidence_matches(ev, [c["page"]], c.get("quote", ""))
+                           for c in citations) for ev in evidence) / len(evidence)
+    return {"citation_precision": precision, "citation_recall": recall, "quote_recall": quote_recall,
+            "citations": len(citations)}
 
 
 def score_agent(question: dict, run: dict, doc_keys: dict[str, str]) -> dict:
@@ -189,8 +197,8 @@ def score_agent(question: dict, run: dict, doc_keys: dict[str, str]) -> dict:
                                route_correct=route_correct(question, result) if result else False,
                                wall_ms=run.get("wall_ms"), split=question.get("split"),
                                evidence_type=question.get("evidence_type"))
-    if run.get("status") != "completed" or not result:
-        row.update(outcome="failed", correct=False)
+    if run.get("status") != "completed" or not result or status in {"error", "failed"}:
+        row.update(outcome="failed", correct=False, task_success=False)
         return row
     answered = status in ANSWERED
     if task == "T-01" and answered:
@@ -234,16 +242,21 @@ def score_agent(question: dict, run: dict, doc_keys: dict[str, str]) -> dict:
         correct = row["completed_in_order"] and answered and (recall is None or recall == 1.0)
     else:  # chat / unsupported: 경로가 맞으면 정답
         correct = row["route_correct"]
-        answered = True
-        row["answered"] = True
+        answered = task == "chat" and answered
+        row["answered"] = answered
     row.update(citation_scores(question, result, doc_keys))
-    if answerable == "yes":
+    if task in {"ambiguous", "unsupported"}:
+        outcome = "correct_abstain" if correct and not answered else "wrong"
+    elif answerable == "yes":
         outcome = ("correct" if correct else "wrong") if answered else "over_abstain"
     else:
-        outcome = "correct_abstain" if not answered else "wrong"
+        outcome = "correct_abstain" if not answered and row["route_correct"] else "wrong"
     row["outcome"] = outcome
     row["correct"] = outcome in ("correct", "correct_abstain")
-    row["task_success"] = row["correct"] and (row.get("citation_precision") in (None, 1.0))
+    requires_evidence = answerable == "yes" and bool(question.get("evidence"))
+    citation_ok = (row["citation_precision"] == row["citation_recall"] == row["quote_recall"] == 1.0
+                   if requires_evidence else True)
+    row["task_success"] = row["correct"] and row["route_correct"] and citation_ok
     return row
 
 

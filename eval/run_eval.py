@@ -185,6 +185,26 @@ def cmd_claims(args) -> int:
     return 0
 
 
+def cmd_oracle(args) -> int:
+    from harness.engine import use_repo
+    from harness.oracle import run_oracle
+
+    if args.provider != "local" or not args.model or args.base_url:
+        sys.exit("Oracle evaluation requires a named local model on 127.0.0.1:11434.")
+    use_repo(Path(args.repo).resolve())
+    docs = load_manifest(args.docs)
+    wanted = set(args.only.split(",")) if args.only else None
+    pairs = [p for p in read_jsonl(args.claims) if wanted is None or p["pid"] in wanted]
+    if not pairs:
+        sys.exit("No matching claim cases.")
+    run_dir = _run_dir(args)
+    dest = run_dir / f"oracle__{_name(args)}.jsonl"
+    _meta(args, run_dir, "oracle", {"provider": args.provider, "model": args.model,
+                                    "input": "hash-pinned original PDF page text"})
+    run_oracle(args, docs, pairs, dest, _done(dest, ("pid",)), append_jsonl)
+    return 0
+
+
 def cmd_tables(args) -> int:
     from harness.tracing import engine_table_dump, pymupdf_dump
     docs = load_manifest(args.docs)
@@ -262,6 +282,9 @@ def parser() -> argparse.ArgumentParser:
     r = sub.add_parser("retrieval", help="실험 02: 검색·문맥·재검색 추적(모델 불필요)")
     r.add_argument("--arm", default="trace")
     r.set_defaults(func=cmd_retrieval)
+    oracle = sub.add_parser("oracle", help="paired N-03 evaluation with fixed PDF evidence")
+    oracle.add_argument("--arm", choices=("full", "no-n03"), required=True)
+    oracle.set_defaults(func=cmd_oracle)
     t = sub.add_parser("tables", help="실험 01: 표 셀 덤프")
     t.add_argument("--arm", choices=("b0", "b1", "ours"), required=True)
     t.set_defaults(func=cmd_tables)

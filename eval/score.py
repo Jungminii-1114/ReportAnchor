@@ -164,7 +164,7 @@ def score_exp04(run_dir: Path, questions: dict) -> tuple[list[str], dict]:
         # 도구별
         lines += ["| 대상 | n | 핵심 지표 | 값 | Latency p50 / p95 (초) |", "|---|---|---|---|---|"]
         task_out = {}
-        for task in ("T-01", "T-02", "T-03", "T-04", "T-05", "multi", "chat", "unsupported"):
+        for task in ("T-01", "T-02", "T-03", "T-04", "T-05", "multi", "chat", "ambiguous", "unsupported"):
             subset = [r for r in rows if r["task"] == task]
             if not subset:
                 continue
@@ -188,7 +188,7 @@ def score_exp04(run_dir: Path, questions: dict) -> tuple[list[str], dict]:
             elif task == "multi":
                 value = rate(subset, lambda r: r.get("completed_in_order"))
                 metric, shown = "요청 순서대로 모두 실행 / 전체 완료", f"{fmt(value)} / {fmt(rate(subset, lambda r: r['correct']))}"
-            elif task in ("chat", "unsupported"):
+            elif task in ("chat", "ambiguous", "unsupported"):
                 value = rate(subset, lambda r: r["route_correct"])
                 metric, shown = "Routing Accuracy", fmt(value)
             else:

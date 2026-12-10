@@ -92,3 +92,31 @@ python -m unittest discover -s eval/tests
 ```
 
 모의 모델(백엔드 테스트의 `FakeOllama`)로 추출 → 검색 추적 → 앱 질의 → 채점 보고서까지 한 번에 확인한다.
+
+## 릴리스 재현
+
+실행 기준과 모델 식별은 [release-run.json](release-run.json), 결과/제약은 [benchmark-results.md](../docs/benchmark-results.md)에 있다. 최신 실험은 원격 master 기준과 별도 후보를 같은 이름 아래 덮어쓰지 않는다. 사람 검수 전에 일부 실험을 수행했으므로 탐색 실측으로 읽는다.
+
+```bash
+shasum -a 256 -c eval/labels/release-sha256.txt
+python eval/run_eval.py check
+python eval/run_eval.py --repo <baseline-checkout> --run-id release-retrieval --extractor pymupdf retrieval
+python eval/run_eval.py --repo <baseline-checkout> --run-id release-e2e --extractor pymupdf --provider local --model qwen2.5:3b agent --arm full
+python eval/run_eval.py --repo <baseline-checkout> --run-id release-e2e --extractor pymupdf --provider local --model qwen2.5:3b agent --arm no-n03
+python eval/run_eval.py --repo <baseline-checkout> --run-id release-oracle --provider local --model qwen2.5:3b oracle --arm full
+python eval/run_eval.py --repo <baseline-checkout> --run-id release-oracle --provider local --model qwen2.5:3b oracle --arm no-n03
+python eval/release_gates.py eval/runs/release-gates/checks.json
+python eval/release_report.py
+python eval/release_figures.py
+```
+
+- PDF는 `docs.json`의 공개 링크에서 확보하고 같은 해시를 확인한다. D2~D5는 이번 실험 범위 밖으로, 파일을 임의로 대체하지 않는다. 행정안전부 PDF는 D6이다.
+- 그림에만 `matplotlib`이 필요하며 제품 의존성에는 추가하지 않는다. 모의 실행은 별도 `smoke` 폴더에 남긴다.
+- Docling 추출기 실측은 다음 명령의 형식을 따른다. Docling 사용 실패로 `pymupdf`로 돌아간 산출물은 구조 비교의 성공으로 계산하지 않는다.
+
+```bash
+HF_HUB_OFFLINE=1 python scripts/ingest_uploaded_pdf.py --extractor table-figure \
+  --pdf eval/pdfs/D6_mois_2025_plan.pdf --out /tmp/ra-d6-docling --vlm-timeout 390
+```
+
+기존 `harness.tracing.engine_table_dump`에 출력 디렉터리의 chunks JSONL을 넣는다. 제품 앱에 검증 우회 옵션은 추가되지 않았다.

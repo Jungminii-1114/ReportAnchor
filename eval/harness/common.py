@@ -14,7 +14,7 @@ from typing import Any, Iterable
 
 EVAL_DIR = Path(__file__).resolve().parents[1]
 REPO_DIR = EVAL_DIR.parent
-TASKS = ("T-01", "T-02", "T-03", "T-04", "T-05", "multi", "chat", "unsupported")
+TASKS = ("T-01", "T-02", "T-03", "T-04", "T-05", "multi", "chat", "ambiguous", "unsupported")
 ANSWERABLE = ("yes", "no", "mismatch")
 
 

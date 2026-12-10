@@ -14,3 +14,17 @@
 {"cid": "D1-C014", "doc": "D1", "page": 114, "row": ["경상운영비"], "col": ["지출", "2025"], "value": "4,566", "unit": "백만원", "table_kind": "native", "source": "vlm/chunk_embedding/fixtures/kistep_cell_unit_cases.json"}
 {"cid": "D1-C015", "doc": "D1", "page": 115, "row": ["연구사업수익"], "col": ["2024"], "value": "67,687", "unit": "백만원", "table_kind": "native", "source": "vlm/chunk_embedding/fixtures/kistep_cell_unit_cases.json"}
 {"cid": "D1-C016", "doc": "D1", "page": 115, "row": ["연구사업수익"], "col": ["2025"], "value": "72,115", "unit": "백만원", "table_kind": "native", "source": "vlm/chunk_embedding/fixtures/kistep_cell_unit_cases.json"}
+{"cid":"D6-SCHED-01","doc":"D6","page":17,"row":["모바일 외국인등록증 발급 개시"],"col":["일정"],"value":"1월","table_kind":"native_schedule","annotation_status":"provisional"}
+{"cid":"D6-SCHED-02","doc":"D6","page":17,"row":["혜택알리미 서비스 민간앱 시범운영 실시"],"col":["일정"],"value":"1월","table_kind":"native_schedule","annotation_status":"provisional"}
+{"cid":"D6-SCHED-03","doc":"D6","page":17,"row":["정부포상계획 수립"],"col":["일정"],"value":"1월","table_kind":"native_schedule","annotation_status":"provisional"}
+{"cid":"D6-SCHED-04","doc":"D6","page":17,"row":["정기직제 증원분 조기 배정"],"col":["일정"],"value":"2월","table_kind":"native_schedule","annotation_status":"provisional"}
+{"cid":"D6-SCHED-05","doc":"D6","page":17,"row":["중앙부처 실무인력 직급 조정"],"col":["일정"],"value":"2월","table_kind":"native_schedule","annotation_status":"provisional"}
+{"cid":"D6-SCHED-06","doc":"D6","page":17,"row":["모바일 주민등록증 전국 발급"],"col":["일정"],"value":"3월","table_kind":"native_schedule","annotation_status":"provisional"}
+{"cid":"D6-SCHED-07","doc":"D6","page":17,"row":["어린이 보행 앱 시범운영"],"col":["일정"],"value":"5월","table_kind":"native_schedule","annotation_status":"provisional"}
+{"cid":"D6-SCHED-08","doc":"D6","page":17,"row":["어린이 안전 캠프 개최"],"col":["일정"],"value":"5월","table_kind":"native_schedule","annotation_status":"provisional"}
+{"cid":"D6-SCHED-09","doc":"D6","page":17,"row":["시니어 승강기 안전도우미 배치"],"col":["일정"],"value":"6월","table_kind":"native_schedule","annotation_status":"provisional"}
+{"cid":"D6-SCHED-10","doc":"D6","page":18,"row":["신규 청년마을 선정"],"col":["일정"],"value":"4월","table_kind":"native_schedule","annotation_status":"provisional"}
+{"cid":"D6-SCHED-11","doc":"D6","page":18,"row":["공유재산 총조사 추진"],"col":["일정"],"value":"6월","table_kind":"native_schedule","annotation_status":"provisional"}
+{"cid":"D6-SCHED-12","doc":"D6","page":18,"row":["민관협업 AI 교육 시범운영"],"col":["일정"],"value":"4월","table_kind":"native_schedule","annotation_status":"provisional"}
+{"cid":"D6-SCHED-13","doc":"D6","page":18,"row":["범정부 서비스 통합창구 시범 개통"],"col":["일정"],"value":"4월","table_kind":"native_schedule","annotation_status":"provisional"}
+{"cid":"D6-SCHED-14","doc":"D6","page":18,"row":["민주화운동기념관 개관"],"col":["일정"],"value":"6월","table_kind":"native_schedule","annotation_status":"provisional"}
