@@ -23,7 +23,7 @@ from rag.nodes.check_comparability import CheckComparabilityNode, _collect_candi
 from rag.nodes.define_comparison import DefineComparisonNode, validate_spec
 from rag.nodes.get_source_context import build_chunk_lookup, get_source_context, load_block_lookup
 from rag.nodes.retrieve_evidence import retrieve_evidence
-from rag.nodes.verify_grounding import VerifyGroundingNode
+from rag.nodes.verify_grounding import VerifyGroundingNode, evidence_withhold_reason
 from rag.retrieval.bm25 import BM25Retriever, answer_chunks, load_chunks
 from rag.workflows.document_qa import _checked, _error_from
 
@@ -221,12 +221,13 @@ class ComparativeAnalysisWorkflow:
             target = targets[claim.target_id]
             value = values[claim.target_id]
             items = target_items[claim.target_id]
-            if any(items[ref].review_required for ref in claim.evidence_refs):
+            evidence = [items[ref] for ref in claim.evidence_refs]
+            if reason := evidence_withhold_reason(evidence):
                 checks.append(ClaimVerification(claim.claim_id, Verdict.INSUFFICIENT,
-                    "미검증 추출을 원문 이미지에서 대조해야 합니다.", list(claim.evidence_refs)))
+                    reason, list(claim.evidence_refs)))
                 continue
             supported = False
-            for candidate in _collect_candidates(target, spec, [items[ref] for ref in claim.evidence_refs]):
+            for candidate in _collect_candidates(target, spec, evidence):
                 raw = candidate.extraction
                 if (claim_for_extraction(raw) == claim and raw.anchors == value.anchors
                         and (raw.parsed_decimal_str, raw.raw_unit) == (value.parsed_decimal_str, value.raw_unit)
@@ -256,7 +257,7 @@ class ComparativeAnalysisWorkflow:
             return {"result": ComparisonResult(ref, "error", None, spec=spec, errors=errors)}
 
         report, finding = state["n08"].data, built.data
-        issues = [*report.incomparability_reasons, *report.insufficiency_reasons]
+        issues = [*report.incomparability_reasons, *report.insufficiency_reasons, *report.basis_notes]
         verification = state.get("n03")
         claims = {claim.claim_id: claim for claim in finding.claims_for_verification}
         checks = {}

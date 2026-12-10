@@ -91,11 +91,11 @@
 
 루트의 예시 설정에서 Zoro-1 관련 환경 변수를 참고한다. 실제 이미지 테스트에는 이미지 입력을 받는 Zoro-1 체크포인트와 로컬 서빙 환경이 필요하다. REPORTANCHOR_ZORO_MODEL에는 로컬 서빙 응답의 모델 ID를, REPORTANCHOR_ZORO_REVISION에는 재현에 필요한 모델 및 서버 리비전을 기록한다. 기존 ReportAnchor가 사용하는 RAG 모델 설정도 적용한다. [공식 Zoro-1 모델 카드](https://huggingface.co/trillionlabs/Zoro-1#using-the-typed-decision-head) · [공식 System One 서버 코드](https://github.com/trillion-labs/trida-stack/blob/main/inference/zoro-1/serve_decide.py)
 
-- **통합 채팅**은 REPORTANCHOR_ZORO_BUDGET_PILOT을 1로 설정하고(규칙 전환 뒤에는 Zoro-1 서버 설정이 필요 없다), REPORTANCHOR_ZORO_PUBLIC_PDF_SHAS에 평가할 공개 PDF의 SHA-256을 넣은 뒤 서버를 시작한다. 해당 PDF를 선택한 뒤 “의사결정: 2024년과 2025년 경상운영비를 비교하고, 차년도 상한은 4,550백만원이야. 어떤 대안을 검토할까?”를 입력한다.
-- **새 NW 실행**은 원래 실행 인자에 --zoro-shadow-public-sha256을 추가하면 추출 완료 후 별도 기록을 남긴다.
+- **통합 채팅**은 REPORTANCHOR_BUDGET_PILOT을 1로 설정하고(규칙 전환 뒤에는 Zoro-1 서버 설정이 필요 없다. 옛 이름 REPORTANCHOR_ZORO_BUDGET_PILOT도 동작한다), REPORTANCHOR_BUDGET_PILOT_PDF_SHAS(옛 이름 REPORTANCHOR_ZORO_PUBLIC_PDF_SHAS)에 평가할 공개 PDF의 SHA-256을 넣은 뒤 서버를 시작한다. 해당 PDF를 선택한 뒤 “의사결정: 2024년과 2025년 경상운영비를 비교하고, 차년도 상한은 4,550백만원이야. 어떤 대안을 검토할까?”를 입력한다.
+- **새 NW 실행 중 섀도 검토**(--zoro-shadow-public-sha256)는 2026-12-10에 지웠다. 실제 NW 실행에서 한 번도 쓰이지 않았고, 앱도 모델 대신 코드 규칙을 쓴다.
 - **기존 NW 산출물 평가**는 아래처럼 실행한다. 모델 통합을 검증할 때 이미지 지원 서버와 NW 산출물의 실제 감사 플래그를 사용한다.
 
-    python vlm/reportanchor_pipeline/zoro_shadow.py \
+    python scripts/zoro_shadow.py \
       --pdf "$PUBLIC_PDF" --output "$NW_OUTPUT" \
       --public-sha256 "$PUBLIC_PDF_SHA256" --max-calls 5 \
       --render-replay-dir "$EVAL_CROPS"

@@ -31,7 +31,7 @@ from rag.nodes.structure_criteria import StructureCriteriaNode
 from rag.nodes.evaluate_criterion import EvaluateCriterionNode, claim_id_for, grounding_draft_claim
 from rag.nodes.get_source_context import build_chunk_lookup, get_source_context, load_block_lookup
 from rag.nodes.retrieve_evidence import retrieve_evidence
-from rag.nodes.verify_grounding import VerifyGroundingNode
+from rag.nodes.verify_grounding import VerifyGroundingNode, evidence_withhold_reason
 from rag.retrieval.bm25 import BM25Retriever, answer_chunks, load_chunks
 from rag.workflows.document_qa import _checked, _error_from
 
@@ -255,13 +255,15 @@ class CriteriaReviewWorkflow:
             if finding.verdict == CriterionVerdict.UNDETERMINED:
                 continue
             evidence = [items[ref] for ref in finding.evidence_refs]
+            if reason := evidence_withhold_reason(evidence):
+                checks.append(ClaimVerification(finding.claim_id, Verdict.INSUFFICIENT,
+                    reason, list(finding.evidence_refs)))
+                continue
             comparison = compare_condition(criterion, conditions[finding.condition_id], evidence)
             anchors = all(
                 items[q.chunk_id].context_text[q.context_start:q.context_end] == q.text for q in finding.quotes
             )
-            if any(item.review_required for item in evidence):
-                verdict, reason = Verdict.INSUFFICIENT, "미검증 추출을 원문 이미지에서 대조해야 합니다."
-            elif not comparison or not anchors or not finding.quotes or comparison.fact != finding.claim_text:
+            if not comparison or not anchors or not finding.quotes or comparison.fact != finding.claim_text:
                 verdict, reason = Verdict.INSUFFICIENT, "원문 위치·연도·값을 다시 연결하지 못했습니다."
             elif comparison.verdict == finding.verdict:
                 verdict, reason = Verdict.SUPPORTED, comparison.reason
@@ -287,8 +289,8 @@ class CriteriaReviewWorkflow:
     def _confirm(criterion, condition, proposal, check, items):
         """모델 판정을 확정하기 전에 수치와 사실 문장을 코드로 확인한다. 판정을 바꾸지 않고 보류만 한다."""
         hold = CriterionVerdict.UNDETERMINED
-        if any(item.review_required for item in items):
-            return hold, None, "미검증 추출을 원문 이미지에서 대조해야 합니다."
+        if reason := evidence_withhold_reason(items):
+            return hold, None, reason
         restated = restates_requirement(proposal.claim_text, criterion, condition)
         numeric = compare_condition(criterion, condition, items)
         if numeric is None:

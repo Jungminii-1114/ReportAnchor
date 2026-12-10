@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # ReportAnchor 통합 로컬 웹앱 원클릭 실행기 (macOS / Linux 호환, bash 3.2+)
+# 표·그림 추출은 .env의 REPORTANCHOR_PDF_EXTRACTOR=table-figure와 Docling이 설치된 REPORTANCHOR_VLM_PYTHON으로 설정합니다.
 
 set -euo pipefail
 
