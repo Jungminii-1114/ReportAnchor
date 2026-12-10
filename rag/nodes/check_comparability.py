@@ -540,7 +540,10 @@ def _anchored_table_rows(item, target, spec, periods, explicit):
         metric = [line for line in rows if _compact(_ROW_NUMBERING.sub("", line.text)) == _compact(spec.metric)]
         years = [(line, match) for line in columns for match in _years(line.text)]
         units = [(line, match[1]) for line in columns if (match := _TABLE_HEADER_UNIT.search(line.text))]
-        if not units and fact.get("unit") and (label := _local_unit(table_unit := segment(fact["unit"]))):
+        if fact.get("unit_label") and fact.get("unit"):
+            # 이슈 #34: NW가 원문 위치로 확인한 셀 단위. 열 머리 단위와 다르면 아래에서 단위가 둘이라 건너뛴다.
+            units.append((segment(fact["unit"]), fact["unit_label"]))
+        elif not units and fact.get("unit") and (label := _local_unit(table_unit := segment(fact["unit"]))):
             units = [(table_unit, label)]
         fields = " ".join(line.text for line in [*rows, *columns])
         token = _NUMBER.fullmatch(value.text)

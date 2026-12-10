@@ -170,8 +170,34 @@ def anchored_table_cells(chunk: dict, blocks: Mapping[str, dict]) -> list[dict]:
         rows = [resolve(cell) for cell in fact["row_header_sources"]]
         columns = [resolve(cell) for cell in fact["column_header_sources"]]
         if rows and columns and all([*rows, *columns]):
-            accepted.append(dict(value=value, row_headers=rows, column_headers=columns))
+            entry = dict(value=value, row_headers=rows, column_headers=columns)
+            if (unit := _cell_unit(fact, chunk, blocks)) is not None:
+                entry.update(unit=unit, unit_label=fact["unit"])
+            accepted.append(entry)
     return accepted
+
+
+def _cell_unit(fact: dict, chunk: dict, blocks: Mapping[str, dict]) -> SourceSpan | None:
+    """NW 셀 단위(table-context/5의 cells[].unit)를 원문 위치 하나로 다시 확인한다(이슈 #34).
+
+    단위 상태가 anchored이고, 출처 문자열이 같은 문서·쪽의 원래 블록에서 정확히 한 번 나오며 단위를 포함할
+    때만 쓴다. 단위가 섞인 표(인원 `명`, 비율 `%`, 금액 `백만원`)에서 표 전체 단위 대신 이 칸의 단위를 쓴다.
+    """
+    label, source = fact.get("unit"), fact.get("unit_source")
+    if ((fact.get("unit_status") or {}).get("status") != "anchored" or not isinstance(label, str)
+            or not label.strip() or not isinstance(source, dict)):
+        return None
+    span = source.get("source_span") or {}
+    block = blocks.get(span.get("block_id"))
+    text = source.get("text")
+    start, end = span.get("start_char"), span.get("end_char")
+    if (block is None or is_search_only(block) or not isinstance(text, str) or label not in text or "\n" in text
+            or (block.get("doc_id"), block.get("version_sha256")) != (chunk.get("doc_id"), chunk.get("version_sha256"))
+            or block.get("pdf_page") not in (chunk.get("pdf_pages") or [])
+            or type(start) is not int or type(end) is not int or not 0 <= start < end <= len(block.get("text") or "")
+            or block["text"][start:end] != text or block["text"].count(text) != 1):
+        return None
+    return _source_span(block, start, end)
 
 
 def anchored_table_unit(chunk: dict, blocks: Mapping[str, dict]) -> SourceSpan | None:
@@ -309,7 +335,16 @@ def render_table_facts(facts: list[dict], blocks: Mapping[str, dict],
             put(" / ")
             rows.append(cell(span))
         put(": ")
-        positions.append(dict(value=cell(fact["value"]), row_headers=rows, column_headers=columns, unit=unit_range))
+        value = cell(fact["value"])
+        if fact.get("unit") is not None:
+            # 셀 단위가 확인되면 이 칸에만 붙여 보여 주고, 표 전체 단위 대신 쓴다.
+            put(" [")
+            cell_unit = cell(fact["unit"])
+            put("]")
+            positions.append(dict(value=value, row_headers=rows, column_headers=columns, unit=cell_unit,
+                                  unit_label=fact["unit_label"]))
+            continue
+        positions.append(dict(value=value, row_headers=rows, column_headers=columns, unit=unit_range))
     return "".join(parts), spans, positions
 
 
