@@ -6,6 +6,7 @@
     Windows 탐색기에서 리포 루트의 `start-reportanchor.bat`을 더블클릭하거나,
     터미널에서 `.\prototype\start-local.ps1`로 바로 실행할 수 있습니다.
     1. 리포 루트 `.env`가 있으면 미설정 환경 변수를 자동 로드합니다(키는 출력하지 않음).
+       표·그림 추출은 REPORTANCHOR_PDF_EXTRACTOR=table-figure와 Docling이 설치된 REPORTANCHOR_VLM_PYTHON으로 설정합니다.
     2. 기본 포트(8765)에 이미 ReportAnchor가 실행 중이면 브라우저만 열고 종료합니다.
        다른 프로그램이 포트를 점유 중이면 8766~8775 중 빈 포트를 자동으로 선택합니다.
     3. 필요 시(최초 실행 / UI 소스 변경 / -RebuildFrontend) React 프론트엔드를 자동 빌드합니다.

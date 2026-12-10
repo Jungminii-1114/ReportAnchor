@@ -1,7 +1,7 @@
 """공개 FinalReview와 AnswerView 스키마 및 조립 함수.
 
 엔진(`rag.web.workspace`) 결과는 이 모듈의 `project_*` 함수가 화이트리스트 필드만 골라 공개 형태로 바꾼다.
-탈락 주장 원문·모델 자유 사유·trace는 어떤 공개 필드로도 옮기지 않는다(원본은 H-02에만 보관).
+표 확인이 필요한 주장은 안내 문단에만 표시한다. 그 밖의 탈락 주장 원문·모델 자유 사유·trace는 H-02에만 보관한다.
 """
 
 from __future__ import annotations
@@ -14,6 +14,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
 
+from rag.contracts import is_search_only, is_table_figure_layer
+
 EXCERPT_CHARS = 300
 STATUS_LABELS = {"complete": "답변 완료", "partial": "일부 확인", "insufficient": "근거 부족",
                  "clarification": "확인 필요", "unsupported": "미지원", "error": "오류"}
@@ -25,6 +27,7 @@ UNCONFIRMED_REASONS = {
     "insufficient": "근거만으로 주장을 확인할 수 없습니다.",
     "no_evidence_ref": "인용한 근거를 확인할 수 없습니다.",
     "verification_failed": "검증 결과가 없습니다.",
+    "table_check_needed": "표의 값, 항목 또는 연도를 확인하지 못했습니다. 표 원본을 확인해 주세요.",
 }
 
 
@@ -184,7 +187,7 @@ class UnconfirmedItem(BaseModel):
     claim_id: str
     claim_text: None
     verdict: Literal["contradicted", "insufficient"]
-    reason_code: Literal["contradicted", "insufficient", "no_evidence_ref", "verification_failed"]
+    reason_code: Literal["contradicted", "insufficient", "no_evidence_ref", "verification_failed", "table_check_needed"]
     reason: str
     evidence_refs: list[str]
 
@@ -199,6 +202,7 @@ class ReviewSource(BaseModel):
     expanded_pages: list[int]
     block_only: bool = False
     highlight_block_ids: list[str] = Field(default_factory=list)
+    search_only: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class PublicAnswer(BaseModel):
@@ -241,11 +245,11 @@ class CitationRegistry:
         self._distinct_targets = distinct_targets
         self._by_key: dict[tuple[str, int, str, tuple[str, ...], str], Citation] = {}
 
-    def numbers(self, refs: list[str]) -> list[int]:
+    def numbers(self, refs: list[str], *, allow_search_only: bool = False) -> list[int]:
         numbers: dict[int, None] = {}
         for ref in refs:
             ev = self._evidence.get(ref)
-            if ev is None:
+            if ev is None or (is_search_only(ev) and not allow_search_only):
                 continue
             document_id, page, chunk_id = ev["document_id"], ev["pages"][0], ev["chunk_id"]
             blocks = list(dict.fromkeys(ref["block_id"] for ref in ev["source_refs"]))[:MAX_CITATION_BLOCKS]
@@ -268,20 +272,39 @@ class CitationRegistry:
         return list(self._by_key.values())
 
 
-def compose_paragraph(parts: list[tuple[str, list[str]]], ev_by_id: dict[str, dict], docs: dict) -> AnswerView:
+def compose_paragraph(parts: list[tuple[str, list[str]]], ev_by_id: dict[str, dict], docs: dict, *,
+                      allow_search_only: bool = False) -> AnswerView:
     registry = CitationRegistry(ev_by_id, docs)
-    segments = [AnswerSegment(text=text, cite=registry.numbers(refs)) for text, refs in parts]
+    segments = [AnswerSegment(text=text, cite=registry.numbers(refs, allow_search_only=allow_search_only))
+                for text, refs in parts]
     return AnswerView(blocks=[ParagraphBlock(segments=segments)], citations=registry.citations(), notices=[])
 
 
 def compose_t01(verified: list[dict], ev_by_id: dict[str, dict], docs: dict, excluded_count: int,
-                cite_refs: dict[str, list[str]] | None = None) -> AnswerView:
+                cite_refs: dict[str, list[str]] | None = None, *, fallback_text: str = NO_VERIFIED_ANSWER,
+                table_checks: list[tuple[str, list[str]]] | None = None,
+                figures: dict[str, dict] | None = None) -> AnswerView:
     cite_refs = cite_refs or {}
+    figures = figures or {}
+    registry = CitationRegistry({**figures, **ev_by_id}, docs)
     parts = [(claim["claim_text"], cite_refs.get(claim.get("claim_id"), claim["evidence_refs"])) for claim in verified]
-    answer = compose_paragraph(parts or [(NO_VERIFIED_ANSWER, [])], ev_by_id, docs)
+    blocks = [ParagraphBlock(segments=[AnswerSegment(text=text, cite=registry.numbers(refs))
+                                      for text, refs in parts or [(fallback_text, [])]])]
+    notices = []
     if excluded_count:
-        answer.notices.append(AnswerNotice(code="claims_excluded", text=CLAIMS_EXCLUDED_NOTICE))
-    return answer
+        notices.append(AnswerNotice(code="claims_excluded", text=CLAIMS_EXCLUDED_NOTICE))
+    if table_checks:
+        blocks.extend(ParagraphBlock(segments=[AnswerSegment(text=text, cite=registry.numbers(refs))])
+                      for text, refs in table_checks)
+        notices.append(AnswerNotice(code="table_check_needed", text=UNCONFIRMED_REASONS["table_check_needed"]))
+    if figures:
+        segments = [AnswerSegment(text="관련 그림", cite=[])]
+        segments.extend(AnswerSegment(text=f"{figure['pages'][0]}쪽",
+                                      cite=registry.numbers([ref], allow_search_only=True))
+                        for ref, figure in figures.items())
+        blocks.append(ParagraphBlock(segments=segments))
+        notices.append(AnswerNotice(code="related_figures", text="그림 설명은 자동으로 읽은 내용입니다. PDF 원본을 확인해 주세요."))
+    return AnswerView(blocks=blocks, citations=registry.citations(), notices=notices)
 
 
 def compose_text(text: str) -> AnswerView:
@@ -292,7 +315,9 @@ def compose_search(sources: list[dict], docs: dict) -> AnswerView:
     if not sources:
         return compose_text("선택한 문서에서 관련 원문을 찾지 못했습니다.")
     ev_by_id = {ev["chunk_id"]: ev for ev in sources}
-    return compose_paragraph([(f"관련 원문 {len(sources)}건을 찾았습니다.", list(ev_by_id))], ev_by_id, docs)
+    kind = "검색 결과" if any(is_search_only(source) for source in sources) else "관련 원문"
+    return compose_paragraph([(f"{kind} {len(sources)}건을 찾았습니다.", list(ev_by_id))], ev_by_id, docs,
+                             allow_search_only=True)
 
 
 def compose_checklist(summary: str, items: list[dict], ev_by_id: dict[str, dict], docs: dict) -> AnswerView:
@@ -348,7 +373,7 @@ COMPARISON_UNSUPPORTED = "이 비교 요청은 지원하지 않습니다. 두 �
 NO_COMPARISON_VALUE = "비교할 원문 수치를 확인하지 못했습니다."
 NO_EVIDENCE = "선택한 문서에서 질문과 관련된 근거를 찾지 못했습니다."
 _CONTRADICTED_CODES = {"contradicted", "revision_failed", "revision_unavailable"}
-_PASSTHROUGH_CODES = {"no_evidence_ref", "verification_failed"}
+_PASSTHROUGH_CODES = {"no_evidence_ref", "verification_failed", "table_check_needed"}
 _VERDICTS = ("met", "not_met", "undetermined")
 
 
@@ -358,7 +383,7 @@ def _value(item: Any) -> Any:
 
 
 def public_code(engine_code: str) -> str:
-    """엔진 미확인 사유 코드를 공개 4종으로 줄인다(사유 문장은 고정 문구만 쓴다)."""
+    """엔진 미확인 사유를 공개 코드로 바꾼다(사유 문장은 고정 문구만 쓴다)."""
     if engine_code in _CONTRADICTED_CODES:
         return "contradicted"
     return engine_code if engine_code in _PASSTHROUGH_CODES else "insufficient"
@@ -380,12 +405,18 @@ def build_review(request_ref: str, mode: str, status: str, *, summary: str, answ
     }
 
 
-def _evidence_entry(source: dict, docs: dict, *, summary: bool = False) -> dict | None:
+def _evidence_entry(source: dict, docs: dict, *, summary: bool = False, include_search_only: bool = False) -> dict | None:
     chunk_id, key = source.get("chunk_id"), source.get("document_key")
     pages = [p for p in source.get("pages") or [] if type(p) is int and p >= 1]
     if (not isinstance(chunk_id, str) or key not in docs or not pages
             or bool(source.get("summary_passage")) != summary or source.get("reported_change") is not None):
         return None
+    if is_search_only(source):
+        if not include_search_only:
+            return None
+        return {"chunk_id": chunk_id, "document_id": key, "document_version": docs[key]["document_version"],
+                "pages": pages, "chunk_text": source["context_text"], "expanded_pages": [],
+                "review_required": True, "source_refs": [], "search_only": True}
     spans = source.get("source_spans") or source.get("context_source_spans") or []
     with_text = [*(source.get("context_source_spans") or []), *spans]
     return {
@@ -398,11 +429,11 @@ def _evidence_entry(source: dict, docs: dict, *, summary: bool = False) -> dict 
     }
 
 
-def evidence_index(sources: list[dict], docs: dict) -> dict[str, dict]:
+def evidence_index(sources: list[dict], docs: dict, *, include_search_only: bool = False) -> dict[str, dict]:
     """엔진 sources(원문 구간) → 각주용 근거. 문서 키는 자료함 ID(`d_…`), 같은 청크는 처음 것만 쓴다."""
     index: dict[str, dict] = {}
     for source in sources:
-        entry = _evidence_entry(source, docs)
+        entry = _evidence_entry(source, docs, include_search_only=include_search_only)
         if entry is not None and entry["chunk_id"] not in index:
             index[entry["chunk_id"]] = entry
     return index
@@ -498,7 +529,8 @@ def review_sources(evidence: list[dict], docs: dict) -> list[dict]:
              "document_title": docs[ev["document_id"]]["title"], "document_version": ev["document_version"],
              "pages": ev["pages"], "excerpt": ev["chunk_text"][:EXCERPT_CHARS], "expanded_pages": [],
              "block_only": ev.get("block_only", False),
-             "highlight_block_ids": [span["block_id"] for span in ev["source_refs"]] if ev.get("block_only") else []}
+             "highlight_block_ids": [span["block_id"] for span in ev["source_refs"]] if ev.get("block_only") else [],
+             **({"search_only": True} if is_search_only(ev) else {})}
             for ev in evidence]
 
 
@@ -585,14 +617,16 @@ def project_t05(result: dict, docs: dict) -> dict:
 
 
 def project_search(result: dict, docs: dict) -> dict:
-    evidence = evidence_index(result.get("sources") or [], docs)
+    evidence = evidence_index(result.get("sources") or [], docs, include_search_only=True)
     used = list(evidence.values())
     answer = compose_search(used, docs)
-    if any(entry["review_required"] for entry in used):
+    if any(is_search_only(entry) for entry in used):
+        answer.notices.append(AnswerNotice(code="search_only", text="검색 전용 항목은 미검증 그림 설명이며 인용 근거로 쓰이지 않습니다."))
+    if any(entry["review_required"] and not is_search_only(entry) for entry in used):
         answer.notices.append(AnswerNotice(code="extraction_review_required",
                                            text="OCR·VLM 추출 결과는 원문과 대조해 주세요."))
     return {"status": "complete" if used else "insufficient",
-            "summary": f"관련 원문 {len(used)}건을 찾았습니다." if used else "선택한 문서에서 관련 원문을 찾지 못했습니다.",
+            "summary": answer.blocks[0].segments[0].text,
             "notice": None if used else "검색어를 바꾸거나 다른 문서를 선택해 보세요.",
             "sources": review_sources(used, docs), "answer": answer}
 
@@ -601,23 +635,33 @@ def _norm(text: str) -> str:
     return " ".join(text.split()).casefold()
 
 
-def project_t01(result: dict, docs: dict, rejected_texts: frozenset[str] = frozenset()) -> dict:
-    """T-01 → paragraph. 확정 주장만 문장으로 쓰고, 미확정은 사유 코드·고정 문구만 남긴다.
+def project_t01(result: dict, docs: dict, rejected_texts: frozenset[str] = frozenset(), *,
+                table_check_texts: dict[str, str] | None = None, table_refs: set[str] | None = None,
+                related_figures: list[dict] | None = None) -> dict:
+    """T-01 → paragraph. 확정 주장과 표 확인이 필요한 주장을 각각 표시한다.
 
     `rejected_texts`: H-02 원본에서 확정되지 못한 초안 문장(정규화). 엔진 결과의 미확정 문장과 함께,
     같은 문장의 확정 사본도 공개하지 않는다(판정이 충돌한 문장은 보류).
     """
     workflow = result["workflow_result"]
-    evidence = evidence_index(result.get("sources") or [], docs)
+    sources = result.get("sources") or []
+    evidence = evidence_index(sources, docs)
+    table_check_texts = table_check_texts or {}
+    table_refs = (table_refs or set()) | {source.get("chunk_id") for source in sources if is_table_figure_layer(source)}
     notices: list[AnswerNotice] = []
     verified, unconfirmed = [], []
+    table_checks: list[tuple[str, list[str]]] = []
     blocked = set(rejected_texts) | {_norm(item["claim_text"]) for item in workflow["unconfirmed_items"]
                                      if isinstance(item.get("claim_text"), str)}
+    blocked.update(_norm(claim_text) for claim_text in table_check_texts.values())
     cite_refs: dict[str, list[str]] = {}
     for claim in workflow["verified_claims"]:
-        refs = list(claim["evidence_refs"])
+        refs = [ref for ref in claim["evidence_refs"] if ref in evidence]
         if _norm(claim["claim_text"]) in blocked:
             unconfirmed.append(unconfirmed_item(claim["claim_id"], refs, "contradicted"))
+            continue
+        if not refs:
+            unconfirmed.append(unconfirmed_item(claim["claim_id"], [], "no_evidence_ref"))
             continue
         verified.append({"claim_id": claim["claim_id"], "claim_text": claim["claim_text"], "verdict": "supported",
                          "reason": None, "evidence_refs": refs})
@@ -626,11 +670,25 @@ def project_t01(result: dict, docs: dict, rejected_texts: frozenset[str] = froze
         if item["reason_code"] == "scope_limited":
             notices.append(AnswerNotice(code="scope_limited", text=SCOPE_LIMITED_NOTICE))
             continue
+<<<<<<< HEAD
         if item["reason_code"] == "differing_values":
             notices.append(AnswerNotice(code="differing_values", text=DIFFERING_VALUES_NOTICE))
             continue
         unconfirmed.append(unconfirmed_item(item.get("claim_id") or f"item_{number:03d}",
                                             list(item.get("evidence_refs") or []), public_code(item["reason_code"])))
+=======
+        claim_id = item.get("claim_id") or f"item_{number:03d}"
+        refs = list(item.get("evidence_refs") or [])
+        unconfirmed.append(unconfirmed_item(claim_id, refs, public_code(item["reason_code"])))
+        if item["reason_code"] == "table_check_needed":
+            claim_text = item.get("claim_text") or table_check_texts.get(claim_id)
+            if isinstance(claim_text, str) and claim_text.strip():
+                display_text = re.sub(r"(?<=\d)([ \t]*)~([ \t]*)(?=\d)", r"\1-\2", claim_text)
+                if "~" in display_text:
+                    display_text = "표 값을 확인하지 못한 문장이 있습니다."
+                table_checks.append((f"[표 확인 필요] {display_text}",
+                                     [ref for ref in refs if ref in table_refs and ref in evidence]))
+>>>>>>> origin/master
     cited = [ref for entry in (*verified, *unconfirmed) for ref in entry["evidence_refs"]]
     used = [evidence[ref] for ref in (list(dict.fromkeys(cited)) or list(evidence))
             if ref in evidence and evidence[ref]["chunk_id"] == ref]
@@ -649,15 +707,19 @@ def project_t01(result: dict, docs: dict, rejected_texts: frozenset[str] = froze
     if contradicted:
         extra = f"근거와 충돌한 주장 {contradicted}건은 내용을 표시하지 않습니다."
         notice = f"{notice} {extra}" if notice else extra
+    figures = {}
     if status == "error":
         answer = compose_text(ENGINE_ERROR_MESSAGE)
-    elif verified or unconfirmed:
-        answer = compose_t01(verified, evidence, docs, len(unconfirmed), cite_refs)
     else:
-        answer = compose_text(summary)
+        figure_sources = [source for source in related_figures or [] if is_search_only(source)
+                          and source.get("chunk_id") not in evidence]
+        figures = evidence_index(figure_sources, docs, include_search_only=True)
+        answer = compose_t01(verified, evidence, docs, len(unconfirmed), cite_refs,
+                             fallback_text=NO_VERIFIED_ANSWER if unconfirmed else summary,
+                             table_checks=table_checks, figures=figures)
     answer.notices.extend(notices)
     return {"status": status, "summary": summary, "notice": notice, "verified": verified,
-            "unconfirmed": unconfirmed, "sources": review_sources(used, docs), "answer": answer,
+            "unconfirmed": unconfirmed, "sources": review_sources([*used, *figures.values()], docs), "answer": answer,
             "error_message": ENGINE_ERROR_MESSAGE if status == "error" else None}
 
 

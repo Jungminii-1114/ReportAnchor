@@ -19,6 +19,20 @@ from enum import Enum
 NodeStatus = Literal["success", "partial", "error"]
 StepStatus = Literal["success", "failed", "skipped"]
 
+# table-figure-v1 추출기가 기존 PyMuPDF 본문 옆에 덧붙이는 블록·청크 표시.
+# 본문을 대체하지 않으므로 본문 직접 읽기(T-05 등)와 쪽 확장에서는 제외한다.
+TABLE_FIGURE_LAYER = "table_figure"
+
+
+def is_table_figure_layer(row) -> bool:
+    """table-figure-v1이 만든 파생 블록·청크인지 확인한다."""
+    return isinstance(row, dict) and row.get("layer") == TABLE_FIGURE_LAYER
+
+
+def is_search_only(row) -> bool:
+    """검색 전용(그림 설명 등) 블록·청크인지 확인한다. 수치 근거로 쓰지 않는다."""
+    return isinstance(row, dict) and row.get("search_only") is True
+
 @dataclass
 class DocumentRef:
     document_id: str
@@ -170,6 +184,8 @@ class EvidenceItem:
     # OCR·VLM으로 읽은 미검증 추출이 섞인 근거. 값은 인용할 수 있지만 원문 확인이 필요하다.
     review_required: bool = False
     human_review: dict | None = None
+    # 검색 전용 청크(그림 설명 등). 승인과 관계없이 수치 근거로 확정하지 않는다.
+    search_only: bool = False
 
 
 @dataclass
