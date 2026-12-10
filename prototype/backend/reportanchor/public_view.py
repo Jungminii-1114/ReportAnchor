@@ -320,6 +320,19 @@ COMPARISON_WITHHELD_NOTICE = "원문 수치는 확인했지만 계산 결과는 
 REPORTED_CHANGE_NOTICE = "문서에 적힌 증감 수치와 계산 결과가 달라 계산 결과를 확정하지 않았습니다."
 
 
+_BASIS_LABELS = {"value_nature": "예산 종류", "aggregation_scope": "집계 범위"}
+
+
+def table_row_basis_notice(issues) -> str | None:
+    """같은 표 같은 행의 두 칸을 표 기준으로 비교했을 때의 안내(이슈 #59)."""
+    names = [_BASIS_LABELS[i["dimension"]] for i in issues or []
+             if i.get("code") == "SAME_TABLE_ROW_BASIS" and i.get("dimension") in _BASIS_LABELS]
+    if not names:
+        return None
+    return (f"두 값은 같은 표의 같은 행에서 읽었어요. 표에 {'·'.join(dict.fromkeys(names))}가 따로 적혀 있지 않아, "
+            "같은 표가 정한 같은 기준의 값으로 보고 계산했어요.")
+
+
 def reported_rounding_notice(changes) -> str | None:
     """원문 증감 수치가 계산값과 마지막 자리만 다를 때의 안내. 계산은 원문 금액 기준이다."""
     pairs = [f"{c['reported_text']} → {c['calculation_at_reported_precision']}" for c in changes or []
@@ -732,7 +745,7 @@ def project_t03(result: dict, docs: dict, *, distinct_targets: bool = False) -> 
         value = values.get(target_id)
         if value and value.get("raw_value_text"):
             label, raw, unit = target["period"]["label"], value["raw_value_text"], value.get("raw_unit")
-            if unit and not raw.rstrip(")").endswith(unit):  # 단위가 표 머리글에만 있는 값
+            if unit and raw.rstrip(")")[-1:].isdigit():  # 단위가 표 머리글에만 있는 값
                 raw += unit
             displayed_targets.append(target_id)
             parts.append((f"{label} {metric}{_topic(metric)} {raw}입니다.",
@@ -776,6 +789,8 @@ def project_t03(result: dict, docs: dict, *, distinct_targets: bool = False) -> 
         notices.append(AnswerNotice(code="reported_change_mismatch", text=REPORTED_CHANGE_NOTICE))
     elif rounding := reported_rounding_notice(changes):
         notices.append(AnswerNotice(code="reported_change_rounding", text=rounding))
+    if computed and (basis := table_row_basis_notice(comparison.get("issues"))):
+        notices.append(AnswerNotice(code="table_row_basis", text=basis))
     value_citations: dict[str, list[int]] = {}
     if status in ("complete", "partial"):
         answer = compose_comparison(parts, formula, evidence, docs, distinct_targets=distinct_targets)

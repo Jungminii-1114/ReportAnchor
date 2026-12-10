@@ -70,20 +70,41 @@ def withhold_reason(claim_text: str, items: list[EvidenceItem]) -> str | None:
     return None
 
 
+# 값의 성격. 본예산과 추경처럼 성격이 명시적으로 다른 두 금액은 모순이 아니다(이슈 #59).
+_VALUE_KIND = re.compile(r"추가경정(?:예산)?|추경(?:예산)?|수정예산|본예산|당초예산|결산|집행\s*실적|정부안|요구안")
+_KIND_CANON = {"추가경정": "추경", "추가경정예산": "추경", "추경예산": "추경", "수정예산": "추경",
+               "당초예산": "본예산", "집행실적": "결산"}
+
+
+def _value_kind(text: str) -> str | None:
+    """문장이 밝힌 값의 성격 하나. 없거나 둘 이상이면 None(성격을 모름)."""
+    kinds = {_KIND_CANON.get("".join(m[0].split()), "".join(m[0].split())) for m in _VALUE_KIND.finditer(text)}
+    return next(iter(kinds)) if len(kinds) == 1 else None
+
+
 def conflicting_claims(claims: list[tuple[str, str]]) -> set[str]:
-    """같은 항목·연도·단위에 다른 금액을 주장하는 claim_id."""
+    """같은 항목·연도·단위에 다른 금액을 주장하는 claim_id.
+
+    두 문장이 서로 다른 성격(예: 본예산과 추경)을 각각 밝혔으면 모순으로 보지 않는다. 한쪽이라도 성격을
+    밝히지 않았으면 같은 값을 말하는지 알 수 없으므로 지금처럼 모순으로 본다.
+    """
     seen = {}
     for claim_id, text in claims:
         subject = re.sub(r"^(?:(?:19|20)\d{2}|[’'‘]\d{2})\s*년(?:도)?\s*", "", text.strip())
         subject = re.split(r"(?:은|는|이|가|의)\s", subject, maxsplit=1)[0]
-        subject = "".join(subject.split()).removesuffix("총액")
+        subject = _VALUE_KIND.sub("", "".join(subject.split())).removesuffix("총액")
         if "아니라" in text:
             continue
+        kind = _value_kind(text)
         for year, amount, unit in _PERIOD_AMOUNT.findall(text):
-            key = (subject, year[-2:], unit)
-            seen.setdefault(key, {}).setdefault(int(amount.replace(",", "")), set()).add(claim_id)
-    return {claim_id for values in seen.values() if len(values) > 1
-            for ids in values.values() for claim_id in ids}
+            seen.setdefault((subject, year[-2:], unit), []).append((int(amount.replace(",", "")), kind, claim_id))
+    conflicts = set()
+    for entries in seen.values():
+        for n, (amount, kind, claim_id) in enumerate(entries):
+            for other_amount, other_kind, other_id in entries[n + 1:]:
+                if amount != other_amount and not (kind and other_kind and kind != other_kind):
+                    conflicts.update((claim_id, other_id))
+    return conflicts
 
 
 def asks_for_whole_document(question: str) -> bool:

@@ -112,6 +112,17 @@ class DocumentQAWorkflowTests(WorkflowFixture):
         self.assertEqual({(u.claim_id, u.reason_code) for u in result.unconfirmed_items},
                          {("c1", "conflicting_claims"), ("c2", "conflicting_claims")})
 
+    def test_main_and_supplementary_budget_amounts_are_both_kept(self):
+        # 이슈 #59: 본예산과 추경처럼 성격을 각각 밝힌 두 금액은 모순이 아니다. 성격을 안 밝힌 값과는 여전히 충돌한다.
+        self.claims[:] = [DraftClaim("c1", "2025년 경상운영비는 4,566백만원(본예산)이에요.", ["source"]),
+                          DraftClaim("c2", "2025년 경상운영비는 추경 기준 4,700백만원이에요.", ["source"])]
+        result = self.execute(reports=[self.report(["supported", "supported"])])[0]["result"]
+        self.assertEqual([c.claim_id for c in result.verified_claims], ["c1", "c2"])
+        self.claims.append(DraftClaim("c3", "2025년 경상운영비는 4,800백만원이에요.", ["source"]))
+        result = self.execute()[0]["result"]
+        self.assertEqual(result.verified_claims, [])
+        self.assertEqual({u.reason_code for u in result.unconfirmed_items}, {"conflicting_claims"})
+
     def test_whole_document_request_states_searched_scope(self):
         self.task = RoutedTask("request", "문서 전체를 요약해줘", self.task.document_scope,
                                "bm25-baseline-v1", "fixed-context-v1")
