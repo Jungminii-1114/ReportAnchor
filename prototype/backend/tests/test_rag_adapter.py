@@ -113,6 +113,64 @@ def test_t04_reuses_independent_claim_verification_and_returns_three_verdicts(en
     assert {row["group"] for row in review["evidence_audit"]["candidates"]} == {"주장 1", "주장 2", "주장 3"}
 
 
+def test_t04_verbatim_verdict_evidence_resolves_exact_offsets_only():
+    from rag.contracts import ContextSpan, EvidenceItem
+    from rag.workflows.claim_verification import _verbatim_sources
+
+    passage = "시설비가 149백만원 감소했습니다."
+    blocks = {"a": {"text": f"서두. {passage} 다음 문장."}, "b": {"text": "시설비 합계"}}
+    locator = {"pdf_page": 4}
+    items = [
+        EvidenceItem("chunk-a", "doc", "version", 1, passage, [], False,
+                     [ContextSpan("a", 0, len(passage), 4, locator)]),
+        EvidenceItem("chunk-b", "doc", "version", 2, blocks["b"]["text"], [], False,
+                     [ContextSpan("b", 0, len(blocks["b"]["text"]), 0, {"pdf_page": 6})]),
+    ]
+    sources = _verbatim_sources(f'원문은 "{passage}"라고 명시합니다.', items, blocks)
+    assert [source.chunk_id for source in sources] == ["chunk-a"]
+    assert sources[0].source_refs == [{"block_id": "a", "start_offset": 4, "end_offset": 4 + len(passage),
+                                       "source_locator": locator, "verified_anchor": True}]
+    assert _verbatim_sources('원문은 "시설비가 149백만원 증가했습니다."라고 명시합니다.', items, blocks) == []
+
+
+def test_t04_same_chunk_keeps_each_claims_matched_excerpt():
+    from reportanchor.public_view import project_t04
+
+    parts = {"claim_a": "시설비가 149백만원 감소했습니다.", "claim_b": "차입금 이자는 66백만원입니다."}
+    findings = []
+    sources = []
+    for claim_id, text in parts.items():
+        ref = {"block_id": "b1", "source_locator": {"pdf_page": 4}, "verified_anchor": True}
+        findings.append({"claim_id": claim_id, "statement": text, "verdict": "supported",
+                         "sources": [{"chunk_id": "chunk", "source_refs": [ref]}]})
+        sources.append({"claim_id": claim_id, "chunk_id": "chunk", "document_key": "doc",
+                        "pages": [4], "text": text, "source_spans": [{**ref, "text": text}]})
+
+    result = project_t04({"claim_result": {"findings": findings}, "sources": sources},
+                         {"doc": {"title": "sample.pdf", "document_version": "v1"}})
+    assert result["status"] == "complete"
+    assert [citation.quote for citation in result["answer"].citations] == list(parts.values())
+    assert [item.cite for item in result["answer"].blocks[0].items] == [[1], [2]]
+
+
+def test_t04_schedule_verifies_only_the_exact_native_task_and_month():
+    from rag.contracts import ContextSpan, EvidenceItem, Verdict
+    from rag.workflows.claim_verification import _verify_schedule_month
+
+    locator = {"pdf_page": 4}
+    common = {"doc_id": "d", "version_sha256": "v", "pdf_page": 4, "source_locator": locator}
+    row = "지역센터 개관\n6월\n"
+    blocks = {"header": {**common, "text": "과제명\n일정"}, "b": {**common, "text": row}}
+    item = EvidenceItem("c", "d", "v", 1, row, [], False,
+                        [ContextSpan("b", 0, len(row), 0, locator, len(row))])
+    assert _verify_schedule_month("지역센터 개관 일정은 4월이다.", [item], blocks)[0] == Verdict.CONTRADICTED
+    verdict, _, sources = _verify_schedule_month("지역센터 개관은 6월에 계획됐다.", [item], blocks)
+    assert verdict == Verdict.SUPPORTED
+    assert [ref["block_id"] for ref in sources[0].source_refs] == ["b"]
+    assert _verify_schedule_month("다른 센터 개관 일정은 4월이다.", [item], blocks) is None
+    assert _verify_schedule_month("지역센터 개관 일정은 4월이다.", [item], {"b": blocks["b"]}) is None
+
+
 # ① 업로드 → 목록 / 페이지 렌더 / 하이라이트
 def test_upload_lists_workspace_document_and_renders_highlighted_page(env):
     client, doc = env["client"], env["doc"]

@@ -683,6 +683,29 @@ def test_n10_summary_scope(env, question, scope, route):
         assert node_ids(art) == ["N-10", "T-01", "N-11"]
 
 
+
+@pytest.mark.parametrize(("ai_route", "scope", "question", "route", "guard"), [
+    ("T-02", "none", "2026년 사업비는 얼마인가?", "T-01", "explicit_fact_question"),
+    ("T-05", "whole", "이 기관 원장은 누구인가?", "T-01", "explicit_fact_question"),
+    ("T-04", "none", "시범운영은 몇 월에 시작해?", "T-01", "explicit_fact_question"),
+    ("T-01", "none", "모금액이 2023년에서 2024년 잠정치까지 얼마나 늘었어?", "T-03", "explicit_comparison"),
+    ("T-03", "partial", "연구지원비는 2024년 대비 2025년에 얼마나 늘었어?", "T-03", "explicit_comparison"),
+    ("T-02", "none", "원하는 기준을 몇 개 충족해?", "T-02", None),
+    ("unsupported_request", "none", "몇 월인지 외부에서 검색해줘", "unsupported_request", None),
+])
+def test_n10_corrects_only_explicit_intent(ai_route, scope, question, route, guard):
+    from reportanchor.router import interpret
+
+    decision = interpret({**N10_T01, "route": ai_route, "summary_scope": scope, "requested_tools": [],
+                          "lookup_question": "원 질문에 없던 값"}, question, 1)
+    assert (decision.route, decision.ai_route, decision.guard) == (route, ai_route, guard)
+    if guard:
+        assert decision.lookup_question is None
+        no_docs = interpret({**N10_T01, "route": ai_route, "summary_scope": scope,
+                             "requested_tools": []}, question, 0)
+        assert no_docs.route == "needs_clarification"
+
+
 def test_n10_runs_multiple_document_tasks_in_the_requested_order(env):
     """이슈 #59: 문서 작업 두 개를 한 번에 요청하면 되묻지 않고 차례로 실행해 결과를 함께 보여 준다."""
     reply = {**N10_T01, "route": "T-05", "summary_scope": "whole", "requested_tools": ["T-05", "T-03"]}

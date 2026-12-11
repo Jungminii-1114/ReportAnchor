@@ -13,6 +13,8 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from rag.web.query_router import route_question
+
 from .llm import ModelError
 
 TOOL_LABELS = {"T-01": "문서 질의", "T-02": "기준 검토", "T-03": "정량 비교", "T-04": "주장 검증", "T-05": "문서 전체 요약"}
@@ -55,6 +57,15 @@ _DOCUMENT_SIGNAL_RE = re.compile(
     r"|문서|보고서|자료|파일|계획서|첨부|본문|원문|내용|요약|정리|개요|핵심|근거|출처"
     r"|percent|page|table|document|report|summary|compare",
     re.IGNORECASE,
+)
+
+# Explicit interrogatives can correct a fabricated criterion, claim, or summary intent.
+_FACT_QUESTION_RE = re.compile(
+    r"얼마(?:인가|야|예요|인지|로|쯤)|몇\s*(?:명|월|건|개|쪽|페이지|년)"
+    r"|(?:무엇|누구)(?:인가|야|인지)|어디(?:에|인가|야)|이유(?:는|가)?\s*(?:뭐|무엇)"
+)
+_FACT_GUARD_EXCLUSION_RE = re.compile(
+    r"요약|정리|개요|한눈에|비교|검증|(?:기준|조건|요건)[^.!?\n]{0,24}(?:충족|만족|부합|맞)"
 )
 
 N10_SYSTEM = (
@@ -198,7 +209,7 @@ def interpret(resp: dict[str, Any], question: str, doc_count: int, *,
     requested_tools = tuple(dict.fromkeys(requested))
 
     def tool(target: str, guard: str | None = None) -> RouteDecision:
-        lookup = resp.get("lookup_question") if target == "T-01" else None
+        lookup = resp.get("lookup_question") if target == "T-01" and guard != "explicit_fact_question" else None
         lookup = lookup.strip() if isinstance(lookup, str) else ""
         return RouteDecision(target, route, target, target, guard=guard, reason=reason,
                              lookup_question=lookup if 0 < len(lookup) <= 1000 else None,
@@ -216,6 +227,18 @@ def interpret(resp: dict[str, Any], question: str, doc_count: int, *,
             return tool(requested_tools[0], guard="sequential_tools")
         options = ", ".join(available_tools[item] for item in requested_tools)
         return clarify(guard="multiple_tools", message=f"{options} 요청을 확인했어요. 어느 작업부터 진행할까요?")
+    if route in TOOL_LABELS and not _SUMMARY_RE.search(question):
+        # Preserve the model's route in the trace, even when explicit intent fixes the execution path.
+        # Search requests are handled by the workspace and may have missing keywords.
+        try:
+            explicit_route, _ = route_question(question)
+        except ValueError:
+            explicit_route = None
+        if explicit_route == "comparison" and (route != "T-03" or scope in ("whole", "partial")):
+            return tool("T-03", guard="explicit_comparison") if doc_count else clarify("tool_without_document")
+        if (explicit_route == "qa" and route in {"T-02", "T-04", "T-05"} and _FACT_QUESTION_RE.search(question)
+                and not _FACT_GUARD_EXCLUSION_RE.search(question)):
+            return tool("T-01", guard="explicit_fact_question") if doc_count else clarify("tool_without_document")
     is_summary = route == "T-05" or scope in ("whole", "partial")
     if is_summary or (partial and _SUMMARY_RE.search(question)):
         if not doc_count:

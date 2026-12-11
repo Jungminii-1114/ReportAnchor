@@ -28,7 +28,7 @@ _CHANGE_CLAIM = re.compile(
     rf"증감액은\s+(?P<actual>{_CASH}){_PREDICATE}"
 )
 _DIRECTIONAL_CHANGE = re.compile(
-    rf"(?P<year>{_YEAR})\s+(?P<subject>{_SUBJECT})(?:은|는|이|가)\s*(?:전년\s*대비\s*)?"
+    rf"(?P<year>{_YEAR})\s+(?P<subject>{_SUBJECT})(?:은|는|이|가)\s*(?:(?:전년(?:도)?|작년)\s*(?:보다|대비)\s*)?"
     rf"(?P<actual>{_NUMBER}\s*{_UNIT})\s*(?P<direction>늘었다|줄었다|증가했(?:다|습니다)|"
     rf"감소했(?:다|습니다)|증액됐(?:다|습니다)|감액됐(?:다|습니다))[.]?"
 )

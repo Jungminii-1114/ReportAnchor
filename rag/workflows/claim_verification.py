@@ -4,12 +4,13 @@ from __future__ import annotations
 import argparse
 from dataclasses import asdict, dataclass, field
 import json
+import re
 from pathlib import Path
 from uuid import uuid4
 
 from rag.contracts import (
-    ContextExpansionConfig, DocumentRef, DraftClaim, EvidenceSource,
-    NodeResult, RetrievalCandidates, RetrievalRequest, ReviewDraft, Verdict,
+    ContextExpansionConfig, DocumentRef, DraftClaim, EvidenceItem, EvidenceSource,
+    NodeResult, RetrievalCandidates, RetrievalRequest, ReviewDraft, Verdict, is_search_only,
 )
 from rag.llm.ollama_client import OllamaClient
 from rag.nodes._claim_guards import is_request_not_statement
@@ -42,6 +43,109 @@ class ClaimReviewResult:
     status: str
     findings: list[ClaimReviewFinding]
     searches: list[tuple[str, NodeResult[RetrievalCandidates]]] = field(default_factory=list)
+
+
+_QUOTED_PASSAGE = re.compile(r'"([^"]{12,350})"|“([^”]{12,350})”')
+
+
+def _verbatim_sources(reason: str, items: list[EvidenceItem], blocks: dict) -> list[EvidenceSource]:
+    """Resolve quoted verdict evidence to in-scope PDF offsets, if every quote is unambiguous."""
+    quotes = list(dict.fromkeys((match[1] or match[2]).replace(r"\n", "\n").strip()
+                                for match in _QUOTED_PASSAGE.finditer(reason)))
+    sources: dict[str, EvidenceSource] = {}
+    for quote in quotes:
+        words = quote.split()
+        if not words or len("".join(words)) < 12:
+            return []
+        pattern = re.compile(r"\s+".join(map(re.escape, words)))
+        locations = {}
+        for item in items:
+            for match in pattern.finditer(item.context_text):
+                refs = []
+                for span in item.context_spans:
+                    start = max(match.start(), span.context_start)
+                    end = min(match.end(), span.context_end)
+                    if end <= start:
+                        continue
+                    source_start = span.source_start + start - span.context_start
+                    source_end = source_start + end - start
+                    block = blocks.get(span.block_id, {})
+                    if block.get("text", "")[source_start:source_end] != item.context_text[start:end]:
+                        refs = []
+                        break
+                    refs.append(dict(block_id=span.block_id, start_offset=source_start, end_offset=source_end,
+                                     source_locator=span.source_locator, verified_anchor=True))
+                pages = {ref["source_locator"].get("pdf_page") for ref in refs}
+                if len(pages) != 1 or any(type(page) is not int or page < 1 for page in pages):
+                    continue
+                # All non-whitespace characters must belong to original spans, not generated separators.
+                original = "".join(blocks[ref["block_id"]]["text"][ref["start_offset"]:ref["end_offset"]]
+                                   for ref in refs)
+                if "".join(original.split()) != "".join(words):
+                    continue
+                key = (item.document_id, item.document_version,
+                       tuple((ref["block_id"], ref["start_offset"], ref["end_offset"]) for ref in refs))
+                locations.setdefault(key, (item, refs))
+        if len(locations) != 1:
+            return []
+        ((item, refs),) = locations.values()
+        if item.chunk_id not in sources:
+            sources[item.chunk_id] = EvidenceSource(item.chunk_id, item.document_id, item.document_version,
+                                                   [], item.context_truncated)
+        selected = sources[item.chunk_id].source_refs
+        selected.extend(ref for ref in refs if ref not in selected)
+    return list(sources.values())
+
+
+_MONTH = r"(?:1[0-2]|[1-9])\s*월"
+_SCHEDULE_CLAIM = re.compile(
+    rf"(?P<event>[^\n.!?]{{2,100}}?)(?:\s+일정)?(?:은|는|이|가)\s+"
+    rf"(?P<month>{_MONTH})(?:이다|입니다|에\s+계획(?:됐다|되었다))[.]?"
+)
+
+
+def _verify_schedule_month(statement: str, items: list[EvidenceItem], blocks: dict):
+    """Verify an exact event name and numeric month from one native schedule row."""
+    claim = _SCHEDULE_CLAIM.fullmatch(statement)
+    if not claim:
+        return None
+    event = "".join(claim["event"].split())
+    months = {}
+    schedule_pages = {(block.get("doc_id"), block.get("version_sha256"), block.get("pdf_page"))
+                      for block in blocks.values() if not is_search_only(block)
+                      and "일정" in (header := block.get("text", "").split())
+                      and {"과제명", "사업명", "항목", "내용"}.intersection(header)}
+    for item in items:
+        for span in item.context_spans:
+            page = span.source_locator.get("pdf_page")
+            identity = item.document_id, item.document_version, page
+            if identity not in schedule_pages or span.source_start != 0:
+                continue
+            block = blocks.get(span.block_id)
+            if (block is None or is_search_only(block) or
+                    (block.get("doc_id"), block.get("version_sha256"), block.get("pdf_page")) != identity or
+                    block.get("source_locator") != span.source_locator):
+                continue
+            text = block["text"]
+            if span.block_length != len(text) or item.context_text[span.context_start:span.context_end] != text:
+                continue
+            lines = text.strip().splitlines()
+            if len(lines) != 2 or "".join(lines[0].split()) != event:
+                continue
+            if re.fullmatch(_MONTH, lines[1].strip()):
+                month = "".join(lines[1].split())
+                ref = dict(block_id=span.block_id, start_offset=0, end_offset=len(text),
+                           source_locator=span.source_locator, verified_anchor=True)
+                source = EvidenceSource(item.chunk_id, item.document_id, item.document_version,
+                                        [ref], item.context_truncated)
+                months.setdefault(month, source)
+    if not months:
+        return None
+    if len(months) != 1:
+        return Verdict.INSUFFICIENT, "원문 일정표에서 같은 과제에 서로 다른 월이 확인됩니다.", []
+    (month, source), = months.items()
+    verdict = Verdict.SUPPORTED if month == "".join(claim["month"].split()) else Verdict.CONTRADICTED
+    return verdict, f"원문 일정표에서 해당 과제는 {month}로 표시됩니다.", [source]
 
 
 class ClaimVerificationWorkflow:
@@ -94,6 +198,10 @@ class ClaimVerificationWorkflow:
         if not items:
             return ClaimReviewFinding(claim_id, statement, Verdict.INSUFFICIENT,
                                        "선택한 문서에서 주장과 대조할 근거를 확보하지 못했습니다.")
+        if context.status == "success" and len(task.document_scope) == 1:
+            if proof := _verify_schedule_month(statement, items, self.blocks):
+                verdict, reason, sources = proof
+                return ClaimReviewFinding(claim_id, statement, verdict, reason, sources)
         ids = [item.chunk_id for item in items]
         draft = ReviewDraft(request_ref, [DraftClaim(claim_id, statement, ids)], [])
         context.data.evidence_items = items
@@ -107,6 +215,10 @@ class ClaimVerificationWorkflow:
                            check.source_refs.get(item.chunk_id, item.source_refs), item.context_truncated)
             for item in items if not check.source_refs or item.chunk_id in check.source_refs
         ]
+        if not check.source_refs and check.verdict in (Verdict.SUPPORTED, Verdict.CONTRADICTED):
+            # Keep an existing deterministic proof authoritative. Narrow model citations only using
+            # locations matched against the original PDF extraction and keep candidates in the audit.
+            sources = _verbatim_sources(check.reason, items, self.blocks) or sources
         if context.status == "partial" and check.verdict != Verdict.INSUFFICIENT:
             return ClaimReviewFinding(claim_id, statement, Verdict.INSUFFICIENT,
                                       "일부 후보 원문을 확보하지 못해 판정을 보류했습니다.", sources)
