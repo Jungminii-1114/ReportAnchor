@@ -29,10 +29,6 @@ from .llm import ModelError, ModelManager
 from .model_bridge import ManagedChatClient
 from .store import now_iso
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
-if str(REPO_ROOT) not in sys.path:  # 루트 `rag`·`scripts` 패키지를 한 번만 import 경로에 둔다.
-    sys.path.insert(0, str(REPO_ROOT))
-
 from rag.contracts import is_search_only, is_table_figure_layer  # noqa: E402
 from rag.retrieval.bm25 import is_search_only_chunk  # noqa: E402
 from rag.web.comparison_context import followup_request, load_history  # noqa: E402
