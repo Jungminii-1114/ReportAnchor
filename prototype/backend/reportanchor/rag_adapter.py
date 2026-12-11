@@ -675,7 +675,8 @@ class RagAdapter:
         elif kind == "criteria_review":
             view = project_t02(result, docs, self._criteria_labels(captured))
         elif kind == "comparison":
-            view = project_t03(result, docs)
+            # Two years read from one PDF block keep separate citations, each quoting its own value.
+            view = project_t03(result, docs, distinct_targets=True)
             view["comparison_memory"] = self._reusable_memory(view.get("comparison_memory"))
         elif kind == "claim_verification":
             view = project_t04(result, docs)
