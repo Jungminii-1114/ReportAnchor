@@ -4,11 +4,12 @@ from __future__ import annotations
 import argparse
 from dataclasses import asdict, dataclass, field
 import json
+import re
 from pathlib import Path
 from uuid import uuid4
 
 from rag.contracts import (
-    ContextExpansionConfig, DocumentRef, DraftClaim, EvidenceSource,
+    ContextExpansionConfig, DocumentRef, DraftClaim, EvidenceItem, EvidenceSource,
     NodeResult, RetrievalCandidates, RetrievalRequest, ReviewDraft, Verdict,
 )
 from rag.llm.ollama_client import OllamaClient
@@ -42,6 +43,58 @@ class ClaimReviewResult:
     status: str
     findings: list[ClaimReviewFinding]
     searches: list[tuple[str, NodeResult[RetrievalCandidates]]] = field(default_factory=list)
+
+
+_QUOTED_PASSAGE = re.compile(r'"([^"]{12,350})"|“([^”]{12,350})”')
+
+
+def _verbatim_sources(reason: str, items: list[EvidenceItem], blocks: dict) -> list[EvidenceSource]:
+    """Resolve quoted verdict evidence to in-scope PDF offsets, if every quote is unambiguous."""
+    quotes = list(dict.fromkeys((match[1] or match[2]).replace(r"\n", "\n").strip()
+                                for match in _QUOTED_PASSAGE.finditer(reason)))
+    sources: dict[str, EvidenceSource] = {}
+    for quote in quotes:
+        words = quote.split()
+        if not words or len("".join(words)) < 12:
+            return []
+        pattern = re.compile(r"\s+".join(map(re.escape, words)))
+        locations = {}
+        for item in items:
+            for match in pattern.finditer(item.context_text):
+                refs = []
+                for span in item.context_spans:
+                    start = max(match.start(), span.context_start)
+                    end = min(match.end(), span.context_end)
+                    if end <= start:
+                        continue
+                    source_start = span.source_start + start - span.context_start
+                    source_end = source_start + end - start
+                    block = blocks.get(span.block_id, {})
+                    if block.get("text", "")[source_start:source_end] != item.context_text[start:end]:
+                        refs = []
+                        break
+                    refs.append(dict(block_id=span.block_id, start_offset=source_start, end_offset=source_end,
+                                     source_locator=span.source_locator, verified_anchor=True))
+                pages = {ref["source_locator"].get("pdf_page") for ref in refs}
+                if len(pages) != 1 or any(type(page) is not int or page < 1 for page in pages):
+                    continue
+                # All non-whitespace characters must belong to original spans, not generated separators.
+                original = "".join(blocks[ref["block_id"]]["text"][ref["start_offset"]:ref["end_offset"]]
+                                   for ref in refs)
+                if "".join(original.split()) != "".join(words):
+                    continue
+                key = (item.document_id, item.document_version,
+                       tuple((ref["block_id"], ref["start_offset"], ref["end_offset"]) for ref in refs))
+                locations.setdefault(key, (item, refs))
+        if len(locations) != 1:
+            return []
+        ((item, refs),) = locations.values()
+        if item.chunk_id not in sources:
+            sources[item.chunk_id] = EvidenceSource(item.chunk_id, item.document_id, item.document_version,
+                                                   [], item.context_truncated)
+        selected = sources[item.chunk_id].source_refs
+        selected.extend(ref for ref in refs if ref not in selected)
+    return list(sources.values())
 
 
 class ClaimVerificationWorkflow:
@@ -107,6 +160,10 @@ class ClaimVerificationWorkflow:
                            check.source_refs.get(item.chunk_id, item.source_refs), item.context_truncated)
             for item in items if not check.source_refs or item.chunk_id in check.source_refs
         ]
+        if not check.source_refs and check.verdict in (Verdict.SUPPORTED, Verdict.CONTRADICTED):
+            # Keep an existing deterministic proof authoritative. Narrow model citations only using
+            # locations matched against the original PDF extraction and keep candidates in the audit.
+            sources = _verbatim_sources(check.reason, items, self.blocks) or sources
         if context.status == "partial" and check.verdict != Verdict.INSUFFICIENT:
             return ClaimReviewFinding(claim_id, statement, Verdict.INSUFFICIENT,
                                       "일부 후보 원문을 확보하지 못해 판정을 보류했습니다.", sources)

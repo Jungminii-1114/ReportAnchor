@@ -562,13 +562,22 @@ def project_evidence_audit(report: dict | None, answer: AnswerView, docs: dict) 
 
 
 def project_t04(result: dict, docs: dict) -> dict:
-    evidence = evidence_index(result.get("sources") or [], docs)
-    registry = CitationRegistry(evidence, docs)
+    engine_sources = result.get("sources") or []
+    evidence = {}
+    registry = CitationRegistry(evidence, docs, distinct_targets=True)
     items = []
     for finding in result["claim_result"]["findings"]:
         statement = finding["statement"]
         verdict = finding.get("verdict")
-        refs = located_refs(finding.get("sources"), [], evidence, statement)
+        claim_id = finding["claim_id"]
+        finding_evidence = evidence_index(
+            [source for source in engine_sources if source.get("claim_id") == claim_id], docs)
+        refs = []
+        for ref in located_refs(finding.get("sources"), [], finding_evidence, statement):
+            # The same PDF block can be quoted at different offsets for separate claims.
+            key = f"{claim_id}:{ref}"
+            evidence[key] = finding_evidence[ref]
+            refs.append(key)
         if finding.get("error_stage") or verdict is None:
             verdict, detail, refs = "error", "이 주장에 대한 검증을 완료하지 못했습니다.", []
         elif verdict == "supported" and refs:
@@ -588,7 +597,7 @@ def project_t04(result: dict, docs: dict) -> dict:
     else:
         status = "partial"
     citations = registry.citations()
-    sources = cited_evidence(evidence, {citation.chunk_id for citation in citations})
+    sources = cited_evidence(evidence_index(engine_sources, docs), {citation.chunk_id for citation in citations})
     return {"status": status, "summary": f"주장 {len(items)}건을 원문과 대조했습니다.", "notice": None,
             "sources": review_sources(sources, docs), "error_message": "주장 검증을 완료하지 못했습니다." if status == "error" else None,
             "answer": AnswerView(blocks=[ClaimVerdictBlock(items=items)], citations=citations, notices=[])}

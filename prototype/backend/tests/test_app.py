@@ -983,3 +983,22 @@ def test_comparison_across_two_pdfs_reads_each_year_from_its_own_document(tmp_pa
         same = run_query(client, question="2023년과 2025년 경상운영비 차이를 알려줘",
                          document_ids=[ids[2024], ids[2025]], request_ref="req_two_pdf_unpaired")
         assert same["thread_status"] in ("clarification", "unsupported", "insufficient")
+
+
+def test_t03_values_from_one_change_line_keep_their_own_citations(env):
+    """’24년 A → ’25년 B on one PDF line: each year's sentence cites a quote that holds its own value."""
+    c = env["client"]
+    pdf = make_pdf(("경상운영비\n❍’24년 4,532백만원 → ’25년 4,566백만원(+34백만원, +0.8% 증)",))
+    r = c.post("/api/documents/upload", files={"file": ("change-line.pdf", pdf, "application/pdf")})
+    assert r.status_code == 202, r.text
+    doc_id = wait_job(c, r.json()["job_id"])["result"]["document_id"]
+    reply = {"route": "T-03", "summary_scope": "none", "chat_reply": None, "reason": "수치 비교"}
+    review, _, _ = n10_case(env, reply, "2024년과 2025년 경상운영비 차액을 알려줘", [doc_id], "req_t03_change_line")
+    block = review["answer"]["blocks"][0]
+    assert block["type"] == "comparison", review
+    citations = {cite["n"]: cite for cite in review["answer"]["citations"]}
+    first, second = block["sentence"][:2]
+    assert "4,532" in first["text"] and "4,566" in second["text"]
+    assert first["cite"] and second["cite"] and first["cite"] != second["cite"]
+    assert all("4,532" in citations[n]["quote"] for n in first["cite"])
+    assert all("4,566" in citations[n]["quote"] for n in second["cite"])
