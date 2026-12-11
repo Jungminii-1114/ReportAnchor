@@ -157,6 +157,18 @@ class TableEvidenceTests(unittest.TestCase):
         self.assertEqual({check.source_refs["chunk"][0]["source_locator"]["pdf_page"]
                           for check in result.data.checks}, {110})
 
+    def test_independent_verifier_reads_every_prior_year_wording(self):
+        item = evidence(("운영비 (’24년) 1,914백만원 → (’25년) 1,765백만원, △149백만원 감", 4))
+        item.source_refs = [{"block_id": "0"}]
+        verifier = VerifyGroundingNode(DraftAnswerNode("mock", "http://localhost:11434").client)
+        for word in ("전년 대비", "전년보다", "전년도보다", "전년도 대비", "작년보다", "작년 대비"):
+            claims = [DraftClaim("down", f"2025년 운영비는 {word} 149백만원 줄었다.", ["chunk"]),
+                      DraftClaim("up", f"2025년 운영비는 {word} 149백만원 늘었다.", ["chunk"])]
+            with self.subTest(word), patch.object(verifier, "_call_model", side_effect=AssertionError("model called")):
+                result = verifier.run("r", ReviewDraft("r", claims, []), EvidenceBundle("r", [item], "p"))
+                self.assertEqual([check.verdict for check in result.data.checks],
+                                 [Verdict.SUPPORTED, Verdict.CONTRADICTED])
+
     def test_independent_comparison_keeps_both_rows_of_the_same_table(self):
         heading = ("경상운영비 (’24년) 4,532백만원 → (’25년) 4,566백만원", 109)
         contract = ("수탁사업\n1,865\n1,889\n24 ∘ 수탁사업", 109)

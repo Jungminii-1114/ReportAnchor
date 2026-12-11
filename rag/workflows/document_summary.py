@@ -23,6 +23,15 @@ _TEXT = re.compile(r"[가-힣A-Za-z]{2}")
 _NUMBER = re.compile(r"\d[\d,.]*")
 _TABLE_NUMBERS = re.compile(r"(?:\s+[△▲-]?[\d,]+(?:\.\d+)?){3,}\s*$")
 _TABLE_LABEL = re.compile(r"구\s*분|증\s*감|총\s*계|합\s*계|[’'‘]?\d{2,4}년")
+# Footnotes, source notes and running page numbers are not summary content.
+_NOTE = re.compile(r"^\s*(?:[*※]|(?:주|출처|자료)\s*[:)）]|-\s*\d{1,4}\s*-\s*$)")
+# A table-of-contents line: a heading followed by a dot leader and usually a page number.
+_TOC_ENTRY = re.compile(r"^\s*(\S.*?\S)\s*[·.…]{5,}")
+_TOC_MIN_ENTRIES = 3
+_TOC_LIMIT = 24
+# Long chapters get more evenly spaced windows: one per this many pages, between 3 and 8.
+_PAGES_PER_WINDOW = 6
+_MAX_WINDOWS = 8
 
 
 @dataclass(frozen=True)
@@ -85,9 +94,17 @@ def _kind(text, source_method):
     return "plan" if _PLAN.search(text) else "text"
 
 
+def _repetitive(text):
+    """Cover pages often repeat one token as a background pattern (e.g. "2025 2025 2025 ...")."""
+    tokens = text.split()
+    return len(tokens) >= 6 and len(set(tokens)) <= len(tokens) // 3
+
+
 def _priority(passage, *, table_figure=False):
     text = passage.text
     if _CATALOG.search(text) or (not table_figure and not _TEXT.search(text)):
+        return 0
+    if passage.kind == "toc" or _NOTE.match(text) or _repetitive(text):
         return 0
     score = 2 if len(text) >= 25 else 1
     if _SECTION.fullmatch(text) or _LABEL.match(text):
@@ -124,6 +141,23 @@ def _passage(block, begin, end, *, approved=False):
              verified_anchor=True, human_reviewed=approved))
 
 
+def _toc_passages(entries):
+    """Verbatim headings from a page that lists at least three dot-leader entries."""
+    found = []
+    for block, begin, end, approved in entries:
+        if begin or end != len(block["text"]) or is_table_figure_layer(block):
+            continue
+        match = _TOC_ENTRY.match(block["text"])
+        if not match or not _TEXT.search(match[1]):
+            continue
+        left, right = match.span(1)
+        found.append(SummaryPassage(f'{block["block_id"]}:{left}:{right}', block["pdf_page"], match[1], "toc",
+                                    dict(block_id=block["block_id"], start_offset=left, end_offset=right,
+                                         source_locator=block["source_locator"], verified_anchor=True,
+                                         human_reviewed=approved)))
+    return found if len(found) >= _TOC_MIN_ENTRIES else []
+
+
 def _select(passages, limit, *, table_block_ids=()):
     accepted = []
     seen = set()
@@ -154,25 +188,33 @@ def _section_outlines(pages, table_labels):
             continue
         grouped.setdefault(page.section, []).append(page)
     result = []
+    toc = [p for page in pages for p in page.passages if p.kind == "toc"][:_TOC_LIMIT]
+    if toc:
+        result.append(dict(title="문서 목차", first_page=toc[0].pdf_page, last_page=toc[-1].pdf_page,
+                           passage_refs=[item.ref for item in toc]))
     for title, content in grouped.items():
-        third = max(1, len(content) // 3)
-        # Pick from the beginning, middle and end to cover long chapters.
-        windows = [content[:third], content[third:2*third], content[2*third:]]
+        # Pick from evenly spaced windows (at least beginning, middle and end) to cover long chapters.
+        count = min(_MAX_WINDOWS, max(3, -(-len(content) // _PAGES_PER_WINDOW)))
+        bounds = [round(i * len(content) / count) for i in range(count + 1)]
+        windows = [content[a:b] for a, b in zip(bounds, bounds[1:]) if b > a]
         evidence = []
         for window in windows:
             passages = [p for entry in window for p in entry.passages]
-            body = [p for p in passages if p.kind not in ("table_title", "table_unit")
-                    and p.source_ref["block_id"] not in table_labels]
+            body = [p for p in passages if p.kind not in ("table_title", "table_unit", "toc")
+                    and p.source_ref["block_id"] not in table_labels
+                    and " ".join(p.text.split()) != title]
             tables = [p for p in passages if p.source_ref["block_id"] in table_labels]
             evidence.extend(_select(body, 1))
             evidence.extend(_with_table_labels(_select(tables, 1, table_block_ids=table_labels), table_labels))
+        if not evidence:
+            continue
         result.append(dict(title=title, first_page=content[0].pdf_page, last_page=content[-1].pdf_page,
                            passage_refs=[item.ref for item in evidence]))
     return result
 
 
 def _themes(pages, table_labels):
-    evidence = [passage for page in pages for passage in page.passages]
+    evidence = [passage for page in pages for passage in page.passages if passage.kind != "toc"]
     budget = []
     for passage in evidence:
         labels = table_labels.get(passage.source_ref["block_id"])
@@ -317,11 +359,13 @@ def summarize_document(document: SummaryDocument, blocks, chunks=(), approvals=N
             unavailable.append(page)
             status = "no_extracted_text"
         # One leading passage and the best table or budget evidence when present.
-        primary = _select([p for p in snippets if p is not heading], 1) or ([heading] if heading else [])
+        # A repeated chapter title (e.g. a running header) is not page content.
+        body = [p for p in snippets if p is not heading and " ".join(p.text.split()) != chapter]
+        primary = _select(body, 1) or ([heading] if heading else [])
         supplementary = _select([p for p in snippets if p not in primary and p.kind in ("table", "budget")], 1)
         table_excerpts = _with_table_labels(tables, table_labels)
         pages.append(PageSummary(page, status, chapter, len(entries) + table_counts[page],
-                                 primary + supplementary + table_excerpts))
+                                 _toc_passages(entries) + primary + supplementary + table_excerpts))
     status = ("coverage_unknown" if document.page_count is None else
               "complete" if not unavailable else "partial" if examined else "insufficient_evidence")
     return DocumentSummary(doc.document_id, doc.document_version, document.title, document.page_count,
