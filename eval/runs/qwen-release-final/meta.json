@@ -1,0 +1,42 @@
+{
+  "runs": [
+    {
+      "experiment": "exp04_agent",
+      "arm": "full",
+      "name": "full",
+      "started_at": "2026-12-11T07:53:09+09:00",
+      "engine_repo": "/Users/ijeongmin/.codex/worktrees/reportanchor-release-evaluation/ReportAnchor",
+      "engine_commit": "fc4d25a0dfeca9820a2de2ea7fa176bd1812c401-dirty",
+      "harness_commit": null,
+      "python": "3.13.9",
+      "labels": {
+        "questions": {
+          "file": "eval/labels/questions.jsonl",
+          "sha256": "7c2a8c76a28f32a68059e8bdea28b75cbeeb167cf309fb6afc4ce454fd9c42d8"
+        },
+        "claims": {
+          "file": "eval/labels/claims.jsonl",
+          "sha256": "b25c6d9a59e597e9acc26616a6db86d502ffebdbc817c19eca20a5e2416d05db"
+        },
+        "cells": {
+          "file": "eval/labels/table_cells.jsonl",
+          "sha256": "f7e1a0787c64e52aef5574cff3eeb6466fa236d1c1996aef08bbbcd30e26f03a"
+        }
+      },
+      "repeat": 1,
+      "top_k": 5,
+      "model": {
+        "provider": "local",
+        "base_url": "http://127.0.0.1:11434",
+        "model": "qwen2.5:3b",
+        "enabled": true,
+        "api_key_configured": false
+      },
+      "extractor": "pymupdf",
+      "documents": {
+        "D1": "d_3bb78d78439688bc81729c05",
+        "D6": "d_be5ff7d51de1a99c2406bd9f"
+      }
+    }
+  ]
+}
