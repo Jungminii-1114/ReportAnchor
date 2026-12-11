@@ -36,6 +36,7 @@ _THRESHOLD_REQUEST = re.compile(
     r"|(?:을|를)?\s*(?:넘는지|웃도는지|밑도는지))\s*(?:검토|확인|알려|판정)"
 )
 _FACT = re.compile(_QUANTITY + r"|[가-힣]다[.]?$")
+_QUOTED = re.compile(r'["“]([^"“”\n]+)["”]')
 _QUANTITY_END = re.compile(_QUANTITY + "$")
 # "4,566백만원이 맞아?" leaves a subject particle after the amount; drop it before closing the sentence.
 _QUANTITY_PARTICLE = re.compile("(" + _QUANTITY + r")\s*(?:이|가)$")
@@ -89,6 +90,14 @@ def route_question(query: str) -> tuple[str, str]:
     if comparison:
         return "comparison", text
     return "qa", text
+
+
+def quoted_statement(text: str) -> str | None:
+    """Return the only quoted statement; a quoted term, a question, or two statements stay unclear."""
+    statements = [q.strip() for q in _QUOTED.findall(text)]
+    if len(statements) != 1 or not _FACT.search(statements[0]) or is_request_not_statement(statements[0]):
+        return None
+    return statements[0]
 
 
 def claim_request(text: str) -> str | None:
