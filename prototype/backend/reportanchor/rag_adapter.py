@@ -1,6 +1,6 @@
 """FastAPI 앱 ↔ 루트 `rag` 엔진(`rag.web.workspace.Workspace`) 어댑터.
 
-- 문서·검색·PDF·질의 실행의 정본은 Workspace다. 앱 SQLite는 모델 설정 영속화에만 쓴다.
+- Workspace가 문서·검색·PDF·질의를 실행하고, 앱 SQLite가 대화와 완료된 질의 잡을 보관한다.
 - 질의 입구는 N-10(`router.py`)이 먼저 판단하고, 선택한 도구를 `Workspace.submit_task()`로 넘긴다.
 - 엔진의 검증 직전 원본 상태는 `private_sink`로 받아 H-02(`<data_dir>/artifacts/h02/<job_id>.json`)에만 저장한다.
   공개 결과는 `public_view.project_*`가 화이트리스트 필드만 골라 만든다.
@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import sys
@@ -21,32 +22,30 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, is_dataclass, replace
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from . import router
 from .config import Settings, is_cloud_model
-from .llm import ModelError, ModelManager
+from .llm import ModelConfig, ModelError, ModelManager
 from .model_bridge import ManagedChatClient
 from .store import now_iso
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
-if str(REPO_ROOT) not in sys.path:  # 루트 `rag`·`scripts` 패키지를 한 번만 import 경로에 둔다.
-    sys.path.insert(0, str(REPO_ROOT))
+from rag.contracts import is_search_only, is_table_figure_layer
+from rag.retrieval.bm25 import is_search_only_chunk
+from rag.web.compaction import build_active_context, compact_session, estimate_tokens, maybe_auto_compact
+from rag.web.comparison_context import followup_request, load_history
+from rag.web.conversation import audit_evidence, evidence_question, is_followup, replace_question_year, year_followup
+from rag.web.query_router import claim_request, quoted_statement, route_question
+from rag.web.workspace import Workspace
+from scripts.run_rag_demo import Demo, SEARCH_ONLY_LABEL
 
-from rag.contracts import is_search_only, is_table_figure_layer  # noqa: E402
-from rag.retrieval.bm25 import is_search_only_chunk  # noqa: E402
-from rag.web.comparison_context import followup_request, load_history  # noqa: E402
-from rag.web.conversation import audit_evidence, evidence_question, is_followup, replace_question_year, year_followup  # noqa: E402
-from rag.web.query_router import claim_request, quoted_statement, route_question  # noqa: E402
-from rag.web.workspace import Workspace  # noqa: E402
-from scripts.run_rag_demo import Demo, SEARCH_ONLY_LABEL  # noqa: E402
-
-from . import decision_support  # noqa: E402
-from .public_view import (  # noqa: E402
+from . import decision_support
+from .public_view import (
     CHAT_STATUS_LABEL, PublicAnswer, build_review, comparison_choices, compose_text, merge_reviews, project_evidence_audit,
     project_search, project_t01, project_t02, project_t03, project_t04, project_t05,
 )
 
+logger = logging.getLogger(__name__)
 MAX_RENDER_PX = 4096
 HIGHLIGHT_RGB = (0x1F / 255, 0x6B / 255, 0x54 / 255)  # #1F6B54
 LOCAL_NUM_CTX = 16384  # 엔진 OllamaClient 기본값과 같게 둔다(클라우드에는 보내지 않음)
@@ -58,8 +57,13 @@ NO_MODEL_NO_DOCUMENT = ("AI 모델이 설정되지 않아 답변을 생성할 �
 UNAVAILABLE_DOCUMENT = "선택한 문서 중 사용할 수 없는 문서가 있습니다."
 UNEXPECTED_ERROR = "질문을 처리하지 못했습니다. 서버 실행 창을 확인하세요."
 ENGINE_EXPIRED = "작업 결과가 만료되었습니다. 다시 질문해 주세요."
+QUERY_INTERRUPTED = "서버가 종료되어 질문을 완료하지 못했습니다. 다시 질문해 주세요."
+QUERY_SAVE_FAILED = "답변을 만들었지만 대화 기록에 저장하지 못했습니다. 다시 시도해 주세요."
 FOLLOWUP_CLARIFY = "어떤 항목을 이어서 확인할까요? 확인할 대상과 연도를 함께 적어 주세요."
+HANDOFF_CHAT_NOTICE = "문서의 수치와 사실은 문서 질문을 통해 확인해 주세요."
 _QUERY_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+_VERDICT_LABELS = {"met": "충족", "not_met": "미충족", "undetermined": "미확정", "supported": "지지",
+                   "contradicted": "반박", "insufficient": "근거 부족", "error": "검증 오류"}
 
 
 def jsonable(value: Any) -> Any:
@@ -225,30 +229,79 @@ def _whole_summary_request(question: str) -> bool:
         return False
 
 
+def _answer_text(review: dict[str, Any]) -> str:
+    blocks = []
+    for block in (review.get("answer") or {}).get("blocks", []):
+        block_type = block["type"]
+        if block_type == "paragraph":
+            lines = [" ".join(segment["text"].strip() for segment in block["segments"])]
+        elif block_type == "comparison":
+            lines = [" ".join(segment["text"].strip() for segment in block["sentence"])]
+            if formula := block.get("formula"):
+                lines.extend(formula[key] for key in ("display", "detail", "baseline_note"))
+        elif block_type in ("checklist", "claim_verdicts"):
+            lines = [block["summary"]] if block_type == "checklist" else []
+            label_key = "label" if block_type == "checklist" else "statement"
+            for item in block["items"]:
+                lines.extend((f'{item[label_key]} ({_VERDICT_LABELS[item["verdict"]]})', item["detail"]))
+        else:  # document_summary
+            lines = [block["title"]]
+            for section in block["sections"]:
+                lines.extend([section["heading"], *(passage["text"] for passage in section["passages"])])
+        if text := "\n".join(line for line in lines if line and line.strip()):
+            blocks.append(text)
+    return "\n\n".join(blocks) or review["summary_text"]
+
+
 class RagAdapter:
     def __init__(self, settings: Settings, models: ModelManager):
         self.settings = settings
         self.models = models
+        self.sessions = models.store.sessions
         vlm_args = ["--run-ocr"]
         if settings.pdf_extractor == "vlm" and settings.vlm_model:
             if is_cloud_model(settings.vlm_model):
                 raise ValueError("REPORTANCHOR_VLM_MODEL에 로컬 모델을 지정하세요.")
             vlm_args += ["--run-vlm", "--model", settings.vlm_model]
         pdf_python = settings.vlm_python if settings.pdf_extractor in ("vlm", "table-figure") else None
+        retrieval_mode = settings.retrieval_mode
+        embedder = reranker = None
+        self.retrieval_fallback_reason = None
+        if retrieval_mode != "bm25":
+            from rag.retrieval.dense import LocalOnlyError, OllamaEmbeddingClient
+            from rag.retrieval.reranker import build_reranker
+
+            try:
+                embedder = OllamaEmbeddingClient(base_url=settings.embed_base_url, model=settings.embed_model,
+                    timeout=settings.embed_timeout, allow_nonlocal=settings.embed_allow_nonlocal)
+                reranker = build_reranker(settings.reranker_mode, model=settings.reranker_model,
+                    base_url=settings.embed_base_url, timeout=settings.rerank_timeout,
+                    allow_nonlocal=settings.embed_allow_nonlocal)
+            except LocalOnlyError as exc:
+                retrieval_mode = "bm25"
+                embedder = reranker = None
+                self.retrieval_fallback_reason = str(exc)
         self.workspace = Workspace(settings.data_dir / "library", Demo, pdf_python=pdf_python or sys.executable,
                                    extractor=settings.pdf_extractor, vlm_args=vlm_args, vlm_fallback=True,
                                    ocr_language=settings.ocr_language, ocr_tessdata=settings.ocr_tessdata,
                                    ingest_timeout=settings.ingest_timeout,
-                                   private_sink=self._capture, allow_cloud_comparison=settings.allow_cloud)
+                                   private_sink=self._capture, allow_cloud_comparison=settings.allow_cloud,
+                                   retrieval_mode=retrieval_mode, embedder=embedder, reranker=reranker,
+                                   job_listener=self._engine_job_updated)
         self.pool = ThreadPoolExecutor(max_workers=settings.query_workers, thread_name_prefix="query")
         self.lock = threading.Lock()
         self.submission_lock = threading.Lock()  # 질의 접수와 모델 변경(409)을 직렬화한다
         self.jobs: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self.captured: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self.engine_waiters: dict[str, tuple[str, threading.Event]] = {}
         self.stopping = threading.Event()
 
     # ------------------------------------------------------------ 수명·모델
     def start(self) -> None:
+        try:
+            self.sessions.reconcile_unfinished_turns(error_message=QUERY_INTERRUPTED)
+        except Exception:
+            logger.exception("Unable to reconcile unfinished conversation turns")
         self.models.initialize()
         self.apply_model(strict=False)  # 엔진이 받지 않는 저장 설정이 있어도 서버는 뜬다(모델 미설정 상태)
 
@@ -316,28 +369,167 @@ class RagAdapter:
                 "error": job.get("error")}
 
     # ------------------------------------------------------------ 질의 잡
-    def submit_query(self, payload: dict[str, Any]) -> str:
+    def submit_query(self, payload: dict[str, Any]) -> dict[str, str]:
         """`submission_lock`을 잡은 호출자만 부른다."""
         job_id = uuid.uuid4().hex
+        accepted = {"job_id": job_id}
+        job = {**accepted, "kind": "query", "status": "queued", "stage": "대기 중",
+               "progress": None, "result": None, "error": None}
+        if session_id := payload.get("session_id"):
+            question = payload["raw_question"]
+            turn = self.sessions.append_turn(session_id, question=question, mode=payload["mode"],
+                request_ref=payload["request_ref"], job_id=job_id, document_scope=payload["document_scope"],
+                token_estimate=estimate_tokens(question), status="queued")
+            accepted.update(session_id=session_id, turn_id=turn["turn_id"])
+            payload = {**payload, "turn_id": turn["turn_id"], "turn_seq": turn["seq"]}
+            job["_session"] = {"session_id": session_id, "request_ref": payload["request_ref"], "step_index": 0}
         with self.lock:
             while len(self.jobs) >= MAX_QUERY_JOBS:
                 done = next((key for key, job in self.jobs.items() if job["status"] not in ("queued", "running")), None)
                 if done is None:
                     break
                 del self.jobs[done]
-            self.jobs[job_id] = {"job_id": job_id, "kind": "query", "status": "queued", "stage": "대기 중",
-                                 "progress": None, "result": None, "error": None}
-        self.pool.submit(self._run, job_id, payload)
-        return job_id
+            self.jobs[job_id] = job
+        self._checkpoint(job_id, job["stage"], job["status"])
+        try:
+            future = self.pool.submit(self._run, job_id, payload)
+        except RuntimeError:
+            if not session_id or not self.stopping.is_set():
+                raise
+            self._cancel_query(job_id, payload)
+        else:
+            if session_id:
+                def finish_if_cancelled(completed):
+                    if completed.cancelled():
+                        self._cancel_query(job_id, payload)
+
+                future.add_done_callback(finish_if_cancelled)
+        return accepted
+
+    @staticmethod
+    def _public_job(job: dict[str, Any]) -> dict[str, Any]:
+        return {key: value for key, value in job.items() if not key.startswith("_")}
 
     def query_job(self, job_id: str) -> dict[str, Any] | None:
         with self.lock:
             job = self.jobs.get(job_id)
-            return {key: value for key, value in job.items() if key != "scope"} if job else None
+            return self._public_job(job) if job else None
 
-    def _update(self, job_id: str, **fields: Any) -> None:
+    def _checkpoint(self, job_id: str, stage: str, status: str, **state: Any) -> None:
         with self.lock:
-            self.jobs[job_id].update(fields)
+            context = self.jobs[job_id].get("_session")
+            if context is None:
+                return
+            context["step_index"] += 1
+            session_id, request_ref, step_index = context["session_id"], context["request_ref"], context["step_index"]
+        try:
+            self.sessions.add_checkpoint(job_id=job_id, session_id=session_id,
+                request_ref=request_ref, workflow_name="query", step_name=stage,
+                step_index=step_index, status=status, state=dict(stage=stage, status=status, **state))
+        except Exception:  # 체크포인트 저장 실패로 질의를 중단하지 않는다.
+            logger.warning("Unable to save query checkpoint for job %s", job_id)
+
+    def _update(self, job_id: str, *, record_checkpoint: bool = True, **fields: Any) -> None:
+        with self.lock:
+            job = self.jobs[job_id]
+            updated = {**job, **fields}
+        if record_checkpoint and any(updated[key] != job[key] for key in ("stage", "status")):
+            route = {"route": updated["_route"]} if updated.get("_route") else {}
+            self._checkpoint(job_id, updated["stage"], updated["status"], **route)
+        with self.lock:
+            job.update(fields)
+
+    def _engine_job_updated(self, engine_id: str, fields: dict[str, Any]) -> None:
+        with self.workspace.lock:
+            engine = self.workspace.jobs.get(engine_id)
+            if engine is None:
+                return
+            engine_ref, kind, stage, status = (engine.get("request_ref"), engine["kind"],
+                                               engine["stage"], engine["status"])
+        with self.lock:
+            waiter = self.engine_waiters.get(engine_id) or self.engine_waiters.get(engine_ref)
+        if waiter:
+            job_id, terminal_checkpoint = waiter
+            stage_changed = bool(fields.keys() & {"stage", "status", "kind"})
+            try:
+                for node, state in fields.get("node_steps", {}).items():
+                    outcomes = state["status_counts"]
+                    node_status = next(iter(outcomes)) if len(outcomes) == 1 else "partial"
+                    self._checkpoint(job_id, node, node_status, engine_job_id=engine_id, engine_kind=kind, **state)
+                if stage_changed:
+                    self._checkpoint(job_id, stage, status, engine_job_id=engine_id, engine_kind=kind, engine_status=status)
+            finally:
+                if stage_changed and status in ("completed", "error"):
+                    terminal_checkpoint.set()
+
+    def _compaction_options(self, cfg: ModelConfig) -> dict[str, Any]:
+        enabled = self.models.enabled(cfg)
+
+        def summarize(messages):
+            return self.models.chat(messages, json_mode=True, cfg=cfg)
+
+        return dict(llm=summarize if enabled else None, model_used=cfg.model if enabled else None,
+                    keep_recent_turns=self.settings.keep_recent_turns)
+
+    def compact_session(self, session_id: str) -> dict[str, Any] | None:
+        return compact_session(self.sessions, session_id, trigger_reason="manual",
+                               **self._compaction_options(self.models.get()))
+
+    def _session_history(self, payload: dict[str, Any], cfg: ModelConfig) -> tuple[list[dict[str, str]], int, str | None]:
+        session_id = payload["session_id"]
+        scope = {(doc["document_id"], doc["document_version"]) for doc in payload["document_scope"]}
+        maybe_auto_compact(self.sessions, session_id, **self._compaction_options(cfg))
+        active = build_active_context(self.sessions, session_id, before_seq=payload["turn_seq"], document_scope=scope)
+
+        raw = [{"question": turn["question"], "answer": turn["answer"] or "", "route": turn["route"]}
+               for turn in active["history"]]
+        turns, chars = self.settings.context_turns, self.settings.context_chars
+        if block := active["handoff_block"]:
+            chars -= len(block)
+        recent = router.trim_history(raw, turns, chars)
+        return recent, len(raw) - len(recent), active["handoff_block"]
+
+    def _finish_turn(self, turn_id: str, question: str, route: str | None, review: dict[str, Any],
+                     snapshot: dict[str, Any]) -> None:
+        status = review["thread_status"]
+        answer = _answer_text(review)
+        self.sessions.finish_turn(turn_id, status=status if status in ("error", "clarification") else "completed",
+            answer_text=answer, route=route, final_review=review, comparison_memory=review["comparison_memory"],
+            evidence_report=review["evidence_audit"], error_message=review["error_message"],
+            notice=review["evidence_notice"], token_estimate=estimate_tokens(f"{question}\n{answer}"),
+            job_snapshot=snapshot)
+
+    def _complete_query(self, job_id: str, payload: dict[str, Any], review: dict[str, Any]) -> None:
+        route = review["route"] or ("search" if payload["mode"] == "search" else None)
+        fields = dict(status="completed", stage="완료", result=review, _route=route)
+        session_id = payload.get("session_id")
+        if payload.get("turn_id"):
+            # 대화에 저장되는 답변 원문을 잡 결과에도 실어, 완료 직후 내보내기가 같은 원문을 쓰게 한다.
+            fields["answer_text"] = _answer_text(review)
+        with self.lock:
+            job = self.jobs[job_id]
+            snapshot = {**self._public_job({**job, **fields}), "_scope": job.get("_scope"), "_session_id": session_id}
+        if turn_id := payload.get("turn_id"):
+            for attempt in (1, 2):
+                try:
+                    self._finish_turn(turn_id, payload["raw_question"], route, review, snapshot)
+                except Exception:
+                    logger.exception("Unable to finish conversation turn %s (attempt %d)", turn_id, attempt)
+                else:
+                    self._update(job_id, **fields)
+                    return
+        try:
+            self.sessions.save_job_snapshot(job_id, snapshot, session_id=session_id)
+        except Exception:
+            logger.exception("Unable to save query snapshot for job %s", job_id)
+            if turn_id:
+                fields.update(status="error", stage="저장 실패", result=None, error=QUERY_SAVE_FAILED)
+        self._update(job_id, **fields)
+
+    def _cancel_query(self, job_id: str, payload: dict[str, Any]) -> None:
+        review = PublicAnswer.model_validate(build_review(payload["request_ref"], payload["mode"], "error",
+            summary=QUERY_INTERRUPTED, answer=compose_text(QUERY_INTERRUPTED), error_message=QUERY_INTERRUPTED)).model_dump()
+        self._complete_query(job_id, payload, review)
 
     def _capture(self, request_ref: str, kind: str, state: dict[str, Any]) -> None:
         """엔진 private_sink: 검증 직전 원본 상태를 H-02용으로만 보관한다(공개 jobs와 분리)."""
@@ -361,6 +553,9 @@ class RagAdapter:
             "model": {"provider": cfg.provider, "base_url": cfg.base_url, "model": cfg.model}, "nodes": nodes,
         }
         try:
+            if payload.get("session_id"):
+                history, art["history_trimmed_turns"], handoff = self._session_history(payload, cfg)
+                payload = {**payload, "routing_history": history, "handoff": handoff}
             review = self._execute(job_id, payload, cfg, nodes, art)
             review["elapsed_ms"] = int((time.monotonic() - started) * 1000)
             review["model"] = {"provider": cfg.provider, "model": cfg.model} if self.models.enabled(cfg) else None
@@ -377,7 +572,7 @@ class RagAdapter:
         except Exception:  # noqa: BLE001 - H-02 저장·직렬화 실패가 공개 답변을 막지 않는다
             pass
         finally:
-            self._update(job_id, status="completed", stage="완료", result=review)
+            self._complete_query(job_id, payload, review)
 
     def _execute(self, job_id: str, payload: dict[str, Any], cfg: Any, nodes: list[dict[str, Any]],
                  art: dict[str, Any]) -> dict[str, Any]:
@@ -388,13 +583,14 @@ class RagAdapter:
         if any(key not in docs or not docs[key]["active"] for key in ids):  # 접수 후 제외·삭제된 문서
             return build_review(ref, mode, "error", summary="답변을 생성하지 못했습니다.",
                                 answer=compose_text(UNAVAILABLE_DOCUMENT), error_message=UNAVAILABLE_DOCUMENT)
-        scope = tuple(sorted((key, docs[key]["document_version"]) for key in ids))
-        self._update(job_id, scope=scope)
+        scope = [[key, docs[key]["document_version"]] for key in sorted(ids)]
+        self._update(job_id, _scope=scope)
         if mode == "search":
-            return self._search_review(ref, mode, question, top_k, ids, docs, nodes)
+            return self._search_review(job_id, ref, mode, question, top_k, ids, docs, nodes)
 
         if (pages := evidence_question(question)) is not None and claim_request(question) is None:
-            return self._evidence_review(ref, mode, payload.get("previous_job_id"), scope, pages[:20], nodes)
+            return self._evidence_review(ref, mode, payload.get("previous_job_id"), payload.get("session_id"),
+                                         scope, pages[:20], nodes)
 
         context = payload.get("comparison_context")
         comparison_reference = False
@@ -410,19 +606,29 @@ class RagAdapter:
                 return build_review(ref, mode, "clarification", summary=message, answer=compose_text(message),
                                     route="needs_clarification")
             comparison_reference = bool(choice or (records and followup_request(question, records, turn=turn)))
-        history = router.trim_history(payload.get("conversation_history", []), self.settings.context_turns,
-                                      self.settings.context_chars)
-        art["history_trimmed_turns"] = len(payload.get("conversation_history", [])) - len(history)
-        routed_question = t01_question(question, history, None) if year_followup(question) else None
+        if "routing_history" in payload:
+            history = payload["routing_history"]
+        else:
+            history = router.trim_history(payload.get("conversation_history", []), self.settings.context_turns,
+                                          self.settings.context_chars)
+            art["history_trimmed_turns"] = len(payload.get("conversation_history", [])) - len(history)
+        handoff = payload.get("handoff")
+        routed_question = t01_question(question, history, None) if year_followup(question) and (ids or not handoff) else None
         decision = self._route(job_id, routed_question or question, [docs[key]["title"] for key in ids], cfg, nodes, history,
-                               comparison_reference=comparison_reference)
+                               comparison_reference=comparison_reference, handoff=handoff)
         art["n10"] = decision.to_artifact() if isinstance(decision, router.RouteDecision) else None
         if isinstance(decision, ModelError):
+            self._checkpoint(job_id, "N-10", "error", error_code=decision.code)
             return build_review(ref, mode, "error", summary="답변을 생성하지 못했습니다.",
                                 answer=compose_text(decision.message), error_message=decision.message)
         route = decision.route
+        self._checkpoint(job_id, "N-10", "completed", route=route, ai_route=decision.ai_route,
+                         executed_tool=decision.executed_tool, guard=decision.guard)
+        track_checkpoints = bool(payload.get("session_id"))
         if route == "general_chat":
             reply = decision.chat_reply or ""
+            if handoff:
+                reply = f"{reply}\n\n{HANDOFF_CHAT_NOTICE}"
             return build_review(ref, mode, "complete", summary=reply, answer=compose_text(reply), route=route,
                                 status_label=CHAT_STATUS_LABEL)
         if route in ("needs_clarification", "unsupported_request"):
@@ -430,7 +636,8 @@ class RagAdapter:
             message = decision.message or ""
             return build_review(ref, mode, status, summary=message, answer=compose_text(message), route=route)
         if route == router.DECISION_ROUTE:
-            return self._run_decision(job_id, ref, mode, question, top_k, ids, docs, nodes)
+            return self._run_decision(job_id, ref, mode, question, top_k, ids, docs, nodes,
+                                      track_checkpoints=track_checkpoints)
         if not self.models.enabled(cfg) and decision.executed_tool != "T-05":
             if not ids:
                 return build_review(ref, mode, "error", summary="답변을 생성하지 못했습니다.", route=route,
@@ -440,7 +647,8 @@ class RagAdapter:
                                 notice="AI 응답 없이 검색된 원문만 제공합니다." if searched["sources"] else None,
                                 sources=searched["sources"], answer=compose_text(NO_MODEL), error_message=NO_MODEL)
         if decision.guard == "sequential_tools":
-            return self._run_sequence(job_id, ref, mode, question, top_k, ids, docs, decision, context, nodes, history)
+            return self._run_sequence(job_id, ref, mode, question, top_k, ids, docs, decision, context, nodes, history,
+                                      track_checkpoints=track_checkpoints)
         if decision.executed_tool == "T-01":
             effective_question = t01_question(question, history, decision.lookup_question)
             if effective_question is None:
@@ -455,12 +663,21 @@ class RagAdapter:
                 message = "검증할 문장을 알려 주세요. 예를 들어 ‘검증: 2025년 경상운영비는 5,000백만원이다.’처럼 입력하세요."
                 return build_review(ref, mode, "clarification", summary=message, answer=compose_text(message), route=route)
             question = statement
-        return self._run_tool(job_id, ref, mode, question, top_k, ids, docs, decision, context, nodes)
+        return self._run_tool(job_id, ref, mode, question, top_k, ids, docs, decision, context, nodes,
+                              track_checkpoints=track_checkpoints)
 
-    def _evidence_review(self, ref, mode, previous_job_id, scope, pages, nodes):
+    def _evidence_review(self, ref, mode, previous_job_id, session_id, scope, pages, nodes):
+        prior = None
         with self.lock:
             job = self.jobs.get(previous_job_id)
-            prior = (job.get("result") if job and job["status"] == "completed" and job.get("scope") == scope else None)
+            if (job and job["status"] == "completed" and job.get("_scope") == scope
+                    and job.get("_session", {}).get("session_id") == session_id):
+                prior = job.get("result")
+        if job is None and previous_job_id:
+            snapshot = self.sessions.get_job_snapshot(previous_job_id)
+            if (snapshot and snapshot["status"] == "completed" and snapshot.get("_scope") == scope
+                    and snapshot.get("_session_id") == session_id):
+                prior = snapshot.get("result")
         audit = prior.get("evidence_audit") if prior and not prior.get("audit_of") else None
         if not audit:
             message = "같은 자료 범위에서 조회할 직전 답변이 없어요. 먼저 문서에 질문해 주세요."
@@ -475,12 +692,14 @@ class RagAdapter:
         review = build_review(ref, mode, "complete", summary=summary, answer=compose_text(summary), route="evidence_audit")
         return {**review, "evidence_audit": audit, "audit_of": prior["request_ref"]}
 
-    def _search_review(self, ref: str, mode: str, question: str, top_k: int, ids: list[str], docs: dict,
+    def _search_review(self, job_id: str, ref: str, mode: str, question: str, top_k: int, ids: list[str], docs: dict,
                        nodes: list[dict[str, Any]]) -> dict[str, Any]:
         t = time.monotonic()
         result = self.workspace.search(question, top_k, ids)  # 모델 호출 없음
+        candidates = [source.get("chunk_id") for source in result.get("sources") or []]
         nodes.append({"node_id": "N-01", "status": "success", "elapsed_ms": int((time.monotonic() - t) * 1000),
-                      "output": {"candidates": [s.get("chunk_id") for s in result.get("sources") or []]}})
+                      "output": {"candidates": candidates}})
+        self._checkpoint(job_id, "N-01", "completed", candidates=candidates)
         view = project_search(result, docs)
         review = build_review(ref, mode, view["status"], summary=view["summary"], notice=view["notice"],
                               sources=view["sources"], answer=view["answer"])
@@ -503,10 +722,11 @@ class RagAdapter:
             return []
 
     def _route(self, job_id: str, question: str, titles: list[str], cfg: Any, nodes: list[dict[str, Any]],
-               history: list[dict[str, str]], *, comparison_reference: bool) -> router.RouteDecision | ModelError:
-        """N-10. 사전 검증 → (모델 설정 시) AI 1회 분류 → Fail-closed 후처리. 결과는 H-02 노드로만 남긴다."""
+               history: list[dict[str, str]], *, comparison_reference: bool,
+               handoff: str | None = None) -> router.RouteDecision | ModelError:
+        """N-10. 사전 검증 → (모델 설정 시) AI 1회 분류 → Fail-closed 후처리."""
         t = time.monotonic()
-        decision = router.precheck(question)
+        decision = router.precheck(question, has_handoff=bool(handoff), doc_count=len(titles))
         if decision is None and self.settings.zoro_budget_pilot and (guard := decision_support.route_hint(question)):
             route = router.DECISION_ROUTE
             decision = router.RouteDecision(route, None, route, route, guard=guard)
@@ -527,10 +747,10 @@ class RagAdapter:
             return decision
         self._update(job_id, stage="질문 분류 중")
         enabled = self.settings.zoro_budget_pilot
-        messages = router.build_n10_messages(question, titles, history, decision_support=enabled)
+        messages = router.build_n10_messages(question, titles, history, decision_support=enabled, handoff=handoff)
         try:
             decision = router.interpret(self.models.chat_json(messages, cfg=cfg), question, len(titles),
-                                        decision_support=enabled)
+                                        decision_support=enabled, has_handoff=bool(handoff))
         except ModelError as exc:
             nodes.append({"node_id": "N-10", "status": "error", "llm_called": True, "error_code": exc.code,
                           "elapsed_ms": int((time.monotonic() - t) * 1000), "prompt_hash": _hash_messages(messages)})
@@ -546,7 +766,7 @@ class RagAdapter:
                       "output": decision.to_artifact()})
         return decision
 
-    def _run_decision(self, job_id, ref, mode, question, top_k, ids, docs, nodes):
+    def _run_decision(self, job_id, ref, mode, question, top_k, ids, docs, nodes, *, track_checkpoints):
         route = router.DECISION_ROUTE
 
         def reply(status, message):
@@ -573,11 +793,12 @@ class RagAdapter:
         comparison_ref = f"q{job_id}"
         spec = budget.comparison(comparison_ref, demo.doc_id, version)
         try:
-            engine_job = self.workspace.compare(spec.original_question, top_k, ids, comparison_ref, resolved_spec=spec)
+            engine_job, job = self._submit_engine(job_id, comparison_ref,
+                lambda: self.workspace.compare(spec.original_question, top_k, ids, comparison_ref, resolved_spec=spec),
+                track_checkpoints=track_checkpoints)
         except ValueError:
             return reply("error", "비교할 자료와 모델 설정을 확인해 주세요.")
         engine_id = engine_job["id"]
-        job = self._wait_engine(job_id, engine_id)
         with self.lock:
             self.captured.pop(comparison_ref, None)
         nodes.append({"node_id": "T-03", "status": job["status"] if job else "expired", "engine_job_id": engine_id})
@@ -613,7 +834,8 @@ class RagAdapter:
             return {**review, "evidence_audit": project_evidence_audit(
                 result.get("evidence_report"), view["answer"], docs)}
 
-    def _run_sequence(self, job_id, ref, mode, question, top_k, ids, docs, decision, context, nodes, history):
+    def _run_sequence(self, job_id, ref, mode, question, top_k, ids, docs, decision, context, nodes, history, *,
+                      track_checkpoints):
         """이슈 #59: 요청한 작업을 순서대로 실행하고, 각 결과를 작업 이름 아래 차례로 이어 붙인다."""
         parts = []
         for index, tool in enumerate(decision.requested_tools, 1):
@@ -622,13 +844,14 @@ class RagAdapter:
             step_question = (t01_question(question, history, step.lookup_question) or question
                              if tool == "T-01" else question)
             review = self._run_tool(job_id, ref, mode, step_question, top_k, ids, docs, step, context, nodes,
-                                    engine_ref=f"q{job_id}s{index}")
+                                    engine_ref=f"q{job_id}s{index}", track_checkpoints=track_checkpoints)
             parts.append((router.TOOL_LABELS[tool], review))
         return merge_reviews(ref, mode, parts, route=decision.route)
 
     def _run_tool(self, job_id: str, ref: str, mode: str, question: str, top_k: int, ids: list[str], docs: dict,
                   decision: router.RouteDecision, context: dict[str, Any] | None,
-                  nodes: list[dict[str, Any]], *, engine_ref: str | None = None) -> dict[str, Any]:
+                  nodes: list[dict[str, Any]], *, engine_ref: str | None = None,
+                  track_checkpoints: bool = False) -> dict[str, Any]:
         tool = decision.executed_tool
         # 엔진 request_ref는 질의 잡마다 새로 만든다: 같은 브라우저 ref로 재시도해도 엔진이 이전 잡을 재사용하지 않고,
         # 검증 직전 원본(private_sink)이 항상 이 잡의 것으로 짝지어진다. 여러 작업을 차례로 돌리면 작업마다 다르다.
@@ -637,10 +860,11 @@ class RagAdapter:
         if tool == "T-03" and context is not None:
             history = {"turn": context["turn"], "records": context.get("records") or []}
         try:
-            routed = self.workspace.submit_task(tool, question, top_k, ids, engine_ref, history=history,
-                                                choice=(context or {}).get("choice") if tool == "T-03" else None,
-                                                baseline_year=(context or {}).get("baseline_year")
-                                                if tool == "T-03" else None)
+            routed, job = self._submit_engine(job_id, engine_ref,
+                lambda: self.workspace.submit_task(tool, question, top_k, ids, engine_ref, history=history,
+                    choice=(context or {}).get("choice") if tool == "T-03" else None,
+                    baseline_year=(context or {}).get("baseline_year") if tool == "T-03" else None),
+                track_checkpoints=track_checkpoints)
         except ValueError as exc:  # 엔진 입력 검사 문장은 고정 문구다
             message = str(exc)[:300]
             nodes.append({"node_id": tool, "status": "error", "error_code": "rejected", "message": message})
@@ -655,7 +879,6 @@ class RagAdapter:
             return build_review(ref, mode, "clarification", summary=message, answer=answer, route=decision.route)
 
         engine_id = routed["job_id"]
-        job = self._wait_engine(job_id, engine_id)
         with self.lock:
             captured = self.captured.pop(engine_ref, None)
         nodes.append({"node_id": tool, "status": job["status"] if job else "expired", "engine_job_id": engine_id,
@@ -691,7 +914,32 @@ class RagAdapter:
         report = {} if kind == "summary" else result.get("evidence_report")
         return {**review, "evidence_audit": project_evidence_audit(report, view["answer"], docs)}
 
+    def _submit_engine(self, job_id: str, engine_ref: str, submit: Callable[[], dict[str, Any]], *,
+                       track_checkpoints: bool) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        waiter_key = engine_ref
+        if track_checkpoints:
+            with self.lock:
+                # 엔진이 제출 함수 반환 전에 진행하는 단계도 받는다.
+                self.engine_waiters[engine_ref] = (job_id, threading.Event())
+        try:
+            accepted = submit()
+            engine_id = accepted.get("job_id") or accepted.get("id")
+            if not engine_id:
+                return accepted, None
+            if track_checkpoints:
+                with self.lock:
+                    self.engine_waiters[engine_id] = self.engine_waiters.pop(waiter_key)
+                    waiter_key = engine_id
+            return accepted, self._wait_engine(job_id, engine_id)
+        finally:
+            if track_checkpoints:
+                with self.lock:
+                    self.engine_waiters.pop(waiter_key, None)
+
     def _wait_engine(self, job_id: str, engine_id: str) -> dict[str, Any] | None:
+        with self.lock:
+            waiter = self.engine_waiters.get(engine_id)
+        terminal_checkpoint = waiter[1] if waiter else None
         stage = None
         while not self.stopping.is_set():
             try:
@@ -700,8 +948,9 @@ class RagAdapter:
                 return None
             if job.get("stage") and job["stage"] != stage:
                 stage = job["stage"]
-                self._update(job_id, stage=stage)
-            if job["status"] in ("completed", "error"):
+                self._update(job_id, record_checkpoint=False, stage=stage)
+            if job["status"] in ("completed", "error") and (
+                    terminal_checkpoint is None or terminal_checkpoint.is_set()):
                 return job
             time.sleep(0.05)
         return None

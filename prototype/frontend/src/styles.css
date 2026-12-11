@@ -345,6 +345,15 @@ dialog::backdrop { background: color-mix(in srgb, var(--on-surface) 42%, transpa
 .dialog-header h2 { font-size: 16px; font-weight: 650; }
 .dialog-body { padding: 16px 20px 20px; }
 .dialog-body [role='alert'] { color: var(--error); }
+.compaction-details { display: grid; gap: 12px; overflow-wrap: anywhere; }
+.compaction-budget { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 10px; border-radius: var(--radius-small); background: var(--surface-container); }
+.compaction-budget dt, .compaction-note { color: var(--on-surface-variant); font-size: 12px; }
+.compaction-budget dd { font: 13px/1.65 var(--font-meta); }
+.compaction-summary { white-space: pre-wrap; }
+.compaction-handoff > div { padding-block: 8px; border-top: 1px solid var(--surface-container-highest); }
+.compaction-handoff dt { font-weight: 650; }
+.compaction-handoff dd { color: var(--on-surface-variant); }
+.compaction-handoff ul { list-style: disc; padding-inline-start: 18px; }
 .zoom-page { width: 100%; }
 .form-stack { display: grid; gap: 12px; }
 .field { display: grid; gap: 4px; font-size: 13px; }

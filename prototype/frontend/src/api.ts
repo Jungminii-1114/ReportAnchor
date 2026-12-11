@@ -1,6 +1,7 @@
 import type {
-  ChunkDetail, DocumentDetail, DocumentItem, DocumentsResponse,
-  Job, JobAccepted, ModelChoices, ModelConfig, ModelConnections, ModelRequest, PageLayout, Provider, QueryRequest,
+  ChunkDetail, CompactSessionResult, CreateSessionRequest, DocumentDetail, DocumentItem, DocumentsResponse,
+  Job, JobAccepted, ModelChoices, ModelConfig, ModelConnections, ModelRequest, PageLayout, Provider,
+  QueryAccepted, QueryRequest, Session, SessionDetails, UpdateSessionRequest,
 } from './contracts';
 
 class ApiError extends Error {
@@ -20,10 +21,18 @@ async function errorDetail(response: Response, maxLength = 200) {
   return undefined;
 }
 
-class JobError extends Error {}
+export class JobError extends Error {
+  constructor(readonly status: Job<unknown>['status'], message: string) {
+    super(message);
+  }
+}
 
 export function isAbort(error: unknown) {
   return error instanceof DOMException && error.name === 'AbortError';
+}
+
+export function isApiStatus(error: unknown, status: number) {
+  return error instanceof ApiError && error.status === status;
 }
 
 export function apiErrorText(error: unknown, fallback: string) {
@@ -40,12 +49,13 @@ async function checkedFetch(path: string, options?: RequestInit) {
   const response = await fetch(`/api${path}`, options);
   if (!response.ok) {
     const modelConflict = path === '/model' && options?.method === 'POST' && response.status === 409;
+    const compactionConflict = path.endsWith('/compact') && options?.method === 'POST' && response.status === 409;
     // 키 확인은 서버가 이유(모델 없음·요청 한도·서버 오류 등)를 고정 문장으로 돌려주므로 상태 코드와 관계없이 보여 준다.
     const keyCheck = path === '/model/cloud-key' && options?.method === 'POST';
-    const detail = await errorDetail(response, modelConflict ? Infinity : undefined);
+    const detail = await errorDetail(response, modelConflict || compactionConflict ? Infinity : undefined);
     const userMessage = modelConflict
       ? detail ?? '실행 중인 질문이 끝난 뒤 모델 설정을 변경해 주세요.'
-      : keyCheck ? detail : undefined;
+      : keyCheck || compactionConflict ? detail : undefined;
     throw new ApiError(response.status, detail, userMessage);
   }
   return response;
@@ -62,6 +72,10 @@ function jsonBody(method: 'POST' | 'PATCH', value: unknown, signal?: AbortSignal
 
 function documentPath(documentId: string) {
   return `/documents/${encodeURIComponent(documentId)}`;
+}
+
+function sessionPath(sessionId: string) {
+  return `/sessions/${encodeURIComponent(sessionId)}`;
 }
 
 export const api = {
@@ -109,8 +123,16 @@ export const api = {
   modelConnections: (signal: AbortSignal) => json<ModelConnections>('/model/connections', { signal }),
   cloudKey: (key: string | null) => json<ModelConnections>('/model/cloud-key', jsonBody('POST', { api_key: key })),
   model: (settings: ModelRequest) => json<ModelConfig>('/model', jsonBody('POST', settings)),
+  sessions: (signal?: AbortSignal) => json<{ sessions: Session[] }>('/sessions', { signal }),
+  createSession: (request: CreateSessionRequest = {}, signal?: AbortSignal) =>
+    json<Session>('/sessions', jsonBody('POST', request, signal)),
+  session: (id: string, signal?: AbortSignal) => json<SessionDetails>(sessionPath(id), { signal, cache: 'no-store' }),
+  updateSession: (id: string, patch: UpdateSessionRequest, signal?: AbortSignal) =>
+    json<Session>(sessionPath(id), jsonBody('PATCH', patch, signal)),
+  compactSession: (id: string, signal?: AbortSignal) =>
+    json<CompactSessionResult>(`${sessionPath(id)}/compact`, { method: 'POST', signal }),
   query: (request: QueryRequest, signal?: AbortSignal) =>
-    json<JobAccepted>('/queries', jsonBody('POST', request, signal)),
+    json<QueryAccepted>('/queries', jsonBody('POST', request, signal)),
   job: <T>(id: string, signal: AbortSignal) => json<Job<T>>(`/jobs/${encodeURIComponent(id)}`, { signal }),
 };
 
@@ -129,14 +151,22 @@ function waitForPoll(signal: AbortSignal, delay: number) {
   });
 }
 
-export async function pollJob<T>(id: string, signal: AbortSignal, onUpdate?: (job: Job<T>) => void) {
+export async function pollJob<T>(id: string, signal: AbortSignal, onUpdate?: (job: Job<T>) => void,
+  { retryOnRequestError = false } = {}) {
   if (!id) throw new Error('Missing job id');
   for (let pollNumber = 1; ; pollNumber += 1) {
     await waitForPoll(signal, pollNumber <= 5 ? 600 : 1200);
-    const job = await api.job<T>(id, signal);
+    let job: Job<T>;
+    try {
+      job = await api.job<T>(id, signal);
+    } catch (error) {
+      const transient = error instanceof ApiError ? error.status >= 500 : error instanceof TypeError;
+      if (retryOnRequestError && transient && !signal.aborted) continue;
+      throw error;
+    }
     onUpdate?.(job);
-    if (job.status === 'completed') return job.result;
-    if (job.status !== 'queued' && job.status !== 'running') throw new JobError(job.error ?? '');
+    if (job.status === 'completed') return job;
+    if (job.status !== 'queued' && job.status !== 'running') throw new JobError(job.status, job.error ?? '');
   }
 }
 

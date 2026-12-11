@@ -153,9 +153,13 @@ def summarize_searches(searches, chunks, documents):
             chunk = chunks.get(candidate.chunk_id)
             if document and chunk:
                 document_key, title = document
+                metadata = candidate.score_metadata
+                score = next((metadata[key] for key in ("rerank_score", "rrf_score", "dense_score", "bm25_score")
+                              if metadata.get(key) is not None), None)
                 candidates.append(dict(chunk_id=candidate.chunk_id, document_key=document_key, title=title,
-                    pages=chunk["pdf_pages"], rank=candidate.rank, score=candidate.score_metadata.get("bm25_score"),
-                    **({"group": group} if group else {})))
+                    pages=chunk["pdf_pages"], rank=candidate.rank, score=score,
+                    **({"group": group} if group else {}),
+                    **{key: metadata[key] for key in ("retrieval_mode", "reranker_mode") if key in metadata}))
     status = None if not statuses else statuses[0] if len(set(statuses)) == 1 else "partial"
     return dict(search_status=status, candidates=candidates)
 

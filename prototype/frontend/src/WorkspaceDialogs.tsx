@@ -2,7 +2,67 @@ import { useEffect, useState } from 'react';
 import { Check, Cloud, KeyRound, Laptop, RefreshCw, Search } from 'lucide-react';
 import { api, apiErrorText } from './api';
 import { Dialog } from './Controls';
-import type { DocumentItem, ModelChoices, ModelConfig, ModelConnections, ModelRequest, Provider } from './contracts';
+import { threadLabels } from './contracts';
+import type { DocumentItem, HandoffKey, ModelChoices, ModelConfig, ModelConnections, ModelRequest, Provider, SessionDetails } from './contracts';
+
+const handoffLabels: Record<HandoffKey, string> = {
+  active_documents: '활성 문서',
+  resolved_entities: '확인된 대상',
+  completed_topics: '완료한 질문',
+  open_questions: '남은 질문',
+  user_constraints: '사용자 요청 사항',
+  comparison_anchors: '비교 기준',
+};
+
+const handoffStatusLabels: Record<string, string> = {
+  ...threadLabels, completed: '답변 완료', failed: '오류', cancelled: '중단됨',
+};
+const tokenFormat = new Intl.NumberFormat('ko-KR');
+
+function handoffText(item: unknown): string {
+  if (typeof item === 'string' || typeof item === 'number') return String(item);
+  if (typeof item === 'boolean') return item ? '예' : '아니요';
+  if (Array.isArray(item)) return item.map(handoffText).filter(Boolean).join(', ');
+  if (item && typeof item === 'object') {
+    return Object.entries(item).map(([key, value]) => {
+      if (key === 'status' && typeof value === 'string' && Object.hasOwn(handoffStatusLabels, value)) {
+        return handoffStatusLabels[value];
+      }
+      return handoffText(value);
+    }).filter(Boolean).join(' · ');
+  }
+  return '';
+}
+
+export type CompactionDialogContent = { pending: string } | { message: string; error: boolean } |
+  Pick<SessionDetails, 'compaction' | 'budget'>;
+
+export function CompactionDialog({ content, onClose }: { content: CompactionDialogContent; onClose: () => void }) {
+  const compaction = 'compaction' in content ? content.compaction : null;
+  return <Dialog title="대화 컨텍스트 압축" onClose={onClose}>
+    <div className="dialog-body compaction-details">
+      {'pending' in content ? <p role="status">{content.pending}</p> : 'message' in content ?
+        <p role={content.error ? 'alert' : 'status'}>{content.message}</p> : <>
+          <dl className="compaction-budget" aria-label="토큰 사용량">
+            <div><dt>사용 중인 토큰</dt><dd>{tokenFormat.format(content.budget.active_tokens)}</dd></div>
+            <div><dt>압축 기준</dt><dd>{tokenFormat.format(content.budget.threshold_tokens)}</dd></div>
+            <div><dt>최대 한도</dt><dd>{tokenFormat.format(content.budget.context_limit_tokens)}</dd></div>
+          </dl>
+          {compaction ? <>
+            <p className="compaction-note">이 메모는 대화를 이어가는 데만 사용하며, 수치는 원문에서 다시 확인합니다.</p>
+            <p className="compaction-summary">{compaction.summary_text}</p>
+            <dl className="compaction-handoff">{(Object.keys(handoffLabels) as HandoffKey[]).map((key) => {
+              const items = compaction.handoff_items[key].map(handoffText).filter(Boolean);
+              return <div key={key}>
+                <dt>{handoffLabels[key]}</dt>
+                <dd>{items.length ? <ul>{items.map((item, index) => <li key={index}>{item}</li>)}</ul> : '없음'}</dd>
+              </div>;
+            })}</dl>
+          </> : <p>아직 압축 메모가 없습니다.</p>}
+        </>}
+    </div>
+  </Dialog>;
+}
 
 const providers = [
   { id: 'local', label: '로컬 Ollama', detail: '내 컴퓨터에 설치된 모델', icon: Laptop },
