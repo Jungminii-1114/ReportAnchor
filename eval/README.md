@@ -11,7 +11,7 @@
 
 | 경로 | 내용 | 커밋 |
 |---|---|---|
-| `docs.json` | 평가 문서 5개(D1 개발, D2~D5 held-out)와 PDF 해시 | O |
+| `docs.json` | 평가 문서 6개(D1~D5 개발, D6 검증. held-out 문서는 아직 없다)와 PDF 해시 | O |
 | `pdfs/` | 평가 PDF | X |
 | `labels/questions.jsonl` | 업무 질문 라벨(실험 02·04). 형식은 `questions.example.jsonl` | O, **실행 전에** |
 | `labels/claims.jsonl` | 통제된 주장 쌍(실험 03). 형식은 `claims.example.jsonl` | O, 실행 전에 |

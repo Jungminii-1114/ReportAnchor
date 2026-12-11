@@ -223,7 +223,7 @@ def score_exp04(run_dir: Path, questions: dict) -> tuple[list[str], dict]:
                 shown = fmt(value, bootstrap_ci(_by_question(subset), lambda s: rate(s, lambda r: r["correct"])))
             lines.append(f"| {task} | {len({r['qid'] for r in subset})} | {metric} | {shown} | {latency} |")
             task_out[task] = dict(n=len(subset), value=value, latency_p50=percentile(times, .5), latency_p95=percentile(times, .95))
-        # 개발/held-out
+        # 개발/검증
         for split in sorted({r.get("split") for r in rows if r.get("split")}):
             subset = [r for r in rows if r.get("split") == split]
             lines.append(f"\n- {split}: 정답(보류 정답 포함) {fmt(rate(subset, lambda r: r['correct']))} (실행 {len(subset)}건)")

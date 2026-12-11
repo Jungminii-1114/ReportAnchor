@@ -1,5 +1,5 @@
 {
-  "_comment": "평가 문서 5개. PDF는 eval/pdfs/에 두고 커밋하지 않는다. sha256이 비어 있으면 `run_eval.py check`가 처음 한 번 채운다. D1은 규칙을 만든 개발 세트, 나머지는 held-out.",
+  "_comment": "평가 문서 6개. PDF는 eval/pdfs/에 두고 커밋하지 않는다. sha256이 비어 있으면 `run_eval.py check`가 처음 한 번 채운다. D1~D5는 규칙을 만들 때 쓴 개발 세트(dev), D6은 결과를 보며 규칙을 고친 검증 세트(validation)다. held-out 문서는 아직 없다.",
   "D1": {
     "file": "pdfs/D1_kistep_2025_plan.pdf",
     "split": "dev",
@@ -9,27 +9,27 @@
   },
   "D2": {
     "file": "pdfs/D2_etri.pdf",
-    "split": "heldout",
+    "split": "dev",
     "title": "ETRI"
   },
   "D3": {
     "file": "pdfs/D3_public_ax.pdf",
-    "split": "heldout",
+    "split": "dev",
     "title": "공공AX 사업공고"
   },
   "D4": {
     "file": "pdfs/D4_msit.pdf",
-    "split": "heldout",
+    "split": "dev",
     "title": "과기정통부"
   },
   "D5": {
     "file": "pdfs/D5_kbiz.pdf",
-    "split": "heldout",
+    "split": "dev",
     "title": "중소기업중앙회"
   },
   "D6": {
     "file": "pdfs/D6_mois_2025_plan.pdf",
-    "split": "heldout",
+    "split": "validation",
     "title": "행정안전부 2025년 주요업무 추진계획",
     "sha256": "d99d02ad4b90e19dc1f8e2d4de5cb4c99710081da24b1a356be193d96415b3ec",
     "source_url": "https://www.mois.go.kr/plan2025/download/2025plan.pdf",
