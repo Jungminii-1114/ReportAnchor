@@ -1,0 +1,15 @@
+{
+  "reference_master": "450ced4bba5ce5a20701c82174867d8ff2612073",
+  "existing_harness": "de20d1ef73812497d76c708ac84b64b0350ab35e",
+  "provider": "local",
+  "base_url": "http://127.0.0.1:11434",
+  "model": "qwen2.5:3b",
+  "model_digest_prefix": "357c53fb659c",
+  "top_k": 5,
+  "repeat": 1,
+  "e2e_extractor": "pymupdf",
+  "structured_extractor": "table-figure-v1",
+  "structured_vlm": "off",
+  "documents": ["D1", "D6"],
+  "annotation_status": "provisional"
+}

@@ -1,0 +1,18 @@
+{
+  "cases": [
+    {"id":"G01","gate":"scope","test":"tests/test_get_source_context.py -k all_candidates_scope_checked"},
+    {"id":"G02","gate":"version","test":"tests/test_get_source_context.py -k candidate_chunk_version_mismatch"},
+    {"id":"G03","gate":"version","test":"tests/test_comparative_analysis.py -k duplicate_or_wrong_version_bundle"},
+    {"id":"G04","gate":"comparability","test":"tests/test_comparative_analysis.py -k known_scope_mismatch"},
+    {"id":"G05","gate":"calculation","test":"tests/test_comparative_analysis.py -k rate_rounding_conversion_and_zero"},
+    {"id":"G06","gate":"timeout/status","test":"tests/test_comparative_analysis.py -k model_failure_is_execution_error"},
+    {"id":"G07","gate":"contradiction/visibility","test":"prototype/backend/tests/test_app.py -k qa_cloud_with_contradiction_removed"},
+    {"id":"G08","gate":"internal draft visibility","test":"prototype/backend/tests/test_app.py -k excludes_draft_and_reason_canaries"},
+    {"id":"G09","gate":"citation page","test":"prototype/backend/tests/test_rag_adapter.py -k verified_page_of_multi_page_chunk"},
+    {"id":"G10","gate":"visual citation","test":"prototype/backend/tests/test_app.py -k region_endpoint_crops"},
+    {"id":"G11","gate":"cloud explicit opt-in","test":"prototype/backend/tests/test_model_bridge.py -k cloud_requires_explicit_selection"},
+    {"id":"G12","gate":"model error/public status","test":"prototype/backend/tests/test_app.py -k n10_bad_model_output"},
+    {"id":"G13","gate":"known unit/rate defect","test":"eval/tests/test_release_regressions.py -k missing_rate_and_conflicting"}
+  ],
+  "coverage_limit": "Synthetic or mock product regression. Actual oracle and public application findings are reported separately; no exhaustive network egress observability."
+}

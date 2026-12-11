@@ -1,0 +1,109 @@
+{
+  "cases": [
+    {
+      "id": "G01",
+      "gate": "scope",
+      "test": "tests/test_get_source_context.py -k all_candidates_scope_checked",
+      "status": "pass",
+      "exit": 0,
+      "log": ".                                                                        [100%]\n1 passed, 34 deselected in 0.02s\n"
+    },
+    {
+      "id": "G02",
+      "gate": "version",
+      "test": "tests/test_get_source_context.py -k candidate_chunk_version_mismatch",
+      "status": "pass",
+      "exit": 0,
+      "log": ".                                                                        [100%]\n1 passed, 34 deselected in 0.03s\n"
+    },
+    {
+      "id": "G03",
+      "gate": "version",
+      "test": "tests/test_comparative_analysis.py -k duplicate_or_wrong_version_bundle",
+      "status": "pass",
+      "exit": 0,
+      "log": ".                                                                        [100%]\n1 passed, 54 deselected in 0.69s\n"
+    },
+    {
+      "id": "G04",
+      "gate": "comparability",
+      "test": "tests/test_comparative_analysis.py -k known_scope_mismatch",
+      "status": "pass",
+      "exit": 0,
+      "log": ".                                                                        [100%]\n1 passed, 54 deselected in 0.64s\n"
+    },
+    {
+      "id": "G05",
+      "gate": "calculation",
+      "test": "tests/test_comparative_analysis.py -k rate_rounding_conversion_and_zero",
+      "status": "pass",
+      "exit": 0,
+      "log": ".                                                                        [100%]\n1 passed, 54 deselected in 0.63s\n"
+    },
+    {
+      "id": "G06",
+      "gate": "timeout/status",
+      "test": "tests/test_comparative_analysis.py -k model_failure_is_execution_error",
+      "status": "pass",
+      "exit": 0,
+      "log": ".                                                                        [100%]\n1 passed, 54 deselected in 0.64s\n"
+    },
+    {
+      "id": "G07",
+      "gate": "contradiction/visibility",
+      "test": "prototype/backend/tests/test_app.py -k qa_cloud_with_contradiction_removed",
+      "status": "pass",
+      "exit": 0,
+      "log": ".                                                                        [100%]\n=============================== warnings summary ===============================\n<frozen importlib._bootstrap>:488\n<frozen importlib._bootstrap>:488\n  <frozen importlib._bootstrap>:488: DeprecationWarning: builtin type SwigPyPacked has no __module__ attribute\n\n<frozen importlib._bootstrap>:488\n<frozen importlib._bootstrap>:488\n  <frozen importlib._bootstrap>:488: DeprecationWarning: builtin type SwigPyObject has no __module__ attribute\n\n<frozen importlib._bootstrap>:488\n  <frozen importlib._bootstrap>:488: DeprecationWarning: builtin type swigvarlink has no __module__ attribute\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 73 deselected, 5 warnings in 1.68s\n<sys>:0: DeprecationWarning: builtin type swigvarlink has no __module__ attribute\n"
+    },
+    {
+      "id": "G08",
+      "gate": "internal draft visibility",
+      "test": "prototype/backend/tests/test_app.py -k excludes_draft_and_reason_canaries",
+      "status": "pass",
+      "exit": 0,
+      "log": ".                                                                        [100%]\n=============================== warnings summary ===============================\n<frozen importlib._bootstrap>:488\n<frozen importlib._bootstrap>:488\n  <frozen importlib._bootstrap>:488: DeprecationWarning: builtin type SwigPyPacked has no __module__ attribute\n\n<frozen importlib._bootstrap>:488\n<frozen importlib._bootstrap>:488\n  <frozen importlib._bootstrap>:488: DeprecationWarning: builtin type SwigPyObject has no __module__ attribute\n\n<frozen importlib._bootstrap>:488\n  <frozen importlib._bootstrap>:488: DeprecationWarning: builtin type swigvarlink has no __module__ attribute\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 73 deselected, 5 warnings in 1.61s\n<sys>:0: DeprecationWarning: builtin type swigvarlink has no __module__ attribute\n"
+    },
+    {
+      "id": "G09",
+      "gate": "citation page",
+      "test": "prototype/backend/tests/test_rag_adapter.py -k verified_page_of_multi_page_chunk",
+      "status": "pass",
+      "exit": 0,
+      "log": ".                                                                        [100%]\n=============================== warnings summary ===============================\n<frozen importlib._bootstrap>:488\n<frozen importlib._bootstrap>:488\n  <frozen importlib._bootstrap>:488: DeprecationWarning: builtin type SwigPyPacked has no __module__ attribute\n\n<frozen importlib._bootstrap>:488\n<frozen importlib._bootstrap>:488\n  <frozen importlib._bootstrap>:488: DeprecationWarning: builtin type SwigPyObject has no __module__ attribute\n\n<frozen importlib._bootstrap>:488\n  <frozen importlib._bootstrap>:488: DeprecationWarning: builtin type swigvarlink has no __module__ attribute\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 36 deselected, 5 warnings in 1.55s\n<sys>:0: DeprecationWarning: builtin type swigvarlink has no __module__ attribute\n"
+    },
+    {
+      "id": "G10",
+      "gate": "visual citation",
+      "test": "prototype/backend/tests/test_app.py -k region_endpoint_crops",
+      "status": "pass",
+      "exit": 0,
+      "log": ".                                                                        [100%]\n=============================== warnings summary ===============================\n<frozen importlib._bootstrap>:488\n<frozen importlib._bootstrap>:488\n  <frozen importlib._bootstrap>:488: DeprecationWarning: builtin type SwigPyPacked has no __module__ attribute\n\n<frozen importlib._bootstrap>:488\n<frozen importlib._bootstrap>:488\n  <frozen importlib._bootstrap>:488: DeprecationWarning: builtin type SwigPyObject has no __module__ attribute\n\n<frozen importlib._bootstrap>:488\n  <frozen importlib._bootstrap>:488: DeprecationWarning: builtin type swigvarlink has no __module__ attribute\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 73 deselected, 5 warnings in 1.60s\n<sys>:0: DeprecationWarning: builtin type swigvarlink has no __module__ attribute\n"
+    },
+    {
+      "id": "G11",
+      "gate": "cloud explicit opt-in",
+      "test": "prototype/backend/tests/test_model_bridge.py -k cloud_requires_explicit_selection",
+      "status": "pass",
+      "exit": 0,
+      "log": ".                                                                        [100%]\n1 passed, 22 deselected in 0.04s\n"
+    },
+    {
+      "id": "G12",
+      "gate": "model error/public status",
+      "test": "prototype/backend/tests/test_app.py -k n10_bad_model_output",
+      "status": "pass",
+      "exit": 0,
+      "log": ".                                                                        [100%]\n=============================== warnings summary ===============================\n<frozen importlib._bootstrap>:488\n<frozen importlib._bootstrap>:488\n  <frozen importlib._bootstrap>:488: DeprecationWarning: builtin type SwigPyPacked has no __module__ attribute\n\n<frozen importlib._bootstrap>:488\n<frozen importlib._bootstrap>:488\n  <frozen importlib._bootstrap>:488: DeprecationWarning: builtin type SwigPyObject has no __module__ attribute\n\n<frozen importlib._bootstrap>:488\n  <frozen importlib._bootstrap>:488: DeprecationWarning: builtin type swigvarlink has no __module__ attribute\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n1 passed, 73 deselected, 5 warnings in 1.56s\n<sys>:0: DeprecationWarning: builtin type swigvarlink has no __module__ attribute\n"
+    },
+    {
+      "id": "G13",
+      "gate": "known unit/rate defect",
+      "test": "eval/tests/test_release_regressions.py -k missing_rate_and_conflicting",
+      "status": "pass",
+      "exit": 0,
+      "log": ".                                                                        [100%]\n1 passed, 3 deselected in 0.06s\n"
+    }
+  ],
+  "coverage_limit": "Synthetic or mock product regression. Actual oracle and public application findings are reported separately; no exhaustive network egress observability."
+}

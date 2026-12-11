@@ -1,0 +1,22 @@
+{
+  "job_id": "5774a6b3eb6a43d0ad9d478ca36964dd",
+  "kind": "upload",
+  "status": "completed",
+  "stage": "자료 추가 완료",
+  "progress": null,
+  "result": {
+    "document_id": "d_be5ff7d51de1a99c2406bd9f",
+    "document_version": "d99d02ad4b90e19dc1f8e2d4de5cb4c99710081da24b1a356be193d96415b3ec",
+    "title": "D6_mois_2025_plan.pdf",
+    "active": true,
+    "page_count": 19,
+    "chunk_count": 34,
+    "block_count": 430,
+    "created_at": "2026-12-10T17:19:22.151096+00:00",
+    "extractor": "pymupdf",
+    "ocr_pages": [],
+    "ocr_unavailable_pages": [],
+    "extraction_notice": null
+  },
+  "error": null
+}

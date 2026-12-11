@@ -1,0 +1,14 @@
+{
+  "head": "fc4d25a0dfeca9820a2de2ea7fa176bd1812c401",
+  "files_sha256": {
+    "eval/compare_agent_runs.py": "d82f2628f241d079467c60c5b3b6e2f25698b5192e350d69eae5a49c5b5e91f6",
+    "eval/harness/engine.py": "27fdb0eba3662ef54c4d70c0efa2922b6f761a30ecc8fd7eec8117a6ca69ba3d",
+    "eval/tests/test_release_regressions.py": "8b8430698d2ba4fcb28d8ac699945f5781d2f10ef5fe1b828e9042492ede71a6",
+    "prototype/backend/reportanchor/public_view.py": "12176393e1f9b3722c24cdef3d2144403d6675b18da92321dfef7a2ef72b4485",
+    "prototype/backend/reportanchor/router.py": "09a2c5b711ab2960de835c0aeb89dcc0899623b124a1729d3e660ba8e2335d48",
+    "prototype/backend/tests/test_app.py": "0067fbef1bd2be95260395aad77cd7e6dc53d7e08db5160084b7c2781668efbe",
+    "prototype/backend/tests/test_rag_adapter.py": "4f50e125e84c43004f1b599a48ceffbad59e8bb4327f2007dfc0d9cefe74a94e",
+    "rag/nodes/_source_amounts.py": "54a8f64c7c97f1b320530bc0a61a547ba5bb67ba233446c0f14a7cb4dfe38e82",
+    "rag/workflows/claim_verification.py": "fcf07fe25c2d41fb2edbe9b57590146c52a7afc09074e06c00cde9aba3d773ad"
+  }
+}

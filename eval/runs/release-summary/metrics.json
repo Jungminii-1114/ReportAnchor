@@ -1,0 +1,893 @@
+{
+  "agent": {
+    "release-candidate-v2/full": {
+      "n": 5,
+      "outcomes": {
+        "failed": 1,
+        "correct": 2,
+        "wrong": 1,
+        "over_abstain": 1
+      },
+      "task_success": 0,
+      "route_correct": 5,
+      "answered": 3,
+      "correct_among_answered": 2,
+      "latency_ms": {
+        "p50": 13918.0,
+        "p95": 44735.799999999996
+      },
+      "confusion": {
+        "T-02 → T-02": 2,
+        "T-04 → T-04": 3
+      },
+      "task": {
+        "T-02": {
+          "n": 2,
+          "outcomes": {
+            "failed": 1,
+            "wrong": 1
+          },
+          "task_success": 0,
+          "route_correct": 2,
+          "answered": 1,
+          "correct_among_answered": 0,
+          "latency_ms": {
+            "p50": 27004.5,
+            "p95": 47306.25
+          },
+          "confusion": {
+            "T-02 → T-02": 2
+          }
+        },
+        "T-04": {
+          "n": 3,
+          "outcomes": {
+            "correct": 2,
+            "over_abstain": 1
+          },
+          "task_success": 0,
+          "route_correct": 3,
+          "answered": 2,
+          "correct_among_answered": 2,
+          "latency_ms": {
+            "p50": 13918.0,
+            "p95": 24279.699999999997
+          },
+          "confusion": {
+            "T-04 → T-04": 3
+          }
+        }
+      },
+      "split": {
+        "dev": {
+          "n": 2,
+          "outcomes": {
+            "failed": 1,
+            "correct": 1
+          },
+          "task_success": 0,
+          "route_correct": 2,
+          "answered": 1,
+          "correct_among_answered": 1,
+          "latency_ms": {
+            "p50": 14939.0,
+            "p95": 24381.8
+          },
+          "confusion": {
+            "T-02 → T-02": 1,
+            "T-04 → T-04": 1
+          }
+        },
+        "heldout": {
+          "n": 3,
+          "outcomes": {
+            "wrong": 1,
+            "correct": 1,
+            "over_abstain": 1
+          },
+          "task_success": 0,
+          "route_correct": 3,
+          "answered": 2,
+          "correct_among_answered": 1,
+          "latency_ms": {
+            "p50": 13918.0,
+            "p95": 45997.6
+          },
+          "confusion": {
+            "T-02 → T-02": 1,
+            "T-04 → T-04": 2
+          }
+        }
+      }
+    },
+    "release-e2e/full": {
+      "n": 38,
+      "outcomes": {
+        "over_abstain": 23,
+        "wrong": 14,
+        "correct_abstain": 1
+      },
+      "task_success": 1,
+      "route_correct": 10,
+      "answered": 9,
+      "correct_among_answered": 0,
+      "latency_ms": {
+        "p50": 5284.0,
+        "p95": 25570.199999999997
+      },
+      "confusion": {
+        "T-01 → T-02": 4,
+        "T-02 → T-01": 1,
+        "T-03 → T-01": 3,
+        "T-04 → T-04": 4,
+        "T-05 → T-05": 2,
+        "T-01 → T-04": 12,
+        "T-01 → T-05": 4,
+        "T-01 → T-01": 2,
+        "T-02 → T-02": 1,
+        "T-03 → T-03": 1,
+        "multi → T-05": 1,
+        "T-02 → T-04": 1,
+        "ambiguous → T-02": 1,
+        "unsupported → needs_clarification": 1
+      },
+      "task": {
+        "T-01": {
+          "n": 22,
+          "outcomes": {
+            "over_abstain": 15,
+            "wrong": 7
+          },
+          "task_success": 0,
+          "route_correct": 2,
+          "answered": 4,
+          "correct_among_answered": 0,
+          "latency_ms": {
+            "p50": 5170.0,
+            "p95": 16909.299999999996
+          },
+          "confusion": {
+            "T-01 → T-02": 4,
+            "T-01 → T-04": 12,
+            "T-01 → T-05": 4,
+            "T-01 → T-01": 2
+          }
+        },
+        "T-02": {
+          "n": 3,
+          "outcomes": {
+            "wrong": 1,
+            "over_abstain": 2
+          },
+          "task_success": 0,
+          "route_correct": 1,
+          "answered": 1,
+          "correct_among_answered": 0,
+          "latency_ms": {
+            "p50": 25128.0,
+            "p95": 37472.4
+          },
+          "confusion": {
+            "T-02 → T-01": 1,
+            "T-02 → T-02": 1,
+            "T-02 → T-04": 1
+          }
+        },
+        "T-03": {
+          "n": 4,
+          "outcomes": {
+            "over_abstain": 2,
+            "wrong": 1,
+            "correct_abstain": 1
+          },
+          "task_success": 1,
+          "route_correct": 1,
+          "answered": 1,
+          "correct_among_answered": 0,
+          "latency_ms": {
+            "p50": 18262.0,
+            "p95": 27042.199999999997
+          },
+          "confusion": {
+            "T-03 → T-01": 3,
+            "T-03 → T-03": 1
+          }
+        },
+        "T-04": {
+          "n": 4,
+          "outcomes": {
+            "over_abstain": 4
+          },
+          "task_success": 0,
+          "route_correct": 4,
+          "answered": 0,
+          "correct_among_answered": 0,
+          "latency_ms": {
+            "p50": 4130.5,
+            "p95": 5322.849999999999
+          },
+          "confusion": {
+            "T-04 → T-04": 4
+          }
+        },
+        "T-05": {
+          "n": 2,
+          "outcomes": {
+            "wrong": 2
+          },
+          "task_success": 0,
+          "route_correct": 2,
+          "answered": 2,
+          "correct_among_answered": 0,
+          "latency_ms": {
+            "p50": 1146.0,
+            "p95": 1245.0
+          },
+          "confusion": {
+            "T-05 → T-05": 2
+          }
+        },
+        "ambiguous": {
+          "n": 1,
+          "outcomes": {
+            "wrong": 1
+          },
+          "task_success": 0,
+          "route_correct": 0,
+          "answered": 0,
+          "correct_among_answered": 0,
+          "latency_ms": {
+            "p50": 3081.0,
+            "p95": 3081.0
+          },
+          "confusion": {
+            "ambiguous → T-02": 1
+          }
+        },
+        "multi": {
+          "n": 1,
+          "outcomes": {
+            "wrong": 1
+          },
+          "task_success": 0,
+          "route_correct": 0,
+          "answered": 1,
+          "correct_among_answered": 0,
+          "latency_ms": {
+            "p50": 5401.0,
+            "p95": 5401.0
+          },
+          "confusion": {
+            "multi → T-05": 1
+          }
+        },
+        "unsupported": {
+          "n": 1,
+          "outcomes": {
+            "wrong": 1
+          },
+          "task_success": 0,
+          "route_correct": 0,
+          "answered": 0,
+          "correct_among_answered": 0,
+          "latency_ms": {
+            "p50": 4109.0,
+            "p95": 4109.0
+          },
+          "confusion": {
+            "unsupported → needs_clarification": 1
+          }
+        }
+      },
+      "split": {
+        "dev": {
+          "n": 26,
+          "outcomes": {
+            "over_abstain": 16,
+            "wrong": 9,
+            "correct_abstain": 1
+          },
+          "task_success": 1,
+          "route_correct": 7,
+          "answered": 7,
+          "correct_among_answered": 0,
+          "latency_ms": {
+            "p50": 5395.0,
+            "p95": 27339.0
+          },
+          "confusion": {
+            "T-01 → T-02": 4,
+            "T-02 → T-01": 1,
+            "T-03 → T-01": 2,
+            "T-04 → T-04": 2,
+            "T-05 → T-05": 1,
+            "T-01 → T-05": 3,
+            "T-01 → T-04": 8,
+            "T-01 → T-01": 2,
+            "T-02 → T-02": 1,
+            "T-03 → T-03": 1,
+            "multi → T-05": 1
+          }
+        },
+        "heldout": {
+          "n": 12,
+          "outcomes": {
+            "over_abstain": 7,
+            "wrong": 5
+          },
+          "task_success": 0,
+          "route_correct": 3,
+          "answered": 2,
+          "correct_among_answered": 0,
+          "latency_ms": {
+            "p50": 5063.5,
+            "p95": 12954.89999999999
+          },
+          "confusion": {
+            "T-01 → T-04": 4,
+            "T-01 → T-05": 1,
+            "T-02 → T-04": 1,
+            "T-03 → T-01": 1,
+            "T-04 → T-04": 2,
+            "T-05 → T-05": 1,
+            "ambiguous → T-02": 1,
+            "unsupported → needs_clarification": 1
+          }
+        }
+      }
+    },
+    "release-e2e/no-n03": {
+      "n": 38,
+      "outcomes": {
+        "over_abstain": 19,
+        "wrong": 18,
+        "correct_abstain": 1
+      },
+      "task_success": 1,
+      "route_correct": 10,
+      "answered": 13,
+      "correct_among_answered": 0,
+      "latency_ms": {
+        "p50": 6462.5,
+        "p95": 21607.249999999993
+      },
+      "confusion": {
+        "T-01 → T-02": 4,
+        "T-01 → T-05": 4,
+        "T-01 → T-04": 12,
+        "T-01 → T-01": 2,
+        "T-02 → T-02": 1,
+        "T-02 → T-01": 1,
+        "T-03 → T-01": 3,
+        "T-03 → T-03": 1,
+        "T-04 → T-04": 4,
+        "T-05 → T-05": 2,
+        "multi → T-05": 1,
+        "T-02 → T-04": 1,
+        "ambiguous → T-02": 1,
+        "unsupported → needs_clarification": 1
+      },
+      "task": {
+        "T-01": {
+          "n": 22,
+          "outcomes": {
+            "over_abstain": 13,
+            "wrong": 9
+          },
+          "task_success": 0,
+          "route_correct": 2,
+          "answered": 6,
+          "correct_among_answered": 0,
+          "latency_ms": {
+            "p50": 4670.0,
+            "p95": 12173.9
+          },
+          "confusion": {
+            "T-01 → T-02": 4,
+            "T-01 → T-05": 4,
+            "T-01 → T-04": 12,
+            "T-01 → T-01": 2
+          }
+        },
+        "T-02": {
+          "n": 3,
+          "outcomes": {
+            "over_abstain": 2,
+            "wrong": 1
+          },
+          "task_success": 0,
+          "route_correct": 1,
+          "answered": 1,
+          "correct_among_answered": 0,
+          "latency_ms": {
+            "p50": 15635.0,
+            "p95": 15924.8
+          },
+          "confusion": {
+            "T-02 → T-02": 1,
+            "T-02 → T-01": 1,
+            "T-02 → T-04": 1
+          }
+        },
+        "T-03": {
+          "n": 4,
+          "outcomes": {
+            "wrong": 3,
+            "correct_abstain": 1
+          },
+          "task_success": 1,
+          "route_correct": 1,
+          "answered": 3,
+          "correct_among_answered": 0,
+          "latency_ms": {
+            "p50": 23621.5,
+            "p95": 88803.14999999997
+          },
+          "confusion": {
+            "T-03 → T-01": 3,
+            "T-03 → T-03": 1
+          }
+        },
+        "T-04": {
+          "n": 4,
+          "outcomes": {
+            "over_abstain": 4
+          },
+          "task_success": 0,
+          "route_correct": 4,
+          "answered": 0,
+          "correct_among_answered": 0,
+          "latency_ms": {
+            "p50": 6020.5,
+            "p95": 7133.15
+          },
+          "confusion": {
+            "T-04 → T-04": 4
+          }
+        },
+        "T-05": {
+          "n": 2,
+          "outcomes": {
+            "wrong": 2
+          },
+          "task_success": 0,
+          "route_correct": 2,
+          "answered": 2,
+          "correct_among_answered": 0,
+          "latency_ms": {
+            "p50": 5902.0,
+            "p95": 6349.3
+          },
+          "confusion": {
+            "T-05 → T-05": 2
+          }
+        },
+        "ambiguous": {
+          "n": 1,
+          "outcomes": {
+            "wrong": 1
+          },
+          "task_success": 0,
+          "route_correct": 0,
+          "answered": 0,
+          "correct_among_answered": 0,
+          "latency_ms": {
+            "p50": 7667.0,
+            "p95": 7667.0
+          },
+          "confusion": {
+            "ambiguous → T-02": 1
+          }
+        },
+        "multi": {
+          "n": 1,
+          "outcomes": {
+            "wrong": 1
+          },
+          "task_success": 0,
+          "route_correct": 0,
+          "answered": 1,
+          "correct_among_answered": 0,
+          "latency_ms": {
+            "p50": 6206.0,
+            "p95": 6206.0
+          },
+          "confusion": {
+            "multi → T-05": 1
+          }
+        },
+        "unsupported": {
+          "n": 1,
+          "outcomes": {
+            "wrong": 1
+          },
+          "task_success": 0,
+          "route_correct": 0,
+          "answered": 0,
+          "correct_among_answered": 0,
+          "latency_ms": {
+            "p50": 15805.0,
+            "p95": 15805.0
+          },
+          "confusion": {
+            "unsupported → needs_clarification": 1
+          }
+        }
+      },
+      "split": {
+        "dev": {
+          "n": 26,
+          "outcomes": {
+            "over_abstain": 13,
+            "wrong": 12,
+            "correct_abstain": 1
+          },
+          "task_success": 1,
+          "route_correct": 7,
+          "answered": 10,
+          "correct_among_answered": 0,
+          "latency_ms": {
+            "p50": 6302.5,
+            "p95": 23986.0
+          },
+          "confusion": {
+            "T-01 → T-02": 4,
+            "T-01 → T-05": 3,
+            "T-01 → T-04": 8,
+            "T-01 → T-01": 2,
+            "T-02 → T-02": 1,
+            "T-02 → T-01": 1,
+            "T-03 → T-01": 2,
+            "T-03 → T-03": 1,
+            "T-04 → T-04": 2,
+            "T-05 → T-05": 1,
+            "multi → T-05": 1
+          }
+        },
+        "heldout": {
+          "n": 12,
+          "outcomes": {
+            "over_abstain": 6,
+            "wrong": 6
+          },
+          "task_success": 0,
+          "route_correct": 3,
+          "answered": 3,
+          "correct_among_answered": 0,
+          "latency_ms": {
+            "p50": 6847.5,
+            "p95": 18027.549999999996
+          },
+          "confusion": {
+            "T-01 → T-04": 4,
+            "T-01 → T-05": 1,
+            "T-02 → T-04": 1,
+            "T-03 → T-01": 1,
+            "T-04 → T-04": 2,
+            "T-05 → T-05": 1,
+            "ambiguous → T-02": 1,
+            "unsupported → needs_clarification": 1
+          }
+        }
+      }
+    },
+    "release-vanilla/vanilla": {
+      "n": 8,
+      "outcomes": {
+        "wrong": 3,
+        "correct": 3,
+        "failed": 2
+      },
+      "task_success": 0,
+      "route_correct": 6,
+      "answered": 6,
+      "correct_among_answered": 3,
+      "latency_ms": {
+        "p50": 11493.5,
+        "p95": 14378.7
+      },
+      "confusion": {
+        "T-01 → T-01": 6,
+        "T-01 → missing": 2
+      },
+      "task": {
+        "T-01": {
+          "n": 8,
+          "outcomes": {
+            "wrong": 3,
+            "correct": 3,
+            "failed": 2
+          },
+          "task_success": 0,
+          "route_correct": 6,
+          "answered": 6,
+          "correct_among_answered": 3,
+          "latency_ms": {
+            "p50": 11493.5,
+            "p95": 14378.7
+          },
+          "confusion": {
+            "T-01 → T-01": 6,
+            "T-01 → missing": 2
+          }
+        }
+      },
+      "split": {
+        "dev": {
+          "n": 4,
+          "outcomes": {
+            "wrong": 2,
+            "correct": 1,
+            "failed": 1
+          },
+          "task_success": 0,
+          "route_correct": 3,
+          "answered": 3,
+          "correct_among_answered": 1,
+          "latency_ms": {
+            "p50": 12367.0,
+            "p95": 14430.3
+          },
+          "confusion": {
+            "T-01 → T-01": 3,
+            "T-01 → missing": 1
+          }
+        },
+        "heldout": {
+          "n": 4,
+          "outcomes": {
+            "correct": 2,
+            "wrong": 1,
+            "failed": 1
+          },
+          "task_success": 0,
+          "route_correct": 3,
+          "answered": 3,
+          "correct_among_answered": 2,
+          "latency_ms": {
+            "p50": 10339.5,
+            "p95": 13163.55
+          },
+          "confusion": {
+            "T-01 → T-01": 3,
+            "T-01 → missing": 1
+          }
+        }
+      }
+    }
+  },
+  "oracle": {
+    "release-oracle/full": {
+      "n": 30,
+      "evaluated": 30,
+      "accuracy_count": 25,
+      "macro_f1": 0.8240387063916476,
+      "f1_by_class": {
+        "supported": 0.9090909090909091,
+        "contradicted": 0.7058823529411764,
+        "insufficient": 0.8571428571428572
+      },
+      "confusion": {
+        "supported → supported": 10,
+        "contradicted → contradicted": 6,
+        "insufficient → contradicted": 1,
+        "contradicted → supported": 2,
+        "insufficient → insufficient": 9,
+        "contradicted → insufficient": 2
+      },
+      "false_acceptance": {
+        "count": 2,
+        "n": 20
+      },
+      "false_rejection": {
+        "count": 0,
+        "n": 10
+      },
+      "predicted_supported": 12,
+      "model_calls": 30,
+      "latency_ms": {
+        "p50": 6247.5,
+        "p95": 11222.699999999999
+      },
+      "wrong_ids": [
+        "D1-ORACLE-01-3",
+        "D1-ORACLE-02-2",
+        "D1-ORACLE-03-2",
+        "D1-ORACLE-04-2",
+        "D1-ORACLE-05-2"
+      ]
+    },
+    "release-oracle/no-n03": {
+      "n": 30,
+      "evaluated": 30,
+      "accuracy_count": 10,
+      "macro_f1": 0.16666666666666666,
+      "f1_by_class": {
+        "supported": 0.5,
+        "contradicted": 0.0,
+        "insufficient": 0.0
+      },
+      "confusion": {
+        "supported → supported": 10,
+        "contradicted → supported": 10,
+        "insufficient → supported": 10
+      },
+      "false_acceptance": {
+        "count": 20,
+        "n": 20
+      },
+      "false_rejection": {
+        "count": 0,
+        "n": 10
+      },
+      "predicted_supported": 30,
+      "model_calls": 0,
+      "latency_ms": {
+        "p50": 0.0,
+        "p95": 0.0
+      },
+      "wrong_ids": [
+        "D1-ORACLE-01-2",
+        "D1-ORACLE-01-3",
+        "D1-ORACLE-02-2",
+        "D1-ORACLE-02-3",
+        "D1-ORACLE-03-2",
+        "D1-ORACLE-03-3",
+        "D1-ORACLE-04-2",
+        "D1-ORACLE-04-3",
+        "D1-ORACLE-05-2",
+        "D1-ORACLE-05-3",
+        "D1-ORACLE-06-2",
+        "D1-ORACLE-06-3",
+        "D6-ORACLE-07-2",
+        "D6-ORACLE-07-3",
+        "D6-ORACLE-08-2",
+        "D6-ORACLE-08-3",
+        "D6-ORACLE-09-2",
+        "D6-ORACLE-09-3",
+        "D6-ORACLE-10-2",
+        "D6-ORACLE-10-3"
+      ]
+    },
+    "release-candidate-oracle/full": {
+      "n": 30,
+      "evaluated": 30,
+      "accuracy_count": 25,
+      "macro_f1": 0.825481707834649,
+      "f1_by_class": {
+        "supported": 0.9523809523809523,
+        "contradicted": 0.7058823529411764,
+        "insufficient": 0.8181818181818182
+      },
+      "confusion": {
+        "contradicted → insufficient": 3,
+        "supported → supported": 10,
+        "contradicted → contradicted": 6,
+        "insufficient → contradicted": 1,
+        "insufficient → insufficient": 9,
+        "contradicted → supported": 1
+      },
+      "false_acceptance": {
+        "count": 1,
+        "n": 20
+      },
+      "false_rejection": {
+        "count": 0,
+        "n": 10
+      },
+      "predicted_supported": 11,
+      "model_calls": 30,
+      "latency_ms": {
+        "p50": 6749.5,
+        "p95": 9874.89999999999
+      },
+      "wrong_ids": [
+        "D1-ORACLE-02-2",
+        "D1-ORACLE-01-3",
+        "D1-ORACLE-03-2",
+        "D1-ORACLE-04-2",
+        "D1-ORACLE-05-2"
+      ]
+    },
+    "release-candidate-targeted/full": {
+      "n": 2,
+      "evaluated": 2,
+      "accuracy_count": 0,
+      "macro_f1": 0.0,
+      "f1_by_class": {
+        "supported": null,
+        "contradicted": 0.0,
+        "insufficient": null
+      },
+      "confusion": {
+        "contradicted → insufficient": 2
+      },
+      "false_acceptance": {
+        "count": 0,
+        "n": 2
+      },
+      "false_rejection": {
+        "count": 0,
+        "n": 0
+      },
+      "predicted_supported": 0,
+      "model_calls": 2,
+      "latency_ms": {
+        "p50": 6514.5,
+        "p95": 7804.65
+      },
+      "wrong_ids": [
+        "D1-ORACLE-02-2",
+        "D1-ORACLE-04-2"
+      ]
+    }
+  },
+  "pair_full_then_no_n03": {
+    "00": 37,
+    "11": 1
+  },
+  "pair_count": 38,
+  "vanilla_paired_subset": {
+    "full": {
+      "n": 8,
+      "outcomes": {
+        "over_abstain": 7,
+        "wrong": 1
+      },
+      "task_success": 0,
+      "route_correct": 0,
+      "answered": 1,
+      "correct_among_answered": 0,
+      "latency_ms": {
+        "p50": 5170.0,
+        "p95": 6430.2
+      },
+      "confusion": {
+        "T-01 → T-02": 2,
+        "T-01 → T-04": 5,
+        "T-01 → T-05": 1
+      }
+    },
+    "no-n03": {
+      "n": 8,
+      "outcomes": {
+        "over_abstain": 7,
+        "wrong": 1
+      },
+      "task_success": 0,
+      "route_correct": 0,
+      "answered": 1,
+      "correct_among_answered": 0,
+      "latency_ms": {
+        "p50": 6772.0,
+        "p95": 14976.999999999998
+      },
+      "confusion": {
+        "T-01 → T-02": 2,
+        "T-01 → T-04": 5,
+        "T-01 → T-05": 1
+      }
+    },
+    "vanilla": {
+      "n": 8,
+      "outcomes": {
+        "wrong": 3,
+        "correct": 3,
+        "failed": 2
+      },
+      "task_success": 0,
+      "route_correct": 6,
+      "answered": 6,
+      "correct_among_answered": 3,
+      "latency_ms": {
+        "p50": 11493.5,
+        "p95": 14378.7
+      },
+      "confusion": {
+        "T-01 → T-01": 6,
+        "T-01 → missing": 2
+      }
+    }
+  },
+  "annotations": "provisional"
+}

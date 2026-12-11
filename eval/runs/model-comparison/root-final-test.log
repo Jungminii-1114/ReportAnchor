@@ -1,0 +1,18 @@
+127.0.0.1 - - [11/Dec/2026 07:57:10] "GET /api/documents HTTP/1.1" 200 -
+127.0.0.1 - - [11/Dec/2026 07:57:10] "POST /api/search HTTP/1.1" 403 -
+127.0.0.1 - - [11/Dec/2026 07:57:10] "POST /api/search HTTP/1.1" 403 -
+127.0.0.1 - - [11/Dec/2026 07:57:10] "POST /api/documents/upload?filename=large.pdf HTTP/1.1" 413 -
+127.0.0.1 - - [11/Dec/2026 07:57:10] "GET / HTTP/1.1" 200 -
+127.0.0.1 - - [11/Dec/2026 07:57:10] "POST /api/ask HTTP/1.1" 200 -
+127.0.0.1 - - [11/Dec/2026 07:57:10] "POST /api/ask HTTP/1.1" 202 -
+----------------------------------------------------------------------
+Ran 557 tests in 7.524s
+
+OK (skipped=12)
+wrote /var/folders/3r/pzj99rcn4wj65zntql39qw1m0000gn/T/tmp_d3c2xws/score.md
+wrote /var/folders/3r/pzj99rcn4wj65zntql39qw1m0000gn/T/tmpuemao348/score.md
+wrote /var/folders/3r/pzj99rcn4wj65zntql39qw1m0000gn/T/tmpe3i292mm/score.md
+wrote /var/folders/3r/pzj99rcn4wj65zntql39qw1m0000gn/T/tmpbhdcgztg/score.md
+wrote /var/folders/3r/pzj99rcn4wj65zntql39qw1m0000gn/T/tmpyiw7i3ac/score.md
+wrote /var/folders/3r/pzj99rcn4wj65zntql39qw1m0000gn/T/tmpujnobb3q/score.md
+wrote /var/folders/3r/pzj99rcn4wj65zntql39qw1m0000gn/T/tmpujnobb3q/score.md

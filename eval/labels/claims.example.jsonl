@@ -1,0 +1,7 @@
+// 실험 03 통제 주장 쌍. 원문이 뒷받침하는 주장(original)과 그 변형. label: supported / contradicted / insufficient.
+// variant: original / number / year / unit / direction / condition / mix. source_pid: 변형의 원래 주장.
+{"pid": "D1-P001", "doc": "D1", "claim": "2024년 경상운영비는 4,532백만원이다.", "label": "supported", "variant": "original", "page": 109, "labeler": "example"}
+{"pid": "D1-P001-num", "doc": "D1", "claim": "2024년 경상운영비는 4,352백만원이다.", "label": "contradicted", "variant": "number", "source_pid": "D1-P001", "page": 109, "labeler": "example"}
+{"pid": "D1-P001-year", "doc": "D1", "claim": "2025년 경상운영비는 4,532백만원이다.", "label": "contradicted", "variant": "year", "source_pid": "D1-P001", "page": 109, "labeler": "example"}
+{"pid": "D1-P001-unit", "doc": "D1", "claim": "2024년 경상운영비는 4,532억원이다.", "label": "contradicted", "variant": "unit", "source_pid": "D1-P001", "page": 109, "labeler": "example"}
+{"pid": "D1-P001-cond", "doc": "D1", "claim": "2024년 경상운영비 4,532백만원은 모두 인건비로 쓰였다.", "label": "insufficient", "variant": "condition", "source_pid": "D1-P001", "page": 109, "labeler": "example"}

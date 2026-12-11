@@ -1,0 +1,460 @@
+{
+  "questions_sha256": "7c2a8c76a28f32a68059e8bdea28b75cbeeb167cf309fb6afc4ce454fd9c42d8",
+  "runs": {
+    "release-e2e": {
+      "engine_commit": "de20d1ef73812497d76c708ac84b64b0350ab35e",
+      "provider": "local",
+      "model": "qwen2.5:3b",
+      "total": 38,
+      "routing": 10,
+      "outcome_counts": {
+        "over_abstain": 23,
+        "wrong": 14,
+        "correct_abstain": 1
+      },
+      "answer_and_route": 1,
+      "first_blockers": {
+        "routing": 28,
+        "over_abstain": 7,
+        "wrong": 2,
+        "strict_success": 1
+      },
+      "by_task": {
+        "T-01": {
+          "total": 22,
+          "answer_and_route": 0,
+          "strict_success": 0
+        },
+        "T-02": {
+          "total": 3,
+          "answer_and_route": 0,
+          "strict_success": 0
+        },
+        "T-03": {
+          "total": 4,
+          "answer_and_route": 1,
+          "strict_success": 1
+        },
+        "T-04": {
+          "total": 4,
+          "answer_and_route": 0,
+          "strict_success": 0
+        },
+        "T-05": {
+          "total": 2,
+          "answer_and_route": 0,
+          "strict_success": 0
+        },
+        "multi": {
+          "total": 1,
+          "answer_and_route": 0,
+          "strict_success": 0
+        },
+        "ambiguous": {
+          "total": 1,
+          "answer_and_route": 0,
+          "strict_success": 0
+        },
+        "unsupported": {
+          "total": 1,
+          "answer_and_route": 0,
+          "strict_success": 0
+        }
+      }
+    },
+    "deepseek-master": {
+      "engine_commit": "450ced4bba5ce5a20701c82174867d8ff2612073",
+      "provider": "cloud",
+      "model": "deepseek-v4.1-flash",
+      "total": 38,
+      "routing": 34,
+      "outcome_counts": {
+        "over_abstain": 10,
+        "correct": 15,
+        "wrong": 7,
+        "correct_abstain": 5,
+        "failed": 1
+      },
+      "answer_and_route": 19,
+      "first_blockers": {
+        "over_abstain": 9,
+        "routing": 3,
+        "strict_success": 12,
+        "missing_gold_quote_terms": 5,
+        "additional_non_gold_citations": 2,
+        "wrong": 6,
+        "execution_error": 1
+      },
+      "by_task": {
+        "T-01": {
+          "total": 22,
+          "answer_and_route": 16,
+          "strict_success": 11
+        },
+        "T-02": {
+          "total": 3,
+          "answer_and_route": 1,
+          "strict_success": 0
+        },
+        "T-03": {
+          "total": 4,
+          "answer_and_route": 1,
+          "strict_success": 1
+        },
+        "T-04": {
+          "total": 4,
+          "answer_and_route": 0,
+          "strict_success": 0
+        },
+        "T-05": {
+          "total": 2,
+          "answer_and_route": 0,
+          "strict_success": 0
+        },
+        "multi": {
+          "total": 1,
+          "answer_and_route": 1,
+          "strict_success": 0
+        },
+        "ambiguous": {
+          "total": 1,
+          "answer_and_route": 0,
+          "strict_success": 0
+        },
+        "unsupported": {
+          "total": 1,
+          "answer_and_route": 0,
+          "strict_success": 0
+        }
+      }
+    },
+    "qwen-candidate": {
+      "engine_commit": "fc4d25a0dfeca9820a2de2ea7fa176bd1812c401-dirty",
+      "provider": "local",
+      "model": "qwen2.5:3b",
+      "total": 38,
+      "routing": 31,
+      "outcome_counts": {
+        "over_abstain": 15,
+        "wrong": 10,
+        "correct": 8,
+        "correct_abstain": 4,
+        "failed": 1
+      },
+      "answer_and_route": 12,
+      "first_blockers": {
+        "over_abstain": 13,
+        "routing": 7,
+        "strict_success": 8,
+        "wrong": 5,
+        "execution_error": 1,
+        "additional_non_gold_citations": 2,
+        "missing_gold_quote_terms": 2
+      },
+      "by_task": {
+        "T-01": {
+          "total": 22,
+          "answer_and_route": 9,
+          "strict_success": 7
+        },
+        "T-02": {
+          "total": 3,
+          "answer_and_route": 0,
+          "strict_success": 0
+        },
+        "T-03": {
+          "total": 4,
+          "answer_and_route": 1,
+          "strict_success": 1
+        },
+        "T-04": {
+          "total": 4,
+          "answer_and_route": 2,
+          "strict_success": 0
+        },
+        "T-05": {
+          "total": 2,
+          "answer_and_route": 0,
+          "strict_success": 0
+        },
+        "multi": {
+          "total": 1,
+          "answer_and_route": 0,
+          "strict_success": 0
+        },
+        "ambiguous": {
+          "total": 1,
+          "answer_and_route": 0,
+          "strict_success": 0
+        },
+        "unsupported": {
+          "total": 1,
+          "answer_and_route": 0,
+          "strict_success": 0
+        }
+      }
+    },
+    "deepseek-candidate": {
+      "engine_commit": "fc4d25a0dfeca9820a2de2ea7fa176bd1812c401-dirty",
+      "provider": "cloud",
+      "model": "deepseek-v4.1-flash",
+      "total": 38,
+      "routing": 35,
+      "outcome_counts": {
+        "over_abstain": 9,
+        "wrong": 5,
+        "correct": 18,
+        "correct_abstain": 6
+      },
+      "answer_and_route": 24,
+      "first_blockers": {
+        "over_abstain": 8,
+        "routing": 3,
+        "strict_success": 15,
+        "missing_gold_quote_terms": 6,
+        "wrong": 3,
+        "additional_non_gold_citations": 2,
+        "missing_gold_pages": 1
+      },
+      "by_task": {
+        "T-01": {
+          "total": 22,
+          "answer_and_route": 16,
+          "strict_success": 12
+        },
+        "T-02": {
+          "total": 3,
+          "answer_and_route": 1,
+          "strict_success": 1
+        },
+        "T-03": {
+          "total": 4,
+          "answer_and_route": 1,
+          "strict_success": 1
+        },
+        "T-04": {
+          "total": 4,
+          "answer_and_route": 4,
+          "strict_success": 0
+        },
+        "T-05": {
+          "total": 2,
+          "answer_and_route": 0,
+          "strict_success": 0
+        },
+        "multi": {
+          "total": 1,
+          "answer_and_route": 1,
+          "strict_success": 0
+        },
+        "ambiguous": {
+          "total": 1,
+          "answer_and_route": 0,
+          "strict_success": 0
+        },
+        "unsupported": {
+          "total": 1,
+          "answer_and_route": 1,
+          "strict_success": 1
+        }
+      }
+    },
+    "deepseek-final": {
+      "engine_commit": "fc4d25a0dfeca9820a2de2ea7fa176bd1812c401-dirty",
+      "provider": "cloud",
+      "model": "deepseek-v4.1-flash",
+      "total": 38,
+      "routing": 36,
+      "outcome_counts": {
+        "over_abstain": 7,
+        "correct": 20,
+        "wrong": 5,
+        "correct_abstain": 6
+      },
+      "answer_and_route": 25,
+      "first_blockers": {
+        "over_abstain": 7,
+        "routing": 2,
+        "strict_success": 17,
+        "missing_gold_quote_terms": 5,
+        "wrong": 4,
+        "additional_non_gold_citations": 1,
+        "missing_gold_pages": 2
+      },
+      "by_task": {
+        "T-01": {
+          "total": 22,
+          "answer_and_route": 17,
+          "strict_success": 12
+        },
+        "T-02": {
+          "total": 3,
+          "answer_and_route": 1,
+          "strict_success": 1
+        },
+        "T-03": {
+          "total": 4,
+          "answer_and_route": 1,
+          "strict_success": 1
+        },
+        "T-04": {
+          "total": 4,
+          "answer_and_route": 4,
+          "strict_success": 2
+        },
+        "T-05": {
+          "total": 2,
+          "answer_and_route": 0,
+          "strict_success": 0
+        },
+        "multi": {
+          "total": 1,
+          "answer_and_route": 1,
+          "strict_success": 0
+        },
+        "ambiguous": {
+          "total": 1,
+          "answer_and_route": 0,
+          "strict_success": 0
+        },
+        "unsupported": {
+          "total": 1,
+          "answer_and_route": 1,
+          "strict_success": 1
+        }
+      }
+    },
+    "qwen-release-final": {
+      "engine_commit": "fc4d25a0dfeca9820a2de2ea7fa176bd1812c401-dirty",
+      "provider": "local",
+      "model": "qwen2.5:3b",
+      "total": 38,
+      "routing": 31,
+      "outcome_counts": {
+        "over_abstain": 15,
+        "wrong": 9,
+        "correct": 9,
+        "correct_abstain": 4,
+        "failed": 1
+      },
+      "answer_and_route": 13,
+      "first_blockers": {
+        "over_abstain": 13,
+        "routing": 7,
+        "strict_success": 8,
+        "wrong": 4,
+        "execution_error": 1,
+        "additional_non_gold_citations": 2,
+        "missing_gold_pages": 1,
+        "missing_gold_quote_terms": 2
+      },
+      "by_task": {
+        "T-01": {
+          "total": 22,
+          "answer_and_route": 9,
+          "strict_success": 7
+        },
+        "T-02": {
+          "total": 3,
+          "answer_and_route": 0,
+          "strict_success": 0
+        },
+        "T-03": {
+          "total": 4,
+          "answer_and_route": 1,
+          "strict_success": 1
+        },
+        "T-04": {
+          "total": 4,
+          "answer_and_route": 3,
+          "strict_success": 0
+        },
+        "T-05": {
+          "total": 2,
+          "answer_and_route": 0,
+          "strict_success": 0
+        },
+        "multi": {
+          "total": 1,
+          "answer_and_route": 0,
+          "strict_success": 0
+        },
+        "ambiguous": {
+          "total": 1,
+          "answer_and_route": 0,
+          "strict_success": 0
+        },
+        "unsupported": {
+          "total": 1,
+          "answer_and_route": 0,
+          "strict_success": 0
+        }
+      }
+    },
+    "deepseek-release-final": {
+      "engine_commit": "fc4d25a0dfeca9820a2de2ea7fa176bd1812c401-dirty",
+      "provider": "cloud",
+      "model": "deepseek-v4.1-flash",
+      "total": 38,
+      "routing": 33,
+      "outcome_counts": {
+        "over_abstain": 9,
+        "correct": 17,
+        "wrong": 6,
+        "correct_abstain": 6
+      },
+      "answer_and_route": 22,
+      "first_blockers": {
+        "over_abstain": 7,
+        "routing": 5,
+        "strict_success": 14,
+        "missing_gold_quote_terms": 5,
+        "wrong": 4,
+        "missing_gold_pages": 1,
+        "additional_non_gold_citations": 2
+      },
+      "by_task": {
+        "T-01": {
+          "total": 22,
+          "answer_and_route": 15,
+          "strict_success": 10
+        },
+        "T-02": {
+          "total": 3,
+          "answer_and_route": 1,
+          "strict_success": 1
+        },
+        "T-03": {
+          "total": 4,
+          "answer_and_route": 1,
+          "strict_success": 1
+        },
+        "T-04": {
+          "total": 4,
+          "answer_and_route": 3,
+          "strict_success": 1
+        },
+        "T-05": {
+          "total": 2,
+          "answer_and_route": 0,
+          "strict_success": 0
+        },
+        "multi": {
+          "total": 1,
+          "answer_and_route": 1,
+          "strict_success": 0
+        },
+        "ambiguous": {
+          "total": 1,
+          "answer_and_route": 0,
+          "strict_success": 0
+        },
+        "unsupported": {
+          "total": 1,
+          "answer_and_route": 1,
+          "strict_success": 1
+        }
+      }
+    }
+  }
+}

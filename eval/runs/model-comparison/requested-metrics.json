@@ -1,0 +1,1277 @@
+{
+  "retrieval": {
+    "bm25": {
+      "n": 29,
+      "precision_at_k": {
+        "1": 0.5862068965517241,
+        "3": 0.28735632183908044,
+        "5": 0.21379310344827587
+      },
+      "group_coverage": 0.8620689655172413,
+      "groups_micro": [
+        28,
+        33
+      ]
+    },
+    "context": {
+      "n": 29,
+      "precision_at_k": {
+        "1": 0.5862068965517241,
+        "3": 0.28735632183908044,
+        "5": 0.21379310344827587
+      },
+      "group_coverage": 0.8620689655172413,
+      "groups_micro": [
+        28,
+        33
+      ]
+    },
+    "conditional_expansion": {
+      "n": 29,
+      "precision_at_k": {
+        "1": 0.5862068965517241,
+        "3": 0.28735632183908044,
+        "5": 0.21379310344827587
+      },
+      "group_coverage": 0.8620689655172413,
+      "groups_micro": [
+        28,
+        33
+      ]
+    },
+    "always_expanded": {
+      "n": 29,
+      "precision_at_k": {
+        "1": 0.5517241379310345,
+        "3": 0.27586206896551724,
+        "5": 0.20689655172413796
+      },
+      "group_coverage": 0.8275862068965517,
+      "groups_micro": [
+        27,
+        33
+      ]
+    }
+  },
+  "oracle": {
+    "no-n03": {
+      "n": 30,
+      "macro_f1": 0.16666666666666666,
+      "per_class": {
+        "supported": {
+          "support": 10,
+          "predictions": 30,
+          "tp": 10,
+          "precision": 0.3333333333333333,
+          "recall": 1.0,
+          "f1": 0.5
+        },
+        "contradicted": {
+          "support": 10,
+          "predictions": 0,
+          "tp": 0,
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0
+        },
+        "insufficient": {
+          "support": 10,
+          "predictions": 0,
+          "tp": 0,
+          "precision": 0.0,
+          "recall": 0.0,
+          "f1": 0.0
+        }
+      },
+      "confusion": {
+        "supported → supported": 10,
+        "contradicted → supported": 10,
+        "insufficient → supported": 10
+      },
+      "accuracy": 0.3333333333333333,
+      "far": [
+        20,
+        20
+      ],
+      "frr": [
+        0,
+        10
+      ],
+      "model_calls": 0
+    },
+    "full": {
+      "n": 30,
+      "macro_f1": 0.8240387063916476,
+      "per_class": {
+        "supported": {
+          "support": 10,
+          "predictions": 12,
+          "tp": 10,
+          "precision": 0.8333333333333334,
+          "recall": 1.0,
+          "f1": 0.9090909090909091
+        },
+        "contradicted": {
+          "support": 10,
+          "predictions": 7,
+          "tp": 6,
+          "precision": 0.8571428571428571,
+          "recall": 0.6,
+          "f1": 0.7058823529411764
+        },
+        "insufficient": {
+          "support": 10,
+          "predictions": 11,
+          "tp": 9,
+          "precision": 0.8181818181818182,
+          "recall": 0.9,
+          "f1": 0.8571428571428572
+        }
+      },
+      "confusion": {
+        "supported → supported": 10,
+        "contradicted → contradicted": 6,
+        "insufficient → contradicted": 1,
+        "contradicted → supported": 2,
+        "insufficient → insufficient": 9,
+        "contradicted → insufficient": 2
+      },
+      "accuracy": 0.8333333333333334,
+      "far": [
+        2,
+        20
+      ],
+      "frr": [
+        0,
+        10
+      ],
+      "model_calls": 30
+    }
+  },
+  "paired": {
+    "baseline_models": {
+      "both": 1,
+      "first_only": 0,
+      "second_only": 11,
+      "neither": 26,
+      "mcnemar_p": 0.0009765625
+    },
+    "candidate_models": {
+      "both": 7,
+      "first_only": 1,
+      "second_only": 7,
+      "neither": 23,
+      "mcnemar_p": 0.0703125
+    }
+  },
+  "runs": {
+    "release-e2e": {
+      "routing": {
+        "macro_f1": 0.19880952380952382,
+        "per_class": {
+          "T-01": {
+            "support": 22,
+            "predictions": 6,
+            "tp": 2,
+            "precision": 0.3333333333333333,
+            "recall": 0.09090909090909091,
+            "f1": 0.14285714285714288
+          },
+          "T-02": {
+            "support": 3,
+            "predictions": 6,
+            "tp": 1,
+            "precision": 0.16666666666666666,
+            "recall": 0.3333333333333333,
+            "f1": 0.2222222222222222
+          },
+          "T-03": {
+            "support": 4,
+            "predictions": 1,
+            "tp": 1,
+            "precision": 1.0,
+            "recall": 0.25,
+            "f1": 0.4
+          },
+          "T-04": {
+            "support": 4,
+            "predictions": 17,
+            "tp": 4,
+            "precision": 0.23529411764705882,
+            "recall": 1.0,
+            "f1": 0.38095238095238093
+          },
+          "T-05": {
+            "support": 2,
+            "predictions": 7,
+            "tp": 2,
+            "precision": 0.2857142857142857,
+            "recall": 1.0,
+            "f1": 0.4444444444444445
+          },
+          "multi": {
+            "support": 1,
+            "predictions": 0,
+            "tp": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1": 0.0
+          },
+          "needs_clarification": {
+            "support": 1,
+            "predictions": 1,
+            "tp": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1": 0.0
+          },
+          "unsupported_request": {
+            "support": 1,
+            "predictions": 0,
+            "tp": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1": 0.0
+          }
+        },
+        "confusion": {
+          "T-01 → T-02": 4,
+          "T-02 → T-01": 1,
+          "T-03 → T-01": 3,
+          "T-04 → T-04": 4,
+          "T-05 → T-05": 2,
+          "T-01 → T-04": 12,
+          "T-01 → T-05": 4,
+          "T-01 → T-01": 2,
+          "T-02 → T-02": 1,
+          "T-03 → T-03": 1,
+          "multi → T-05": 1,
+          "T-02 → T-04": 1,
+          "needs_clarification → T-02": 1,
+          "unsupported_request → needs_clarification": 1
+        },
+        "accuracy": 0.2631578947368421
+      },
+      "exact_routing": 10,
+      "clarification_route": 0,
+      "multi_exact_order": 0,
+      "e2e": {
+        "strict": 1,
+        "outcomes": {
+          "over_abstain": 23,
+          "wrong": 14,
+          "correct_abstain": 1
+        },
+        "status": {
+          "clarification": 24,
+          "partial": 7,
+          "insufficient": 5,
+          "complete": 2
+        },
+        "citations": {
+          "n_cited": 6,
+          "precision_among_cited": 0.048484848484848485,
+          "recall_among_cited": 0.3333333333333333,
+          "recall_all_evidence_questions": 0.06896551724137931
+        },
+        "wall_seconds": [
+          5.284,
+          25.570199999999996
+        ],
+        "declared_timeout": 0
+      },
+      "T-01": {
+        "n": 22,
+        "answer": 0,
+        "numeric_counts": [
+          0,
+          9
+        ],
+        "fact_coverage": 0.0,
+        "correct_abstention": [
+          0,
+          4
+        ],
+        "citations": {
+          "n_cited": 3,
+          "precision_among_cited": 0.015151515151515152,
+          "recall_among_cited": 0.3333333333333333,
+          "recall_all_evidence_questions": 0.05555555555555555
+        }
+      },
+      "T-02": {
+        "condition_n": 6,
+        "matched": 2,
+        "all_conditions_matched": 1,
+        "condition_verdict": {
+          "macro_f1": 0.0,
+          "per_class": {
+            "met": {
+              "support": 4,
+              "predictions": 0,
+              "tp": 0,
+              "precision": 0.0,
+              "recall": 0.0,
+              "f1": 0.0
+            },
+            "not_met": {
+              "support": 2,
+              "predictions": 0,
+              "tp": 0,
+              "precision": 0.0,
+              "recall": 0.0,
+              "f1": 0.0
+            },
+            "undetermined": {
+              "support": 0,
+              "predictions": 2,
+              "tp": 0,
+              "precision": 0.0,
+              "recall": null,
+              "f1": null
+            }
+          },
+          "confusion": {
+            "not_met → missing": 2,
+            "met → missing": 2,
+            "met → undetermined": 2
+          },
+          "accuracy": 0.0
+        },
+        "citations": {
+          "n_cited": 1,
+          "precision_among_cited": 0.2,
+          "recall_among_cited": 0.5,
+          "recall_all_evidence_questions": 0.16666666666666666
+        }
+      },
+      "T-03": {
+        "answerable": 3,
+        "comparison_correct": 0,
+        "mismatch_rejected": 1
+      },
+      "T-04": {
+        "classification": {
+          "macro_f1": 0.0,
+          "per_class": {
+            "supported": {
+              "support": 2,
+              "predictions": 0,
+              "tp": 0,
+              "precision": 0.0,
+              "recall": 0.0,
+              "f1": 0.0
+            },
+            "contradicted": {
+              "support": 2,
+              "predictions": 0,
+              "tp": 0,
+              "precision": 0.0,
+              "recall": 0.0,
+              "f1": 0.0
+            },
+            "insufficient": {
+              "support": 0,
+              "predictions": 0,
+              "tp": 0,
+              "precision": null,
+              "recall": null,
+              "f1": null
+            }
+          },
+          "confusion": {
+            "supported → missing": 2,
+            "contradicted → missing": 2
+          },
+          "accuracy": 0.0
+        },
+        "citations": {
+          "n_cited": 0,
+          "precision_among_cited": null,
+          "recall_among_cited": null,
+          "recall_all_evidence_questions": 0.0
+        }
+      },
+      "T-05": {
+        "facts": 0.0625,
+        "pages": 0.9914529914529915,
+        "passages_with_citations": [
+          28,
+          28
+        ]
+      },
+      "pairs_success": {
+        "D1-T01-003": false,
+        "D1-T02-002": false,
+        "D1-T03-001": false,
+        "D1-T04-001": false,
+        "D1-T05-001": false,
+        "D6-T01-001": false,
+        "D1-T01-001": false,
+        "D1-T01-002": false,
+        "D1-T01-004": false,
+        "D1-T01-005": false,
+        "D1-T01-006": false,
+        "D1-T01-007": false,
+        "D1-T01-008": false,
+        "D1-T01-009": false,
+        "D1-T01-010": false,
+        "D1-T01-011": false,
+        "D1-T01-012": false,
+        "D1-T01-013": false,
+        "D1-T01-014": false,
+        "D1-T01-015": false,
+        "D1-T01-016": false,
+        "D1-T01-017": false,
+        "D1-T02-001": false,
+        "D1-T03-002": false,
+        "D1-T03-003": true,
+        "D1-T04-002": false,
+        "D1-MULTI-001": false,
+        "D6-T01-002": false,
+        "D6-T01-003": false,
+        "D6-T01-004": false,
+        "D6-T01-005": false,
+        "D6-T02-001": false,
+        "D6-T03-001": false,
+        "D6-T04-001": false,
+        "D6-T04-002": false,
+        "D6-T05-001": false,
+        "D6-AMB-001": false,
+        "D6-UNSUP-001": false
+      }
+    },
+    "deepseek-master": {
+      "routing": {
+        "macro_f1": 0.6669372294372294,
+        "per_class": {
+          "T-01": {
+            "support": 22,
+            "predictions": 22,
+            "tp": 21,
+            "precision": 0.9545454545454546,
+            "recall": 0.9545454545454546,
+            "f1": 0.9545454545454546
+          },
+          "T-02": {
+            "support": 3,
+            "predictions": 4,
+            "tp": 3,
+            "precision": 0.75,
+            "recall": 1.0,
+            "f1": 0.8571428571428571
+          },
+          "T-03": {
+            "support": 4,
+            "predictions": 3,
+            "tp": 3,
+            "precision": 1.0,
+            "recall": 0.75,
+            "f1": 0.8571428571428571
+          },
+          "T-04": {
+            "support": 4,
+            "predictions": 4,
+            "tp": 4,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          },
+          "T-05": {
+            "support": 2,
+            "predictions": 2,
+            "tp": 2,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          },
+          "multi": {
+            "support": 1,
+            "predictions": 2,
+            "tp": 1,
+            "precision": 0.5,
+            "recall": 1.0,
+            "f1": 0.6666666666666666
+          },
+          "needs_clarification": {
+            "support": 1,
+            "predictions": 0,
+            "tp": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1": 0.0
+          },
+          "unsupported_request": {
+            "support": 1,
+            "predictions": 0,
+            "tp": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1": 0.0
+          }
+        },
+        "confusion": {
+          "T-01 → T-01": 21,
+          "T-01 → multi": 1,
+          "T-02 → T-02": 3,
+          "T-03 → T-03": 3,
+          "T-04 → T-04": 4,
+          "T-05 → T-05": 2,
+          "multi → multi": 1,
+          "T-03 → T-01": 1,
+          "needs_clarification → T-02": 1,
+          "unsupported_request → missing": 1
+        },
+        "accuracy": 0.8947368421052632
+      },
+      "exact_routing": 34,
+      "clarification_route": 0,
+      "multi_exact_order": 1,
+      "e2e": {
+        "strict": 12,
+        "outcomes": {
+          "over_abstain": 10,
+          "correct": 15,
+          "wrong": 7,
+          "correct_abstain": 5,
+          "failed": 1
+        },
+        "status": {
+          "insufficient": 10,
+          "partial": 6,
+          "complete": 15,
+          "clarification": 6,
+          "error": 1
+        },
+        "citations": {
+          "n_cited": 19,
+          "precision_among_cited": 0.756140350877193,
+          "recall_among_cited": 0.868421052631579,
+          "recall_all_evidence_questions": 0.5689655172413793
+        },
+        "wall_seconds": [
+          2.8625,
+          5.932449999999999
+        ],
+        "declared_timeout": 0
+      },
+      "T-01": {
+        "n": 22,
+        "answer": 17,
+        "numeric_counts": [
+          5,
+          9
+        ],
+        "fact_coverage": 0.75,
+        "correct_abstention": [
+          4,
+          4
+        ],
+        "citations": {
+          "n_cited": 16,
+          "precision_among_cited": 0.8,
+          "recall_among_cited": 0.875,
+          "recall_all_evidence_questions": 0.7777777777777778
+        }
+      },
+      "T-02": {
+        "condition_n": 6,
+        "matched": 6,
+        "all_conditions_matched": 3,
+        "condition_verdict": {
+          "macro_f1": 0.6666666666666666,
+          "per_class": {
+            "met": {
+              "support": 4,
+              "predictions": 2,
+              "tp": 2,
+              "precision": 1.0,
+              "recall": 0.5,
+              "f1": 0.6666666666666666
+            },
+            "not_met": {
+              "support": 2,
+              "predictions": 1,
+              "tp": 1,
+              "precision": 1.0,
+              "recall": 0.5,
+              "f1": 0.6666666666666666
+            },
+            "undetermined": {
+              "support": 0,
+              "predictions": 3,
+              "tp": 0,
+              "precision": 0.0,
+              "recall": null,
+              "f1": null
+            }
+          },
+          "confusion": {
+            "met → undetermined": 2,
+            "not_met → undetermined": 1,
+            "met → met": 2,
+            "not_met → not_met": 1
+          },
+          "accuracy": 0.5
+        },
+        "citations": {
+          "n_cited": 2,
+          "precision_among_cited": 0.5833333333333333,
+          "recall_among_cited": 0.75,
+          "recall_all_evidence_questions": 0.5
+        }
+      },
+      "T-03": {
+        "answerable": 3,
+        "comparison_correct": 0,
+        "mismatch_rejected": 1
+      },
+      "T-04": {
+        "classification": {
+          "macro_f1": 0.0,
+          "per_class": {
+            "supported": {
+              "support": 2,
+              "predictions": 0,
+              "tp": 0,
+              "precision": 0.0,
+              "recall": 0.0,
+              "f1": 0.0
+            },
+            "contradicted": {
+              "support": 2,
+              "predictions": 0,
+              "tp": 0,
+              "precision": 0.0,
+              "recall": 0.0,
+              "f1": 0.0
+            },
+            "insufficient": {
+              "support": 0,
+              "predictions": 0,
+              "tp": 0,
+              "precision": null,
+              "recall": null,
+              "f1": null
+            }
+          },
+          "confusion": {
+            "supported → missing": 2,
+            "contradicted → missing": 2
+          },
+          "accuracy": 0.0
+        },
+        "citations": {
+          "n_cited": 0,
+          "precision_among_cited": null,
+          "recall_among_cited": null,
+          "recall_all_evidence_questions": 0.0
+        }
+      },
+      "T-05": {
+        "facts": 0.0625,
+        "pages": 0.9914529914529915,
+        "passages_with_citations": [
+          28,
+          28
+        ]
+      },
+      "pairs_success": {
+        "D1-T01-001": false,
+        "D1-T01-002": false,
+        "D1-T01-003": true,
+        "D1-T01-004": false,
+        "D1-T01-005": false,
+        "D1-T01-006": false,
+        "D1-T01-007": false,
+        "D1-T01-008": true,
+        "D1-T01-009": true,
+        "D1-T01-010": true,
+        "D1-T01-011": false,
+        "D1-T01-012": false,
+        "D1-T01-013": false,
+        "D1-T01-014": false,
+        "D1-T01-015": true,
+        "D1-T01-016": true,
+        "D1-T01-017": true,
+        "D1-T02-001": false,
+        "D1-T02-002": false,
+        "D1-T03-001": false,
+        "D1-T03-002": false,
+        "D1-T03-003": true,
+        "D1-T04-001": false,
+        "D1-T04-002": false,
+        "D1-T05-001": false,
+        "D1-MULTI-001": false,
+        "D6-T01-001": true,
+        "D6-T01-002": false,
+        "D6-T01-003": true,
+        "D6-T01-004": true,
+        "D6-T01-005": true,
+        "D6-T02-001": false,
+        "D6-T03-001": false,
+        "D6-T04-001": false,
+        "D6-T04-002": false,
+        "D6-T05-001": false,
+        "D6-AMB-001": false,
+        "D6-UNSUP-001": false
+      }
+    },
+    "qwen-release-final": {
+      "routing": {
+        "macro_f1": 0.47960662525879916,
+        "per_class": {
+          "T-01": {
+            "support": 22,
+            "predictions": 24,
+            "tp": 21,
+            "precision": 0.875,
+            "recall": 0.9545454545454546,
+            "f1": 0.9130434782608695
+          },
+          "T-02": {
+            "support": 3,
+            "predictions": 4,
+            "tp": 3,
+            "precision": 0.75,
+            "recall": 1.0,
+            "f1": 0.8571428571428571
+          },
+          "T-03": {
+            "support": 4,
+            "predictions": 1,
+            "tp": 1,
+            "precision": 1.0,
+            "recall": 0.25,
+            "f1": 0.4
+          },
+          "T-04": {
+            "support": 4,
+            "predictions": 4,
+            "tp": 4,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          },
+          "T-05": {
+            "support": 2,
+            "predictions": 4,
+            "tp": 2,
+            "precision": 0.5,
+            "recall": 1.0,
+            "f1": 0.6666666666666666
+          },
+          "multi": {
+            "support": 1,
+            "predictions": 0,
+            "tp": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1": 0.0
+          },
+          "needs_clarification": {
+            "support": 1,
+            "predictions": 1,
+            "tp": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1": 0.0
+          },
+          "unsupported_request": {
+            "support": 1,
+            "predictions": 0,
+            "tp": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1": 0.0
+          }
+        },
+        "confusion": {
+          "T-01 → T-01": 21,
+          "T-01 → T-05": 1,
+          "T-02 → T-02": 3,
+          "T-03 → T-01": 3,
+          "T-03 → T-03": 1,
+          "T-04 → T-04": 4,
+          "T-05 → T-05": 2,
+          "multi → T-05": 1,
+          "needs_clarification → T-02": 1,
+          "unsupported_request → needs_clarification": 1
+        },
+        "accuracy": 0.8157894736842105
+      },
+      "exact_routing": 31,
+      "clarification_route": 0,
+      "multi_exact_order": 0,
+      "e2e": {
+        "strict": 8,
+        "outcomes": {
+          "over_abstain": 15,
+          "wrong": 9,
+          "correct": 9,
+          "correct_abstain": 4,
+          "failed": 1
+        },
+        "status": {
+          "insufficient": 18,
+          "partial": 12,
+          "error": 1,
+          "clarification": 3,
+          "complete": 4
+        },
+        "citations": {
+          "n_cited": 13,
+          "precision_among_cited": 0.5727272727272728,
+          "recall_among_cited": 0.6923076923076923,
+          "recall_all_evidence_questions": 0.32142857142857145
+        },
+        "wall_seconds": [
+          13.748,
+          27.364099999999997
+        ],
+        "declared_timeout": 0
+      },
+      "T-01": {
+        "n": 22,
+        "answer": 9,
+        "numeric_counts": [
+          2,
+          9
+        ],
+        "fact_coverage": 0.3333333333333333,
+        "correct_abstention": [
+          3,
+          4
+        ],
+        "citations": {
+          "n_cited": 7,
+          "precision_among_cited": 0.8571428571428571,
+          "recall_among_cited": 0.8571428571428571,
+          "recall_all_evidence_questions": 0.3333333333333333
+        }
+      },
+      "T-02": {
+        "condition_n": 6,
+        "matched": 4,
+        "all_conditions_matched": 2,
+        "condition_verdict": {
+          "macro_f1": 0.2,
+          "per_class": {
+            "met": {
+              "support": 4,
+              "predictions": 1,
+              "tp": 1,
+              "precision": 1.0,
+              "recall": 0.25,
+              "f1": 0.4
+            },
+            "not_met": {
+              "support": 2,
+              "predictions": 0,
+              "tp": 0,
+              "precision": 0.0,
+              "recall": 0.0,
+              "f1": 0.0
+            },
+            "undetermined": {
+              "support": 0,
+              "predictions": 3,
+              "tp": 0,
+              "precision": 0.0,
+              "recall": null,
+              "f1": null
+            }
+          },
+          "confusion": {
+            "met → undetermined": 2,
+            "not_met → missing": 1,
+            "met → missing": 1,
+            "met → met": 1,
+            "not_met → undetermined": 1
+          },
+          "accuracy": 0.16666666666666666
+        },
+        "citations": {
+          "n_cited": 1,
+          "precision_among_cited": 1.0,
+          "recall_among_cited": 0.5,
+          "recall_all_evidence_questions": 0.25
+        }
+      },
+      "T-03": {
+        "answerable": 3,
+        "comparison_correct": 0,
+        "mismatch_rejected": 1
+      },
+      "T-04": {
+        "classification": {
+          "macro_f1": 0.8333333333333333,
+          "per_class": {
+            "supported": {
+              "support": 2,
+              "predictions": 2,
+              "tp": 2,
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1": 1.0
+            },
+            "contradicted": {
+              "support": 2,
+              "predictions": 1,
+              "tp": 1,
+              "precision": 1.0,
+              "recall": 0.5,
+              "f1": 0.6666666666666666
+            },
+            "insufficient": {
+              "support": 0,
+              "predictions": 1,
+              "tp": 0,
+              "precision": 0.0,
+              "recall": null,
+              "f1": null
+            }
+          },
+          "confusion": {
+            "supported → supported": 2,
+            "contradicted → contradicted": 1,
+            "contradicted → insufficient": 1
+          },
+          "accuracy": 0.75
+        },
+        "citations": {
+          "n_cited": 3,
+          "precision_among_cited": 0.13333333333333333,
+          "recall_among_cited": 0.6666666666666666,
+          "recall_all_evidence_questions": 0.5
+        }
+      },
+      "T-05": {
+        "facts": 0.0625,
+        "pages": 0.9914529914529915,
+        "passages_with_citations": [
+          28,
+          28
+        ]
+      },
+      "pairs_success": {
+        "D1-T01-001": false,
+        "D1-T01-002": false,
+        "D1-T01-003": true,
+        "D1-T01-004": false,
+        "D1-T01-005": false,
+        "D1-T01-006": false,
+        "D1-T01-007": false,
+        "D1-T01-008": true,
+        "D1-T01-009": true,
+        "D1-T01-010": false,
+        "D1-T01-011": false,
+        "D1-T01-012": false,
+        "D1-T01-013": false,
+        "D1-T01-014": false,
+        "D1-T01-015": true,
+        "D1-T01-016": false,
+        "D1-T01-017": true,
+        "D1-T02-001": false,
+        "D1-T02-002": false,
+        "D1-T03-001": false,
+        "D1-T03-002": false,
+        "D1-T03-003": true,
+        "D1-T04-001": false,
+        "D1-T04-002": false,
+        "D1-T05-001": false,
+        "D1-MULTI-001": false,
+        "D6-T01-001": false,
+        "D6-T01-002": false,
+        "D6-T01-003": false,
+        "D6-T01-004": true,
+        "D6-T01-005": true,
+        "D6-T02-001": false,
+        "D6-T03-001": false,
+        "D6-T04-001": false,
+        "D6-T04-002": false,
+        "D6-T05-001": false,
+        "D6-AMB-001": false,
+        "D6-UNSUP-001": false
+      }
+    },
+    "deepseek-release-final": {
+      "routing": {
+        "macro_f1": 0.7890873015873016,
+        "per_class": {
+          "T-01": {
+            "support": 22,
+            "predictions": 18,
+            "tp": 18,
+            "precision": 1.0,
+            "recall": 0.8181818181818182,
+            "f1": 0.9
+          },
+          "T-02": {
+            "support": 3,
+            "predictions": 4,
+            "tp": 3,
+            "precision": 0.75,
+            "recall": 1.0,
+            "f1": 0.8571428571428571
+          },
+          "T-03": {
+            "support": 4,
+            "predictions": 5,
+            "tp": 4,
+            "precision": 0.8,
+            "recall": 1.0,
+            "f1": 0.888888888888889
+          },
+          "T-04": {
+            "support": 4,
+            "predictions": 4,
+            "tp": 4,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          },
+          "T-05": {
+            "support": 2,
+            "predictions": 2,
+            "tp": 2,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          },
+          "multi": {
+            "support": 1,
+            "predictions": 2,
+            "tp": 1,
+            "precision": 0.5,
+            "recall": 1.0,
+            "f1": 0.6666666666666666
+          },
+          "needs_clarification": {
+            "support": 1,
+            "predictions": 1,
+            "tp": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1": 0.0
+          },
+          "unsupported_request": {
+            "support": 1,
+            "predictions": 1,
+            "tp": 1,
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0
+          }
+        },
+        "confusion": {
+          "T-01 → T-01": 18,
+          "T-01 → multi": 1,
+          "T-01 → general_chat": 1,
+          "T-01 → T-03": 1,
+          "T-01 → needs_clarification": 1,
+          "T-02 → T-02": 3,
+          "T-03 → T-03": 4,
+          "T-04 → T-04": 4,
+          "T-05 → T-05": 2,
+          "multi → multi": 1,
+          "needs_clarification → T-02": 1,
+          "unsupported_request → unsupported_request": 1
+        },
+        "accuracy": 0.868421052631579
+      },
+      "exact_routing": 33,
+      "clarification_route": 0,
+      "multi_exact_order": 1,
+      "e2e": {
+        "strict": 14,
+        "outcomes": {
+          "over_abstain": 9,
+          "correct": 17,
+          "wrong": 6,
+          "correct_abstain": 6
+        },
+        "status": {
+          "insufficient": 12,
+          "partial": 4,
+          "complete": 18,
+          "clarification": 3,
+          "unsupported": 1
+        },
+        "citations": {
+          "n_cited": 19,
+          "precision_among_cited": 0.8087719298245614,
+          "recall_among_cited": 0.9210526315789473,
+          "recall_all_evidence_questions": 0.603448275862069
+        },
+        "wall_seconds": [
+          2.5195,
+          5.31415
+        ],
+        "declared_timeout": 0
+      },
+      "T-01": {
+        "n": 22,
+        "answer": 16,
+        "numeric_counts": [
+          4,
+          9
+        ],
+        "fact_coverage": 0.6666666666666666,
+        "correct_abstention": [
+          4,
+          4
+        ],
+        "citations": {
+          "n_cited": 12,
+          "precision_among_cited": 0.9722222222222222,
+          "recall_among_cited": 1.0,
+          "recall_all_evidence_questions": 0.6666666666666666
+        }
+      },
+      "T-02": {
+        "condition_n": 6,
+        "matched": 6,
+        "all_conditions_matched": 3,
+        "condition_verdict": {
+          "macro_f1": 0.6666666666666666,
+          "per_class": {
+            "met": {
+              "support": 4,
+              "predictions": 2,
+              "tp": 2,
+              "precision": 1.0,
+              "recall": 0.5,
+              "f1": 0.6666666666666666
+            },
+            "not_met": {
+              "support": 2,
+              "predictions": 1,
+              "tp": 1,
+              "precision": 1.0,
+              "recall": 0.5,
+              "f1": 0.6666666666666666
+            },
+            "undetermined": {
+              "support": 0,
+              "predictions": 3,
+              "tp": 0,
+              "precision": 0.0,
+              "recall": null,
+              "f1": null
+            }
+          },
+          "confusion": {
+            "met → undetermined": 2,
+            "not_met → undetermined": 1,
+            "met → met": 2,
+            "not_met → not_met": 1
+          },
+          "accuracy": 0.5
+        },
+        "citations": {
+          "n_cited": 2,
+          "precision_among_cited": 0.75,
+          "recall_among_cited": 0.75,
+          "recall_all_evidence_questions": 0.5
+        }
+      },
+      "T-03": {
+        "answerable": 3,
+        "comparison_correct": 0,
+        "mismatch_rejected": 1
+      },
+      "T-04": {
+        "classification": {
+          "macro_f1": 0.7333333333333334,
+          "per_class": {
+            "supported": {
+              "support": 2,
+              "predictions": 3,
+              "tp": 2,
+              "precision": 0.6666666666666666,
+              "recall": 1.0,
+              "f1": 0.8
+            },
+            "contradicted": {
+              "support": 2,
+              "predictions": 1,
+              "tp": 1,
+              "precision": 1.0,
+              "recall": 0.5,
+              "f1": 0.6666666666666666
+            },
+            "insufficient": {
+              "support": 0,
+              "predictions": 0,
+              "tp": 0,
+              "precision": null,
+              "recall": null,
+              "f1": null
+            }
+          },
+          "confusion": {
+            "supported → supported": 2,
+            "contradicted → contradicted": 1,
+            "contradicted → supported": 1
+          },
+          "accuracy": 0.75
+        },
+        "citations": {
+          "n_cited": 4,
+          "precision_among_cited": 0.425,
+          "recall_among_cited": 0.75,
+          "recall_all_evidence_questions": 0.75
+        }
+      },
+      "T-05": {
+        "facts": 0.0625,
+        "pages": 0.9914529914529915,
+        "passages_with_citations": [
+          28,
+          28
+        ]
+      },
+      "pairs_success": {
+        "D1-T01-001": false,
+        "D1-T01-002": false,
+        "D1-T01-003": true,
+        "D1-T01-004": false,
+        "D1-T01-005": false,
+        "D1-T01-006": true,
+        "D1-T01-007": false,
+        "D1-T01-008": false,
+        "D1-T01-009": true,
+        "D1-T01-010": true,
+        "D1-T01-011": false,
+        "D1-T01-012": false,
+        "D1-T01-013": false,
+        "D1-T01-014": false,
+        "D1-T01-015": true,
+        "D1-T01-016": true,
+        "D1-T01-017": true,
+        "D1-T02-001": false,
+        "D1-T02-002": false,
+        "D1-T03-001": false,
+        "D1-T03-002": false,
+        "D1-T03-003": true,
+        "D1-T04-001": true,
+        "D1-T04-002": false,
+        "D1-T05-001": false,
+        "D1-MULTI-001": false,
+        "D6-T01-001": true,
+        "D6-T01-002": false,
+        "D6-T01-003": false,
+        "D6-T01-004": true,
+        "D6-T01-005": true,
+        "D6-T02-001": true,
+        "D6-T03-001": false,
+        "D6-T04-001": false,
+        "D6-T04-002": false,
+        "D6-T05-001": false,
+        "D6-AMB-001": false,
+        "D6-UNSUP-001": true
+      }
+    }
+  }
+}
