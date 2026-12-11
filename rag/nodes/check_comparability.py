@@ -473,25 +473,23 @@ def _cell_ranges(line):
 def _candidate_windows(item, target, spec):
     if item.search_only:
         return
-    lines = list(_lines(item))
     periods = tuple(t.period.value for t in spec.targets)
+    if "exact_cell_positions" in (item.table_context or {}):
+        # 2자리 연도의 세기는 값 칸이 아니라 원문에 고정된 머리 칸의 4자리 연도로만 정한다.
+        mapped_ranges = {(span.context_start, span.context_end) for span in item.context_spans}
+        headers = [item.context_text[slice(*bounds)]
+                   for fact in item.table_context["exact_cell_positions"]
+                   for bounds in (*fact.get("row_headers", []), *fact.get("column_headers", []))
+                   if isinstance(bounds, (list, tuple)) and len(bounds) == 2
+                   and all(type(x) is int for x in bounds) and tuple(bounds) in mapped_ranges]
+        explicit = {int(m["year"]) for header in headers for m in _years(header)
+                    if m["year"].isdigit() and len(m["year"]) == 4 and not m["fiscal"]}
+        yield from _anchored_table_rows(item, target, spec, periods, explicit)
+        return
+
+    lines = list(_lines(item))
     explicit = {int(m["year"]) for line in lines for m in _years(line.text)
                 if m["year"].isdigit() and len(m["year"]) == 4 and not m["fiscal"]}
-    if item.review_required and isinstance((item.table_context or {}).get("cells"), list):
-        # Tables still under review stay closed to free-text row matching.
-        return
-    if "exact_cell_positions" in (item.table_context or {}):
-        if not item.review_required:
-            # 2자리 연도의 세기는 값 칸이 아니라 원문에 고정된 머리 칸의 4자리 연도로만 정한다.
-            headers = [item.context_text[bounds[0]:bounds[1]]
-                       for fact in item.table_context["exact_cell_positions"]
-                       for bounds in (*fact.get("row_headers", []), *fact.get("column_headers", []))
-                       if isinstance(bounds, (list, tuple)) and len(bounds) == 2
-                       and all(type(x) is int for x in bounds)]
-            explicit = {int(m["year"]) for header in headers for m in _years(header)
-                        if m["year"].isdigit() and len(m["year"]) == 4 and not m["fiscal"]}
-            yield from _anchored_table_rows(item, target, spec, periods, explicit)
-        return
     for index, line in enumerate(lines):
         if line.text.lstrip().startswith("|"):
             continue
@@ -593,17 +591,28 @@ def _anchored_table_rows(item, target, spec, periods, explicit):
         units = [(line, _unit_name(match[1])) for line in columns if (match := _TABLE_HEADER_UNIT.search(line.text))]
         if fact.get("unit_label") and fact.get("unit"):
             # 이슈 #34: NW가 원문 위치로 확인한 셀 단위. 열 머리 단위와 다르면 아래에서 단위가 둘이라 건너뛴다.
-            units.append((segment(fact["unit"]), _unit_name(fact["unit_label"])))
+            label = fact["unit_label"].strip()
+            compact_label = _unit_name(label)
+            units.append((segment(fact["unit"]), compact_label if compact_label in _UNITS else label))
         elif not units and fact.get("unit") and (label := _local_unit(table_unit := segment(fact["unit"]))):
             units = [(table_unit, label)]
         fields = " ".join(line.text for line in [*rows, *columns])
-        token = _NUMBER.fullmatch(value.text)
-        if (len(metric) != 1 or len(years) != 1 or len({unit for _, unit in units}) != 1 or not token
+        token = _amount(_NUMBER.match(value.text), value.text)
+        if (len(metric) != 1 or len(years) != 1 or len({unit for _, unit in units}) > 1
+                or not token or token.span() != (0, len(value.text))
                 or not _is_whole_value(value, token) or _CHANGE_LABEL.search(fields.replace(spec.metric, ""))):
             continue
         period, match = years[0]
-        unit_line, unit = units[0]
-        if _year(match, periods, explicit) != target.period.value or token["unit"] and _unit_name(token["unit"]) != unit:
+        if _year(match, periods, explicit) != target.period.value:
+            continue
+        unit_line, unit = units[0] if units else (None, None)
+        inline_unit = _unit_name(token["unit"])
+        if isinstance(token, _CompoundToken):
+            # 복합 금액은 칸 자체에 원화 단위가 있다. 표에 원화 단위가 있으면 자릿수가 달라도 읽을 수 있다.
+            if unit and _UNITS.get(unit, (None, 0))[0] != "krw":
+                continue
+            unit_line, unit = value, inline_unit
+        elif not unit or inline_unit and inline_unit != unit:
             continue
         yield _record(target, token, value, period, match, metric[0], unit, unit_line, [*rows, *columns], fields, [],
                       reviewed_scope=(item.human_review or {}).get("table_scope"), exact_cell=True)
@@ -616,8 +625,6 @@ def _expenditure_requested(spec):
 
 def _expenditure_rows(item, lines, target, spec, periods, explicit, *, require_total=False):
     """Read a disbursement row using its own section, unit, periods and values."""
-    if item.review_required or item.human_review:
-        return
     table_rows = source_table_year_rows(item)
 
     def inside(span):
@@ -654,7 +661,8 @@ def _expenditure_rows(item, lines, target, spec, periods, explicit, *, require_t
                 continue
             candidate = _record(target, token, value_line, period_line, match, row_lines[0],
                                 row["unit"], unit_lines[0], [*section_lines, *unit_lines],
-                                section_lines[0].text + " " + unit_lines[0].text, [])
+                                section_lines[0].text + " " + unit_lines[0].text, [],
+                                reviewed_scope=(item.human_review or {}).get("table_scope"))
             if candidate is None or total_span is None:
                 yield candidate
             else:
@@ -730,7 +738,7 @@ def _make_candidate(target, token, value_line, period_line, match, metric_line, 
         header_unit = _local_unit(unit_line)
         if header_unit is None and table_row and (cell_unit := _TABLE_HEADER_UNIT.search(unit_line.text)):
             header_unit = _unit_name(cell_unit[1])
-    if inline and header_unit and _UNITS[inline] != _UNITS[header_unit]:
+    if inline and header_unit and _UNITS.get(inline, inline) != _UNITS.get(header_unit, header_unit):
         uncertainty.append(("unit", "CONFLICTING_UNIT"))
     adjacent = lines[max(0, index - 2):index + 4]
     # 헤더의 다른 연도 성격이 현재 값에 적용되지 않도록 같은 연도 구간만 해석한다.
@@ -812,8 +820,14 @@ def _validate_bundles(request_ref, spec, bundles):
 
 
 def _conversion(target, unit, target_unit):
-    dimension, power = _UNITS[unit]
-    other, other_power = _UNITS[target_unit]
+    source = _UNITS.get(unit)
+    destination = _UNITS.get(target_unit)
+    if source is None or destination is None:
+        if unit and unit == target_unit:
+            return UnitConversion(target, unit, "1", "same_unit_v1")
+        raise ValueError("단위 환산 규칙이 없습니다.")
+    dimension, power = source
+    other, other_power = destination
     if dimension != other:
         raise ValueError("서로 다른 단위 차원")
     return UnitConversion(target, unit, format(Decimal(1).scaleb(power - other_power), "f"),
@@ -856,11 +870,16 @@ def _conflicts(other, chosen):
                         _scope_relation(other.aggregation_scope, chosen.aggregation_scope))):
         return False
     left, right = Decimal(other.parsed_decimal_str), Decimal(chosen.parsed_decimal_str)
-    if other.raw_unit and chosen.raw_unit:
-        (dimension, power), (other_dimension, other_power) = _UNITS[chosen.raw_unit], _UNITS[other.raw_unit]
-        if dimension != other_dimension:
+    if other.raw_unit and chosen.raw_unit and other.raw_unit != chosen.raw_unit:
+        left_unit, right_unit = _UNITS.get(other.raw_unit), _UNITS.get(chosen.raw_unit)
+        if left_unit is None or right_unit is None:
+            return True
+        left_dimension, left_power = left_unit
+        right_dimension, right_power = right_unit
+        if left_dimension != right_dimension:
             return False
-        left, right = Fraction(left) * 10 ** other_power, Fraction(right) * 10 ** power
+        left = Fraction(left) * 10 ** left_power
+        right = Fraction(right) * 10 ** right_power
     return left != right
 
 
@@ -937,8 +956,12 @@ def _judge(spec, records, uncertain, notes=None):
                 uncertain.append(ComparisonIssue(dimension, dimension.upper() + "_UNKNOWN", ids))
             elif relation == "different":
                 mismatch.append(ComparisonIssue(dimension, code, ids))
-        if a.raw_unit and b.raw_unit and _UNITS[a.raw_unit][0] != _UNITS[b.raw_unit][0]:
-            mismatch.append(ComparisonIssue("unit", "UNIT_INCOMPATIBLE", ids))
+        if a.raw_unit and b.raw_unit and a.raw_unit != b.raw_unit:
+            left_unit, right_unit = _UNITS.get(a.raw_unit), _UNITS.get(b.raw_unit)
+            if left_unit is None or right_unit is None:
+                uncertain.append(ComparisonIssue("unit", "UNIT_UNKNOWN", ids))
+            elif left_unit[0] != right_unit[0]:
+                mismatch.append(ComparisonIssue("unit", "UNIT_INCOMPATIBLE", ids))
         a_pos, b_pos = (x.anchors["value"] for x in (a, b))
         if (a_pos.block_id is not None and (a_pos.block_id, a_pos.source_start, a_pos.source_end) ==
             (b_pos.block_id, b_pos.source_start, b_pos.source_end)) or (
@@ -971,7 +994,8 @@ def _judge(spec, records, uncertain, notes=None):
     if good and spec.operations and not mismatch and not uncertain:
         baseline = next(x for x in records if x.target_id == spec.baseline_target_id)
         unit = display_unit.strip() if display_unit else baseline.raw_unit
-        if unit not in _UNITS:
+        if any(x.raw_unit != unit and (x.raw_unit not in _UNITS or unit not in _UNITS)
+               for x in records):
             uncertain.append(ComparisonIssue("unit", "OUTPUT_UNIT_UNKNOWN", ids))
         else:
             try:

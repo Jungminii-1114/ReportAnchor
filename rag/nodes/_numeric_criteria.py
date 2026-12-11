@@ -148,6 +148,8 @@ def _actual_values(year, metric, unit, items: list[EvidenceItem]):
     values = {}
 
     def add(amount, source_unit, raw=None):
+        if source_unit not in _UNITS:
+            return  # 환산 규칙이 없는 칸 단위(kg 등)는 기준 금액과 비교하지 않는다.
         source_dimension, power = _UNITS[source_unit]
         if source_dimension == dimension:
             number = Fraction(amount.replace(",", "").replace("−", "-"))
@@ -196,7 +198,7 @@ def compare_condition(criterion: Criterion, condition: CriterionCondition,
     subject = f"{year}년 {metric}" if year is not None else metric
     particle = "은" if (ord(metric[-1]) - 0xAC00) % 28 and "가" <= metric[-1] <= "힣" else "는"
     table_source = None
-    if total and total.context_range and _UNITS[total.unit][0] == _UNITS[unit][0]:
+    if total and total.context_range and _UNITS.get(total.unit, (None,))[0] == _UNITS[unit][0]:
         table_source = (total.chunk_id, *total.context_range)
     return NumericComparison(CriterionVerdict.MET if met else CriterionVerdict.NOT_MET,
                              f"{subject}{particle} {shown}이다.", f"원문 값 {shown}을 기준과 코드로 비교했다.",

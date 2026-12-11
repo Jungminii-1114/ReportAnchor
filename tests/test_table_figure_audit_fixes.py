@@ -97,7 +97,7 @@ class TableFigureAuditTests(unittest.TestCase):
                                 for candidate in _candidate_windows(item, target, spec)) for target in targets]
                 self.assertEqual(values, [(value,) if value is not None else () for value in expected])
 
-    def test_legacy_contiguous_table_keeps_page_context_until_approved(self):
+    def test_legacy_contiguous_table_renders_anchored_cells_without_approval(self):
         chunk, blocks = fixtures.table()
         chunk.pop("layer")
         for block in blocks.values():
@@ -106,15 +106,15 @@ class TableFigureAuditTests(unittest.TestCase):
         blocks[neighbor["block_id"]] = neighbor
         item, = fixtures.context([chunk], blocks).data.evidence_items
         self.assertFalse(item.review_required)
-        self.assertIn(neighbor["text"], item.context_text)
-        self.assertIn(chunk["text"], item.context_text)
-        self.assertNotIn("exact_cell_positions", item.table_context)
+        self.assertIsNone(item.human_review)
+        self.assertNotIn(neighbor["text"], item.context_text)
+        self.assertTrue(item.table_context["exact_cell_positions"])
 
         reviewed = dict(chunk, review_required=True)
         approved, = fixtures.context([reviewed], blocks, human_approvals={chunk["chunk_id"]: fixtures.APPROVAL}).data.evidence_items
         self.assertEqual(approved.human_review, fixtures.APPROVAL)
-        self.assertTrue(approved.table_context["exact_cell_positions"])
-        self.assertNotIn(neighbor["text"], approved.context_text)
+        self.assertEqual(approved.table_context, item.table_context)
+        self.assertEqual(approved.context_text, item.context_text)
 
     def test_draft_excludes_search_only_items_from_prompts_and_allowed_citations(self):
         figure, block = fixtures.figure()

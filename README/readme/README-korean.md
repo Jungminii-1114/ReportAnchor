@@ -96,7 +96,7 @@ Copy-Item .env.example .env
 # 사내 서버를 사용하려면 .env의 REPORTANCHOR_ALLOWED_OLLAMA_HOSTS에 주소 입력
 ```
 
-공개 자료로 Cloud를 실험할 때는 `REPORTANCHOR_ALLOW_CLOUD=1`을 설정한 뒤 웹 설정창에서 Ollama Cloud API 키를 입력하고 Cloud를 선택한다. 키는 저장 전에 확인하며 운영체제의 자격 증명 저장소(macOS·Windows)에 보관한다. 저장소에 키가 없으면 `.env`의 `OLLAMA_API_KEY`를 대신 쓴다. 최초 실행과 기본 추론 환경은 로컬이다.
+공개 자료로 Cloud를 실험할 때는 `REPORTANCHOR_ALLOW_CLOUD=1`을 설정한 뒤 웹 설정창에서 Ollama Cloud API 키를 입력하고 Cloud를 선택한다. 키는 저장 전에 확인하며 운영체제의 자격 증명 저장소(macOS·Windows)에 보관한다. 환경 변수나 `.env`의 `OLLAMA_API_KEY`를 우선 사용하며, 이 값이 없으면 저장소의 키를 사용한다. 최초 실행과 기본 추론 환경은 로컬이다.
 
 의사결정 지원 파일럿은 `REPORTANCHOR_BUDGET_PILOT=1`과 `REPORTANCHOR_BUDGET_PILOT_PDF_SHAS`를 설정해야 켜진다(옛 이름 `REPORTANCHOR_ZORO_BUDGET_PILOT`·`REPORTANCHOR_ZORO_PUBLIC_PDF_SHAS`도 당분간 동작한다). 코드 규칙으로 동작하며 Zoro-1 서버는 필요 없다. `.env.example`의 `REPORTANCHOR_ZORO_*` 변수(서버 주소, 모델 ID, 리비전)는 오프라인 평가 스크립트용이다. Apple Silicon용 로컬 서버는 [`scripts/zoro_local_server.py`](../../scripts/zoro_local_server.py)에 있으며, 자세한 내용은 [구현 노트](../../docs/zoro-pilot-implementation.md)를 참고한다.
 

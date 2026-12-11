@@ -353,7 +353,7 @@ COMPARISON_WITHHELD_NOTICE = "원문 수치는 확인했지만 계산 결과는 
 REPORTED_CHANGE_NOTICE = "문서에 적힌 증감 수치와 계산 결과가 달라 계산 결과를 확정하지 않았습니다."
 
 
-_BASIS_LABELS = {"value_nature": "예산 종류", "aggregation_scope": "집계 범위"}
+_BASIS_LABELS = {"value_nature": "값의 성격", "aggregation_scope": "집계 범위"}
 
 
 def table_row_basis_notice(issues) -> str | None:
@@ -362,7 +362,8 @@ def table_row_basis_notice(issues) -> str | None:
              if i.get("code") == "SAME_TABLE_ROW_BASIS" and i.get("dimension") in _BASIS_LABELS]
     if not names:
         return None
-    return (f"두 값은 같은 표의 같은 행에서 읽었어요. 표에 {'·'.join(dict.fromkeys(names))}가 따로 적혀 있지 않아, "
+    basis = "·".join(dict.fromkeys(names))
+    return (f"두 값은 같은 표의 같은 행에서 읽었어요. 표에 {basis} 표시가 따로 없어, "
             "같은 표가 정한 같은 기준의 값으로 보고 계산했어요.")
 
 
@@ -417,34 +418,42 @@ def _evidence_entry(source: dict, docs: dict, *, summary: bool = False, include_
     if (not isinstance(chunk_id, str) or key not in docs or not pages
             or bool(source.get("summary_passage")) != summary or source.get("reported_change") is not None):
         return None
-    if is_search_only(source):
-        if not include_search_only:
-            return None
-        return {"chunk_id": chunk_id, "document_id": key, "document_version": docs[key]["document_version"],
-                "pages": pages, "chunk_text": source["context_text"], "expanded_pages": [],
-                "review_required": True, "source_refs": [], "search_only": True,
-                "visual_region": True, "image_reading": True}
+    search_only = is_search_only(source)
+    if search_only and not include_search_only:
+        return None
     spans = source.get("source_spans") or source.get("context_source_spans") or []
     with_text = [*(source.get("context_source_spans") or []), *spans]
+    source_refs = []
+    for span in spans:
+        # The region endpoint requires every highlighted block to be on the citation page.
+        page = (span.get("source_locator") or {}).get("pdf_page") or span.get("pdf_page")
+        if isinstance(span.get("block_id"), str) and (page is None or page == pages[0]):
+            source_refs.append({"block_id": span["block_id"]})
     return {
         "block_texts": {s["block_id"]: s["text"] for s in with_text
                         if isinstance(s.get("block_id"), str) and isinstance(s.get("text"), str)},
         "chunk_id": chunk_id, "document_id": key, "document_version": docs[key]["document_version"],
-        "pages": pages, "chunk_text": source.get("text") or "", "expanded_pages": [],
-        "review_required": source.get("review_required", False),
+        "pages": pages, "chunk_text": source.get("context_text" if search_only else "text") or "", "expanded_pages": [],
+        "review_required": search_only or source.get("review_required", False),
+        "search_only": search_only,
         "visual_region": bool(source.get("visual_region")),
         "image_reading": bool(source.get("image_reading")),
-        "source_refs": [{"block_id": s["block_id"]} for s in spans if isinstance(s.get("block_id"), str)],
+        "source_refs": source_refs,
     }
 
 
-def evidence_index(sources: list[dict], docs: dict, *, include_search_only: bool = False) -> dict[str, dict]:
-    """엔진 sources(원문 구간) → 각주용 근거. 문서 키는 자료함 ID(`d_…`), 같은 청크는 처음 것만 쓴다."""
+def evidence_index(sources: list[dict], docs: dict, *, include_search_only: bool = False,
+                   by_claim: bool = False) -> dict[str, dict]:
+    """엔진 sources를 청크별로 색인한다. 판정별 근거가 있으면 같은 청크의 주장별 원문도 보관한다."""
     index: dict[str, dict] = {}
     for source in sources:
         entry = _evidence_entry(source, docs, include_search_only=include_search_only)
-        if entry is not None and entry["chunk_id"] not in index:
-            index[entry["chunk_id"]] = entry
+        if entry is None:
+            continue
+        chunk_id = entry["chunk_id"]
+        index.setdefault(chunk_id, entry)
+        if by_claim and isinstance(claim_id := source.get("claim_id"), str):
+            index.setdefault(f"{chunk_id}@{claim_id}", entry)
     return index
 
 
@@ -499,7 +508,7 @@ def _focused_blocks(refs: list[dict], texts: dict[str, str], claim_text: str) ->
 
 
 def located_refs(verified_sources: list[dict] | None, refs: list[str], evidence: dict[str, dict],
-                 claim_text: str = "") -> list[str]:
+                 claim_text: str = "", *, claim_id: str | None = None) -> list[str]:
     """검증 단계가 확인한 원문 위치(source_refs의 PDF 쪽·블록)로 각주 근거 키를 만든다.
 
     청크가 여러 쪽에 걸쳐도 각주는 실제로 확인된 쪽을 가리킨다. 위치 정보가 없으면 청크 첫 쪽을 쓴다.
@@ -507,7 +516,11 @@ def located_refs(verified_sources: list[dict] | None, refs: list[str], evidence:
     keys: list[str] = []
     for source in verified_sources or []:
         chunk_id = source.get("chunk_id") if isinstance(source, dict) else None
-        base = evidence.get(chunk_id) if isinstance(chunk_id, str) else None
+        if not isinstance(chunk_id, str):
+            continue
+        claim_ref = f"{chunk_id}@{claim_id}"
+        base_ref = claim_ref if claim_id is not None and claim_ref in evidence else chunk_id
+        base = evidence.get(base_ref)
         if base is None:
             continue
         by_page: dict[int, list[dict]] = {}
@@ -518,14 +531,17 @@ def located_refs(verified_sources: list[dict] | None, refs: list[str], evidence:
         for page, spans in sorted(by_page.items()):
             texts = base.get("block_texts") or {}
             blocks = _focused_blocks(spans, texts, claim_text)
-            key = f"{chunk_id}@{page}:{tuple(sorted(blocks))!r}"
+            key = f"{base_ref}@{page}:{tuple(sorted(blocks))!r}"
             excerpt = "\n".join(texts.get(block, "") for block in blocks).strip()
             evidence.setdefault(key, {**base, "pages": [page], "chunk_text": excerpt or base["chunk_text"],
                                       "source_refs": [{"block_id": block} for block in blocks]})
             keys.append(key)
         if not by_page:
-            keys.append(chunk_id)
-    return list(dict.fromkeys(keys)) or [ref for ref in refs if ref in evidence]
+            keys.append(base_ref)
+    if keys:
+        return list(dict.fromkeys(keys))
+    return [f"{ref}@{claim_id}" if claim_id is not None and f"{ref}@{claim_id}" in evidence else ref
+            for ref in refs if ref in evidence]
 
 
 def cited_evidence(evidence: dict[str, dict], cited_chunks: set[str]) -> list[dict]:
@@ -562,13 +578,13 @@ def project_evidence_audit(report: dict | None, answer: AnswerView, docs: dict) 
 
 
 def project_t04(result: dict, docs: dict) -> dict:
-    evidence = evidence_index(result.get("sources") or [], docs)
+    evidence = evidence_index(result.get("sources") or [], docs, by_claim=True)
     registry = CitationRegistry(evidence, docs)
     items = []
     for finding in result["claim_result"]["findings"]:
         statement = finding["statement"]
         verdict = finding.get("verdict")
-        refs = located_refs(finding.get("sources"), [], evidence, statement)
+        refs = located_refs(finding.get("sources"), [], evidence, statement, claim_id=finding.get("claim_id"))
         if finding.get("error_stage") or verdict is None:
             verdict, detail, refs = "error", "이 주장에 대한 검증을 완료하지 못했습니다.", []
         elif verdict == "supported" and refs:
@@ -733,7 +749,7 @@ def project_t02(result: dict, docs: dict, labels: dict[str, str] | None = None) 
     """T-02 → checklist. 조건 라벨은 사용자 기준 문장(N-05 source_quote가 그 일부일 때만), 근거는 확정 판정만 인용한다."""
     labels = labels or {}
     criteria = result["criteria_result"]
-    evidence = evidence_index(result.get("sources") or [], docs)
+    evidence = evidence_index(result.get("sources") or [], docs, by_claim=True)
     registry = CitationRegistry(evidence, docs)
     items: list[ChecklistItem] = []
     counts = dict.fromkeys(_VERDICTS, 0)
@@ -749,7 +765,8 @@ def project_t02(result: dict, docs: dict, labels: dict[str, str] | None = None) 
                 text = condition.get("verified_claim_text")
                 detail = text if isinstance(text, str) and text.strip() else None
                 refs = located_refs(condition.get("sources"),
-                                    [ref for ref in condition["evidence_refs"] if ref in evidence], evidence, detail or label)
+                                    [ref for ref in condition["evidence_refs"] if ref in evidence], evidence, detail or label,
+                                    claim_id=condition.get("claim_id"))
             counts[verdict] += 1
             items.append(ChecklistItem(label=label.strip(), verdict=verdict, detail=detail,
                                        cite=registry.numbers(refs)))

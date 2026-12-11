@@ -319,24 +319,40 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
     def get_page_region(
         document_id: str,
         page: int,
-        chunk_id: str,
+        chunk_id: str | None = None,
+        block_id: list[str] | None = Query(default=None),
         scale: float = Query(default=2.0, ge=0.5, le=4.0),
     ) -> Response:
-        """이슈 #57: 인용한 청크가 이 쪽에서 차지하는 원본 영역만 잘라 보여 준다."""
-        demo = _demo_or_404(document_id)
-        if not 1 <= page <= rag.document_map()[document_id]["page_count"]:
-            raise HTTPException(404, "페이지를 찾을 수 없습니다.")
-        if not demo.pdf or not demo.pdf.is_file():
-            raise HTTPException(404, "원본 PDF가 없습니다.")
-        chunk = demo.lookup.get(chunk_id)
-        if chunk is None:
-            raise HTTPException(404, "청크를 찾을 수 없습니다.")
-        bboxes = chunk_bboxes(demo, chunk, page)
-        if not bboxes:
-            raise HTTPException(404, "이 쪽에서 인용 영역을 찾지 못했습니다.")
+        """인용된 블록 또는 청크의 이 쪽 원본 영역을 잘라 보여 준다."""
+        if not block_id and chunk_id is None:
+            raise HTTPException(422, "청크 ID 또는 블록 ID가 필요합니다.")
         try:
+            demo = _demo_or_404(document_id)
+            document = rag.document_map().get(document_id)
+        except HTTPException:
+            raise
+        except Exception:
+            raise HTTPException(404, "원본 PDF를 열 수 없습니다.") from None
+        if document is None:
+            raise HTTPException(404, "문서를 찾을 수 없습니다.")
+        if not 1 <= page <= document["page_count"]:
+            raise HTTPException(404, "페이지를 찾을 수 없습니다.")
+        try:
+            if not demo.pdf or not demo.pdf.is_file():
+                raise HTTPException(404, "원본 PDF가 없습니다.")
+            if block_id:
+                bboxes = chunk_bboxes(demo, {}, page, block_id, require_all=True)
+            else:
+                chunk = demo.lookup.get(chunk_id)
+                if chunk is None:
+                    raise HTTPException(404, "청크를 찾을 수 없습니다.")
+                bboxes = chunk_bboxes(demo, chunk, page)
+            if not bboxes:
+                raise HTTPException(404, "이 쪽에서 인용 영역을 찾지 못했습니다.")
             png = render_region_png(demo.pdf, page, bboxes, scale)
-        except ValueError:
+        except HTTPException:
+            raise
+        except Exception:
             raise HTTPException(404, "이 쪽에서 인용 영역을 찾지 못했습니다.") from None
         return Response(png, media_type="image/png", headers={"Cache-Control": "private, max-age=300"})
 

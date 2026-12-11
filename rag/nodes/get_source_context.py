@@ -425,9 +425,7 @@ def get_source_context(
             approval = (human_approvals or {}).get(candidate.chunk_id) if review_required and not search_only else None
             if approval:
                 review_required = False
-            # 승인 없이 칸 사실을 쓰는 것은 table-figure 표뿐이다. 기존 NW 표는 승인 경로만 유지한다.
-            facts = (anchored_table_cells(chunk, block_lookup)
-                     if not review_required and (approval or is_table_figure_layer(chunk)) else [])
+            facts = anchored_table_cells(chunk, block_lookup) if not search_only else []
             cell_ranges = None
             if approval or facts or search_only:
                 expansions, truncated = [], False
