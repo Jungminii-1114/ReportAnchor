@@ -1,6 +1,9 @@
+import ast
 from copy import deepcopy
 import json
 from math import sqrt
+from pathlib import Path
+import subprocess
 import sys
 from types import SimpleNamespace
 import unittest
@@ -8,6 +11,7 @@ from unittest.mock import Mock, patch
 
 import httpx
 
+from rag.retrieval import reranker
 from rag.retrieval.dense import LocalOnlyError
 from test_dense_retrieval import local_model_metadata
 from rag.retrieval.reranker import (
@@ -21,6 +25,30 @@ def candidate(identifier, text, rank, **metadata):
         "chunk": {"chunk_id": identifier, "search_text": text, "pdf_pages": [rank], **metadata},
         "score_metadata": {"bm25_rank": rank, "bm25_score": 1 / rank},
     }
+
+
+class RerankerImportTests(unittest.TestCase):
+    def test_reranker_does_not_import_dense_or_vector_store(self):
+        source = Path(reranker.__file__).read_text(encoding="utf-8")
+        forbidden = {"dense", "vector_store"}
+        imports = set()
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Import):
+                imports.update(alias.name.rsplit(".", 1)[-1] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                imports.add((node.module or "").rsplit(".", 1)[-1])
+                if node.module in (None, "rag.retrieval"):
+                    imports.update(alias.name for alias in node.names)
+        self.assertFalse(forbidden & imports)
+
+    def test_reranker_import_does_not_load_dense_in_fresh_process(self):
+        result = subprocess.run(
+            [sys.executable, "-B", "-c",
+             "import sys; import rag.retrieval.reranker; "
+             "assert 'rag.retrieval.dense' not in sys.modules"],
+            cwd=Path(reranker.__file__).resolve().parents[2], capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class LexicalRerankerTests(unittest.TestCase):

@@ -165,14 +165,19 @@ class Workspace:
                  ocr_language="kor+eng", ocr_tessdata=None, vlm_fallback=False,
                  private_sink=None, allow_cloud_comparison: bool = False,
                  retrieval_mode: str = "bm25", embedder=None, reranker=None,
-                 embed_cache_dir: Path | None = None, rrf_k: int = 60, job_listener=None):
+                 embed_cache_dir: Path | None = None, rrf_k: int = 60, job_listener=None,
+                 vector_db_path: Path | None = None):
         self.directory = Path(directory).resolve()
         if retrieval_mode not in ("bm25", "dense", "hybrid"):
             raise ValueError("검색 모드는 bm25, dense, hybrid 중 하나여야 합니다.")
         self.retrieval_mode = retrieval_mode
         self.embedder = embedder
         self.reranker = reranker
-        self.embed_cache_dir = Path(embed_cache_dir) if embed_cache_dir is not None else self.directory / "embeddings"
+        # 기본은 재생성 가능한 sqlite-vec 저장소이고, `.npy` 캐시는 호출자가 경로를 넘길 때만 쓴다.
+        self.embed_cache_dir = Path(embed_cache_dir) if embed_cache_dir is not None else None
+        self.vector_db_path = (Path(vector_db_path) if vector_db_path is not None
+                               else self.directory / "vectors" / "vectors.db")
+        self._vector_store = None
         self.rrf_k = rrf_k
         # private_sink(request_ref, kind, state): 검증 직전 원본 상태를 공개 jobs 밖에 보관하는 선택 훅.
         self.private_sink = private_sink
@@ -255,6 +260,36 @@ class Workspace:
     def close(self):
         self.upload_pool.shutdown(wait=True, cancel_futures=True)
         self.qa_pool.shutdown(wait=True, cancel_futures=True)
+        if self._vector_store is not None:
+            self._vector_store.close()
+
+    def _dense_vector_store(self):
+        if self._vector_store is None:
+            from rag.retrieval.vector_store import SqliteVecStore
+
+            self._vector_store = SqliteVecStore(self.vector_db_path)
+        return self._vector_store
+
+    def _active_scopes(self):
+        # 교체된 기본 자료(현재 seed_key가 아닌 seed 행)는 요청할 수 없으므로 활성 범위에서 뺀다.
+        return {(row["doc_id"], row["version"]) for key, row in self.records.items()
+                if row.get("active", True) and row.get("doc_id") and row.get("version")
+                and (row.get("kind") == "upload" or key == self.seed_key)}
+
+    def _uses_vector_store(self):
+        return self.retrieval_mode != "bm25" and self.embedder is not None and self.embed_cache_dir is None
+
+    def _drop_vectors(self, operation, *args):
+        # 벡터 저장소는 청크에서 다시 만들 수 있으므로 정리 실패가 자료 작업을 막지 않는다.
+        if not self._uses_vector_store():
+            return
+        self._dense_vector_store()
+        from rag.retrieval.vector_store import VectorStoreError
+
+        try:
+            getattr(self._vector_store, operation)(*args)
+        except VectorStoreError:
+            pass
 
     def generation_info(self):
         node = self.draft_node
@@ -299,6 +334,8 @@ class Workspace:
                 if type(active) is not bool:
                     raise ValueError("자료 상태가 올바르지 않습니다.")
                 row["active"] = active
+                if not active and row.get("doc_id") and row.get("version"):
+                    self._drop_vectors("delete_scope", row["doc_id"], row["version"])
             self._save()
             return self._public(row)
 
@@ -712,12 +749,20 @@ class Workspace:
                 if self.retrieval_mode == "bm25" or self.embedder is None:
                     self.indexes[cache_key] = BM25Retriever(index_chunks, indexed_scope=indexed_scope)
                 else:
-                    from rag.retrieval.dense import EmbeddingCache
                     from rag.retrieval.hybrid import build_retriever
 
+                    if self.embed_cache_dir is not None:
+                        from rag.retrieval.dense import EmbeddingCache
+
+                        vectors = EmbeddingCache(self.embed_cache_dir)
+                    else:
+                        vectors = self._dense_vector_store()
+                        # 목록에서 빠졌거나 교체된 자료 버전의 벡터를 새 검색기를 만들 때 정리한다.
+                        self._drop_vectors("delete_stale", self._active_scopes()
+                                           | {(demo.doc_id, demo.version) for _, demo in demos})
                     self.indexes[cache_key] = build_retriever(
                         index_chunks, mode=self.retrieval_mode, embedder=self.embedder,
-                        cache=EmbeddingCache(self.embed_cache_dir), reranker=self.reranker,
+                        cache=vectors, reranker=self.reranker,
                         indexed_scope=indexed_scope, rrf_k=self.rrf_k)
                 while len(self.indexes) > 4:
                     self.indexes.popitem(last=False)

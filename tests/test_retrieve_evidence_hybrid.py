@@ -6,7 +6,11 @@ import unittest
 from rag.contracts import DocumentRef, RetrievalRequest, StepDiagnostic
 from rag.nodes.retrieve_evidence import retrieve_evidence
 from rag.retrieval.bm25 import BM25Retriever
+from rag.retrieval.hybrid import build_retriever
+from rag.retrieval.reranker import NoneReranker
 from rag.web.conversation import summarize_searches
+
+from test_dense_retrieval import FakeEmbedder
 
 
 class FakeDenseRetriever:
@@ -83,6 +87,31 @@ class RetrieveEvidenceTests(unittest.TestCase):
             dict(chunk_id="inside", document_key="key", title="문서", pages=[1], rank=1, score=hit["score"])]))
         explicit = retrieve_evidence(self.request, retriever, index_ref="bm25:explicit", top_k=1)
         self.assertEqual(explicit.data.index_refs, {"bm25": "bm25:explicit"})
+
+    def test_dense_and_hybrid_retrieve_document_with_no_bm25_tokens(self):
+        selected = dict(self.chunks[1], search_text="...")
+        chunks = [self.chunks[0], selected]
+        embedder = FakeEmbedder(vectors={"예산": [1, 0], "사업 예산": [0, 1], "...": [1, 0]})
+        scope_without_selected = frozenset({("outside", "v1")})
+        for corpus, indexed_scope in ((chunks, None), (chunks, scope_without_selected),
+                                      ([selected], frozenset()), ([selected], None)):
+            for mode in ("dense", "hybrid"):
+                with self.subTest(mode=mode, indexed_scope=indexed_scope):
+                    retriever = build_retriever(corpus, mode=mode, indexed_scope=indexed_scope,
+                                                embedder=embedder, reranker=NoneReranker())
+                    self.assertEqual(retriever.bm25.skipped_chunk_ids, ["inside"])
+                    result = retrieve_evidence(self.request, retriever, top_k=1)
+                    self.assertEqual(result.status, "success", result.diagnostics)
+                    self.assertEqual([hit.chunk_id for hit in result.data.candidates], ["inside"])
+                    self.assertEqual(result.data.candidates[0].score_metadata["dense_rank"], 1)
+                    self.assertEqual(result.diagnostics[f"{mode}_search"].count, 1)
+
+        for indexed_scope in (None, scope_without_selected):
+            with self.subTest(mode="bm25", indexed_scope=indexed_scope):
+                retriever = build_retriever(chunks, mode="bm25", indexed_scope=indexed_scope)
+                result = retrieve_evidence(self.request, retriever, top_k=1)
+                self.assertEqual(result.status, "error")
+                self.assertEqual(result.diagnostics["validate_retrieval_input"].error_code, "INVALID_INDEX_OR_SCOPE")
 
     def test_hybrid_passes_scope_once_and_keeps_scalar_metadata_and_index_refs(self):
         metadata = dict(bm25_rank=1, bm25_score=0.1, dense_rank=2, dense_score=0.7, rrf_score=0.03,

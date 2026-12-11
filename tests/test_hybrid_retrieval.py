@@ -2,7 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 from threading import Event
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import httpx
 
@@ -100,6 +100,69 @@ class HybridRetrieverTests(unittest.TestCase):
                 self.assertEqual(len(reranker.rerank.call_args.args[1]), expected)
                 self.assertEqual(reranker.rerank.call_args.args[2], top_k)
 
+    def test_default_dense_candidate_bound_preserves_top_five_and_reranker_input(self):
+        query = "grid"
+        chunks = [chunk(str(i), f"{'grid' if i % 3 == 0 else 'circuit'} {i}") for i in range(600)]
+        vectors = {value["search_text"]: [len(chunks) - i, i] for i, value in enumerate(chunks)}
+        vectors[query] = [1, 0]
+        dense = DenseRetriever(chunks, FakeEmbedder(vectors=vectors))
+        bm25 = BM25Retriever(chunks)
+        reranker = Mock(wraps=LexicalReranker())
+        with patch.object(dense, "search_with_diagnostics", wraps=dense.search_with_diagnostics) as search:
+            # Below exact_rrf_limit the default uses the full dense ranking (exact RRF).
+            HybridRetriever(bm25, dense, reranker=reranker).search(query, 5)
+            search.assert_called_once_with(query, top_k=len(chunks), allowed=None)
+            search.reset_mock()
+            bounded_hits = HybridRetriever(bm25, dense, reranker=reranker, exact_rrf_limit=100).search(query, 5)
+            search.assert_called_once_with(query, top_k=200, allowed=None)
+            bounded_shortlist = reranker.rerank.call_args.args[1]
+            search.reset_mock()
+            unbounded_hits = HybridRetriever(
+                bm25, dense, reranker=reranker, candidate_k=len(chunks),
+            ).search(query, 5)
+            search.assert_called_once_with(query, top_k=len(chunks), allowed=None)
+
+        self.assertEqual(len(bounded_hits), 5)
+        self.assertEqual(bounded_hits, unbounded_hits)
+        self.assertEqual(len(bounded_shortlist), 20)
+        self.assertEqual(bounded_shortlist, reranker.rerank.call_args.args[1])
+
+    def test_default_dense_candidate_bound_scales_with_top_k(self):
+        chunks = [chunk("a", "grid")]
+        dense = DenseRetriever(chunks, FakeEmbedder())
+        retriever = HybridRetriever(BM25Retriever(chunks), dense, exact_rrf_limit=0)
+        with patch.object(dense, "search_with_diagnostics", wraps=dense.search_with_diagnostics) as search:
+            retriever.search("grid", 25)
+        search.assert_called_once_with("grid", top_k=250, allowed=None)
+
+    def test_default_uses_exact_dense_ranking_for_scoped_chunk_count(self):
+        chunks = [chunk(str(i), f"grid {i}", document_id="a" if i < 30 else "b") for i in range(50)]
+        dense = DenseRetriever(chunks, FakeEmbedder())
+        retriever = HybridRetriever(BM25Retriever(chunks), dense)
+        with patch.object(dense, "search_with_diagnostics", wraps=dense.search_with_diagnostics) as search:
+            retriever.search("grid", 5, allowed={("a", "v1")})
+        search.assert_called_once_with("grid", top_k=30, allowed={("a", "v1")})
+
+    def test_rank_201_dense_hit_keeps_its_exact_rrf_position(self):
+        # A chunk ranked sixth by BM25 and 201st by dense must keep its dense RRF share by default.
+        query = "grid"
+        chunks = [chunk(f"c{i:03d}", ("grid " * (12 - i) if i < 12 else "noise ") + str(i)) for i in range(260)]
+        order = [f"c{i:03d}" for i in range(12, 212)] + ["c005"] + [f"c{i:03d}" for i in range(12) if i != 5] \
+            + [f"c{i:03d}" for i in range(212, 260)]
+        vectors = {value["search_text"]: [len(order) - order.index(value["chunk_id"]), 1] for value in chunks}
+        vectors[query] = [1, 0]
+        dense = DenseRetriever(chunks, FakeEmbedder(vectors=vectors))
+        bm25 = BM25Retriever(chunks)
+        exact = HybridRetriever(bm25, dense, candidate_k=len(chunks)).search(query, 5)
+        default = HybridRetriever(bm25, dense).search(query, 5)
+        self.assertEqual([hit["chunk_id"] for hit in default], [hit["chunk_id"] for hit in exact])
+
+    def test_candidate_k_must_be_positive_integer(self):
+        bm25 = BM25Retriever([chunk("a", "grid")])
+        for candidate_k in (0, -1, True, 1.5, "5"):
+            with self.subTest(candidate_k=candidate_k), self.assertRaisesRegex(ValueError, "candidate_k"):
+                HybridRetriever(bm25, None, candidate_k=candidate_k)
+
     def test_dense_failures_fall_back_to_bm25_and_keep_reranking(self):
         chunks = [chunk("a", "grid circuit"), chunk("b", "circuit")]
         bm25 = BM25Retriever(chunks)
@@ -134,6 +197,21 @@ class HybridRetrieverTests(unittest.TestCase):
         self.assertEqual(retriever.indexed_scope, scope)
         self.assertEqual(retriever.tokenizer_version, retriever.bm25.tokenizer_version)
         self.assertEqual(retriever.search("grid", 1, allowed=set()), [])
+
+    def test_chunk_union_keeps_bm25_order_and_index_reference(self):
+        chunks = [chunk("dense-first", "...", "dense-doc"), chunk("bm25-first", "grid"),
+                  chunk("dense-last", "!", "dense-doc"), chunk("bm25-last", "circuit")]
+        bm25 = BM25Retriever(chunks, indexed_scope=frozenset({("doc-a", "v1")}))
+        dense = DenseRetriever(chunks, FakeEmbedder())
+        retriever = HybridRetriever(bm25, dense)
+
+        self.assertEqual([value["chunk_id"] for value in retriever.chunks],
+                         ["bm25-first", "bm25-last", "dense-first", "dense-last"])
+        self.assertEqual(retriever.indexed_scope, frozenset({("doc-a", "v1"), ("dense-doc", "v1")}))
+        self.assertEqual(retriever.index_refs()["bm25"], HybridRetriever(bm25, None).index_refs()["bm25"])
+        with patch.object(bm25, "search", wraps=bm25.search) as search:
+            retriever.search("grid")
+        search.assert_called_once_with("grid", top_k=2)
 
     def test_cloud_aliases_fall_back_to_bm25_and_lexical_without_sending_text(self):
         chunks = [chunk("a", "grid circuit"), chunk("b", "circuit")]

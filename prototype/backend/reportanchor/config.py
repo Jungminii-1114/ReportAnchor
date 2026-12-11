@@ -139,6 +139,11 @@ class Settings:
         return self.data_dir / "reportanchor.db"
 
     @property
+    def vector_db_path(self) -> Path:
+        """재생성 가능한 벡터 저장소. 대화 DB(`reportanchor.db`)와 파일·연결·트랜잭션을 공유하지 않는다."""
+        return self.data_dir / "vectors" / "vectors.db"
+
+    @property
     def artifact_dir(self) -> Path:
         return self.data_dir / "artifacts"
 

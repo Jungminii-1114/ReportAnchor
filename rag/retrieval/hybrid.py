@@ -16,6 +16,7 @@ class HybridRetriever:
         self, bm25: BM25Retriever, dense: DenseRetriever | None, *,
         reranker: Reranker | None = None, mode: str = "hybrid", rrf_k: int = 60,
         bm25_weight: float = 1.0, dense_weight: float = 1.0, rerank_top_n: int | None = None,
+        candidate_k: int | None = None, exact_rrf_limit: int = 4096,
     ):
         if mode not in ("hybrid", "dense"):
             raise ValueError(f"지원하지 않는 검색 모드: {mode}")
@@ -23,6 +24,8 @@ class HybridRetriever:
             raise ValueError("rrf_k는 0 이상의 정수여야 합니다.")
         if rerank_top_n is not None and (type(rerank_top_n) is not int or rerank_top_n < 1):
             raise ValueError("rerank_top_n은 1 이상의 정수여야 합니다.")
+        if candidate_k is not None and (type(candidate_k) is not int or candidate_k < 1):
+            raise ValueError("candidate_k는 1 이상의 정수여야 합니다.")
         self.bm25 = bm25
         self.dense = dense
         self.reranker = reranker if reranker is not None else NoneReranker()
@@ -31,15 +34,36 @@ class HybridRetriever:
         self.bm25_weight = bm25_weight
         self.dense_weight = dense_weight
         self.rerank_top_n = rerank_top_n
+        self.candidate_k = candidate_k
+        # Up to this many eligible dense chunks, RRF uses the full dense ranking, so the result equals
+        # exact fusion. Above it, only the top max(top_k * 10, 200) dense hits take part.
+        self.exact_rrf_limit = exact_rrf_limit
         self.chunks = bm25.chunks
         self.indexed_scope = bm25.indexed_scope
         self.tokenizer_version = bm25.tokenizer_version
+        if dense is not None:
+            bm25_ids = {chunk["chunk_id"] for chunk in bm25.chunks}
+            dense_only = [chunk for chunk in dense.chunks if chunk["chunk_id"] not in bm25_ids]
+            if dense_only:
+                self.chunks = bm25.chunks + dense_only
+            if self.indexed_scope is not None:
+                self.indexed_scope = self.indexed_scope.union(_chunk_identity(chunk) for chunk in dense.chunks)
+
+    def _dense_candidate_k(self, top_k, allowed):
+        if self.candidate_k is not None:
+            return self.candidate_k
+        if self.dense is None:
+            return max(top_k * 10, 200)
+        eligible = sum(1 for chunk in self.dense.chunks if allowed is None or _chunk_identity(chunk) in allowed)
+        if eligible <= self.exact_rrf_limit:
+            return max(1, eligible)
+        return max(top_k * 10, 200)
 
     def _bm25_hits(self, question, allowed):
-        if not self.chunks or (allowed is not None and not allowed):
+        if not self.bm25.chunks or (allowed is not None and not allowed):
             return {}
         hits = {}
-        for hit in self.bm25.search(question, top_k=len(self.chunks)):
+        for hit in self.bm25.search(question, top_k=len(self.bm25.chunks)):
             if allowed is None or _chunk_identity(hit["chunk"]) in allowed:
                 hit["rank"] = len(hits) + 1
                 hit["score_metadata"] = {"bm25_rank": hit["rank"], "bm25_score": hit["score"]}
@@ -70,6 +94,7 @@ class HybridRetriever:
     def search_with_diagnostics(self, question, top_k=5, *, allowed=None) -> tuple[list[dict], dict]:
         if type(top_k) is not int or top_k < 1:
             raise ValueError("top_k는 1 이상의 정수여야 합니다.")
+        candidate_k = self._dense_candidate_k(top_k, allowed)
         rerank_top_n = self.rerank_top_n if self.rerank_top_n is not None else max(top_k * 4, 20)
         bm25_hits = self._bm25_hits(question, allowed)
         mode = self.mode
@@ -79,7 +104,7 @@ class HybridRetriever:
             if self.dense is None:
                 raise EmbeddingError("밀집 검색기가 설정되지 않았습니다.")
             dense_results, dense_diagnostics = self.dense.search_with_diagnostics(
-                question, top_k=max(1, len(self.dense.chunks)), allowed=allowed,
+                question, top_k=candidate_k, allowed=allowed,
             )
             dense_hits = {hit["chunk_id"]: hit for hit in dense_results}
             dense_refs = dense_diagnostics["index_refs"]
@@ -123,11 +148,11 @@ class HybridRetriever:
     @cached_property
     def _bm25_ref(self):
         index = self.bm25.index
-        snapshot = dict(chunks=self.chunks, tokenizer=self.tokenizer_version,
+        snapshot = dict(chunks=self.bm25.chunks, tokenizer=self.tokenizer_version,
                         k1=getattr(index, "k1", None), b=getattr(index, "b", None),
                         epsilon=getattr(index, "epsilon", None))
-        if self.indexed_scope is not None:
-            snapshot["indexed_scope"] = sorted(self.indexed_scope)
+        if self.bm25.indexed_scope is not None:
+            snapshot["indexed_scope"] = sorted(self.bm25.indexed_scope)
         digest = hashlib.sha256(json.dumps(snapshot, ensure_ascii=False, sort_keys=True,
                                            allow_nan=False).encode()).hexdigest()
         return f"bm25-runtime-sha256:{digest}"
@@ -149,9 +174,18 @@ def build_retriever(
 ) -> BM25Retriever | HybridRetriever:
     if mode not in ("bm25", "dense", "hybrid"):
         raise ValueError(f"지원하지 않는 검색 모드: {mode}")
-    bm25 = BM25Retriever(chunks, indexed_scope=indexed_scope)
     if mode == "bm25":
-        return bm25
+        return BM25Retriever(chunks, indexed_scope=indexed_scope)
+    try:
+        bm25 = BM25Retriever(chunks, indexed_scope=indexed_scope)
+    except ValueError:
+        if indexed_scope is not None:
+            raise
+        # No chunk has BM25 tokens; dense search can still use non-blank text.
+        indexed_scope = frozenset(_chunk_identity(chunk) for chunk in chunks if str(chunk.get("search_text", "")).strip())
+        if not indexed_scope:
+            raise
+        bm25 = BM25Retriever(chunks, indexed_scope=indexed_scope)
     if embedder is None:
         embedder = OllamaEmbeddingClient()
     dense = DenseRetriever(chunks, embedder, cache=cache, indexed_scope=indexed_scope)

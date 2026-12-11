@@ -1,4 +1,5 @@
 from pathlib import Path
+import json
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -8,6 +9,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from rag.retrieval.bm25 import BM25Retriever
+from rag.retrieval.vector_store import SqliteVecStore, VectorIdentity
 from rag.web.workspace import Workspace
 from scripts.run_rag_demo import Demo
 from test_retrieve_evidence_hybrid import FakeHybridRetriever
@@ -38,7 +40,7 @@ class WorkspaceRetrievalModeTests(unittest.TestCase):
         self.addCleanup(workspace.close)
         return workspace
 
-    def test_hybrid_builds_and_reuses_retriever_with_library_embedding_cache(self):
+    def test_hybrid_builds_and_reuses_retriever_with_default_sqlite_vec_store(self):
         embedder = FakeEmbedder()
         reranker = object()
         workspace = self.workspace(retrieval_mode="hybrid", embedder=embedder, reranker=reranker, rrf_k=30)
@@ -64,8 +66,9 @@ class WorkspaceRetrievalModeTests(unittest.TestCase):
         self.assertIs(arguments["reranker"], reranker)
         self.assertEqual(arguments["rrf_k"], 30)
         self.assertEqual(arguments["indexed_scope"], frozenset({(self.seed.doc_id, self.seed.version)}))
-        self.assertEqual(arguments["cache"].directory, workspace.directory / "embeddings")
-        self.assertTrue(arguments["cache"].directory.is_dir())
+        self.assertIsInstance(arguments["cache"], SqliteVecStore)
+        self.assertEqual(arguments["cache"].path, workspace.directory / "vectors" / "vectors.db")
+        self.assertFalse((workspace.directory / "embeddings").exists())
         self.assertEqual(report["retrieval"]["data"]["strategy_version"], "hybrid-rrf-v1")
         self.assertEqual(report["evidence_report"]["candidates"][0]["score"], 0.8)
 
@@ -109,6 +112,71 @@ class WorkspaceRetrievalModeTests(unittest.TestCase):
                     report = workspace.search("사업비", 1, ids)
                     self.assertIs(type(retriever), BM25Retriever)
                     self.assertEqual(report["retrieval"]["data"]["strategy_version"], "bm25-baseline-v1")
+
+    def test_dense_workspace_stores_vectors_and_archive_removes_them(self):
+        embedder = FakeEmbedder()
+        workspace = self.workspace(retrieval_mode="dense", embedder=embedder)
+        ids = [workspace.seed_key]
+        report = workspace.search("사업비", 1, ids)
+        self.assertEqual(report["retrieval"]["diagnostics"]["dense_search"]["status"], "success")
+        store = workspace._vector_store
+        self.assertEqual(store.path, workspace.directory / "vectors" / "vectors.db")
+        identity = VectorIdentity(embedder.model, None, ())
+        scope = (self.seed.doc_id, self.seed.version)
+        self.assertTrue(store.known_rows(*scope, identity, 1))
+        workspace.update_document(workspace.seed_key, active=False)
+        self.assertEqual(store.known_rows(*scope, identity, 1), set())
+
+    def test_archive_after_restart_removes_vectors_before_any_query(self):
+        embedder = FakeEmbedder()
+        first = self.workspace(retrieval_mode="dense", embedder=embedder)
+        first.search("사업비", 1, [first.seed_key])
+        first.close()
+        restarted = self.workspace(retrieval_mode="dense", embedder=embedder)
+        restarted.update_document(restarted.seed_key, active=False)
+        store = SqliteVecStore(restarted.directory / "vectors" / "vectors.db")
+        self.assertEqual(store.known_rows(self.seed.doc_id, self.seed.version, VectorIdentity("fake", None, ()), 1), set())
+
+    def seed_copy(self, name, version="v1", search_text=None):
+        directory = self.root / name
+        directory.mkdir()
+        fixture(directory)
+        for file_name in ("chunks.jsonl", "blocks.jsonl"):
+            row = json.loads((directory / file_name).read_text(encoding="utf-8"))
+            row["version_sha256"] = version
+            if search_text is not None and file_name == "chunks.jsonl":
+                row["search_text"] = search_text
+            (directory / file_name).write_text(json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
+        return Demo(directory / "chunks.jsonl", directory / "blocks.jsonl", None)
+
+    def test_replaced_seed_version_vectors_are_removed(self):
+        embedder = FakeEmbedder()
+        first = self.workspace(retrieval_mode="dense", embedder=embedder)
+        first.search("사업비", 1, [first.seed_key])
+        first.close()
+        replacement = self.seed_copy("replacement", version="v2")
+        workspace = Workspace(self.root / "library", Demo, seed=replacement, retrieval_mode="dense", embedder=embedder)
+        self.addCleanup(workspace.close)
+        workspace.search("사업비", 1, [workspace.seed_key])
+        identity = VectorIdentity("fake", None, ())
+        store = workspace._vector_store
+        self.assertEqual(store.known_rows("seed", "v1", identity, 1), set())
+        self.assertTrue(store.known_rows("seed", "v2", identity, 1))
+
+    def test_seed_without_bm25_tokens_loads_and_dense_search_finds_it(self):
+        seed = self.seed_copy("tokenless", search_text="...")
+        self.assertEqual(seed.retriever.chunks, [])
+        workspace = Workspace(self.root / "library", Demo, seed=seed, retrieval_mode="dense", embedder=FakeEmbedder())
+        self.addCleanup(workspace.close)
+        report = workspace.search("사업비", 1, [workspace.seed_key])
+        self.assertEqual(report["retrieval"]["diagnostics"]["dense_search"]["status"], "success")
+
+    def test_explicit_vector_db_path_is_used(self):
+        path = self.root / "data" / "vectors" / "vectors.db"
+        workspace = self.workspace(retrieval_mode="dense", embedder=FakeEmbedder(), vector_db_path=path)
+        workspace.search("사업비", 1, [workspace.seed_key])
+        self.assertTrue(path.exists())
+        self.assertFalse((workspace.directory / "vectors").exists())
 
     def test_rejects_unknown_retrieval_mode(self):
         with self.assertRaisesRegex(ValueError, "검색 모드"):

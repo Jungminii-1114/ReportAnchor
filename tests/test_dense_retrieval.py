@@ -311,7 +311,7 @@ class LocalOnlyTests(unittest.TestCase):
 
     def test_public_hosts_rejected_even_with_opt_in(self):
         public_ip = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("203.0.114.1", 443))
-        with patch("rag.retrieval.dense.socket.getaddrinfo", return_value=[public_ip]):
+        with patch("rag.retrieval._ollama_local.socket.getaddrinfo", return_value=[public_ip]):
             for url in ("https://ollama.com", "https://api.ollama.com", "https://example.com", "http://8.8.8.8"):
                 for allow_nonlocal in (False, True):
                     with self.subTest(url=url, allow_nonlocal=allow_nonlocal), self.assertRaises(LocalOnlyError):
@@ -319,7 +319,7 @@ class LocalOnlyTests(unittest.TestCase):
 
     def test_private_hosts_require_opt_in_and_private_dns_answers(self):
         private_ip = (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.0.0.5", 11434))
-        with patch("rag.retrieval.dense.socket.getaddrinfo", return_value=[private_ip]) as resolve:
+        with patch("rag.retrieval._ollama_local.socket.getaddrinfo", return_value=[private_ip]) as resolve:
             for url in ("http://192.168.1.23:11434", "http://ollama.internal:11434"):
                 with self.subTest(url=url):
                     with self.assertRaises(LocalOnlyError):
@@ -347,7 +347,7 @@ class LocalOnlyTests(unittest.TestCase):
                 return local_model_metadata(request.url.path)
             return httpx.Response(200, json={"embeddings": [[3, 4]]})
 
-        with patch("rag.retrieval.dense.socket.getaddrinfo", return_value=[private_ip]) as resolve:
+        with patch("rag.retrieval._ollama_local.socket.getaddrinfo", return_value=[private_ip]) as resolve:
             client = OllamaEmbeddingClient("https://ollama.internal", allow_nonlocal=True,
                                            transport=httpx.MockTransport(respond))
             client.embed(["text"])

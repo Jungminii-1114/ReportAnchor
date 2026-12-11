@@ -56,6 +56,12 @@ def test_hybrid_settings_build_workspace_retriever_with_configured_embedder_and_
         assert retriever.mode == "hybrid" and retriever.dense.embed_model == settings.embed_model
         assert retriever.reranker.mode == settings.reranker_mode
         assert embedder.calls
+        # 벡터는 대화 DB와 분리된 data_dir/vectors/vectors.db에 저장된다.
+        assert settings.vector_db_path == tmp_path / "vectors" / "vectors.db"
+        assert workspace.vector_db_path == settings.vector_db_path
+        assert settings.vector_db_path.exists() and settings.db_path.exists()
+        assert settings.vector_db_path != settings.db_path
+        assert not (workspace.directory / "embeddings").exists()
 
     constructor.assert_called_once_with(base_url=settings.embed_base_url, model=settings.embed_model,
                                         timeout=settings.embed_timeout, allow_nonlocal=settings.embed_allow_nonlocal)

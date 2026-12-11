@@ -287,7 +287,8 @@ class RagAdapter:
                                    ingest_timeout=settings.ingest_timeout,
                                    private_sink=self._capture, allow_cloud_comparison=settings.allow_cloud,
                                    retrieval_mode=retrieval_mode, embedder=embedder, reranker=reranker,
-                                   job_listener=self._engine_job_updated)
+                                   job_listener=self._engine_job_updated,
+                                   vector_db_path=settings.vector_db_path)
         self.pool = ThreadPoolExecutor(max_workers=settings.query_workers, thread_name_prefix="query")
         self.lock = threading.Lock()
         self.submission_lock = threading.Lock()  # 질의 접수와 모델 변경(409)을 직렬화한다

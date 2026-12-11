@@ -20,7 +20,9 @@ rag/
 │   ├── README.md           이 문서
 │   ├── tokenizer.py        문자열 정규화·Kiwi 토큰화
 │   ├── bm25.py             청크 로딩·BM25 인덱스·검색
-│   ├── dense.py            임베딩·문서별 캐시·코사인 검색
+│   ├── _ollama_local.py    로컬 Ollama 주소·모델 확인(임베딩과 재정렬 공용)
+│   ├── dense.py            임베딩·코사인 검색·`.npy` 호환 캐시
+│   ├── vector_store.py     sqlite-vec 벡터 저장소(재생성 가능)
 │   ├── hybrid.py           BM25·Dense 순위 결합
 │   └── reranker.py         검색 후보 재정렬
 └── nodes/                  업무별 Small Node
@@ -125,11 +127,15 @@ flowchart TD
 
 임베딩과 `ollama` 재정렬은 본문을 보내기 전에 `/api/show`로 모델이 로컬인지 확인하고 모델 식별자를 기록한다. 클라우드 태그나 원격 모델 메타데이터가 있거나 확인에 실패하면 본문을 보내지 않는다. `/api/embed`와 `/api/chat`의 응답을 받을 때마다 로컬 여부와 모델 식별자를 다시 확인한다. 모델이 바뀌었거나 확인할 수 없으면 응답을 버리고 `LocalOnlyError`를 발생시킨다. 이 재확인은 모델 별칭 변경에 따른 위험을 줄인다. 모델 확인과 본문 전송 사이에 별칭이 바뀌는 경쟁 조건은 클라이언트에서 제거할 수 없다.
 
-`EmbeddingCache`는 문서·버전·모델 이름·모델 식별자·`search_text` 해시로 벡터를 재사용한다. Ollama 모델 식별자는 `/api/tags`에서 이름이 일치하는 모델의 다이제스트를 우선 사용하고, 다이제스트를 확인할 수 없으면 `/api/show`의 모델 가중치 관련 정보를 해시한다. 같은 태그의 모델이 바뀌면 메모리와 디스크의 벡터를 다시 계산하고 `DenseRetriever.index_refs()`에 새 식별자를 반영한다. 검색 중 모델이 바뀌면 해당 Dense 검색을 중단한다.
+웹 앱과 데몬의 기본 벡터 저장소는 `SqliteVecStore`(`vector_store.py`)다. 데몬은 `data_dir/vectors/vectors.db`를 쓰고, `Workspace`에 경로를 넘기지 않으면 자료함 안의 `vectors/vectors.db`를 쓴다. 이 파일은 대화 DB `data_dir/reportanchor.db`와 파일·연결·트랜잭션을 공유하지 않는다. 벡터 저장소에는 문서 ID, 버전, `chunk_id`, 본문 해시, 모델 이름, 모델 식별자, 임베딩 설정(`max_chars`, `window_overlap`, 풀링 방식)과 벡터만 둔다. 쪽, 원문 범위, 좌표, 인용은 청크와 블록 원본에서 가져온다. `vectors.db`를 지워도 대화 기록은 그대로이며, 다음 Dense·Hybrid 검색에서 청크로부터 다시 만든다.
+
+`SqliteVecStore`는 sqlite-vec `vec0` 표(`distance_metric=cosine`, 차원별 표)에 (문서, 버전, 식별 키, 차원)마다 파티션 키를 둔다. 검색은 허용된 (문서, 버전)마다 파티션 안에서 KNN을 실행하고 점수, 문서, 버전, `chunk_id` 순으로 합친다. 검색기의 청크 집합과 저장된 행이 다르면 제외할 행 수만큼 k를 늘려, 범위 밖이나 제외된 청크가 범위 안 결과를 밀어내지 않는다. k번째 점수와 같은 동점 행은 모두 가져온 뒤 `chunk_id`로 정렬하므로 결과가 저장 순서에 따라 바뀌지 않는다. 다른 쓰기 작업 때문에 결과 수가 모자라면 저장소를 한 번 다시 맞춘 뒤 검색하고, 그래도 모자라면 Dense 실패로 처리한다. sqlite-vec 0.1.9의 KNN 상한(k 4096)을 넘으면 해당 파티션을 NumPy로 정확히 계산한다. 쓰기는 WAL, `busy_timeout=30000`, `BEGIN IMMEDIATE` 트랜잭션으로 처리하고 작업마다 연결을 연다. 모델, 다이제스트, 임베딩 설정, 차원이 바뀌면 해당 문서 버전의 이전 행을 같은 트랜잭션에서 지운다. 자료를 목록에서 빼면 그 버전의 벡터를 지우고, 새 검색기를 만들 때 목록에 없는 버전의 벡터를 정리한다. sqlite-vec를 불러오지 못하거나 저장소를 쓸 수 없으면 Dense 검색이 실패한 것으로 보고 BM25로 전환하며 `dense_fallback_reason`에 이유를 남긴다.
+
+`EmbeddingCache`(`.npy`)는 호출자가 캐시 경로를 넘길 때만 쓰는 호환 경로다. 문서·버전·모델 이름·모델 식별자·임베딩 설정·`search_text` 해시로 벡터를 재사용한다. Ollama 모델 식별자는 `/api/tags`에서 이름이 일치하는 모델의 다이제스트를 우선 사용하고, 다이제스트를 확인할 수 없으면 `/api/show`의 모델 가중치 관련 정보를 해시한다. 같은 태그의 모델이 바뀌면 메모리와 디스크의 벡터를 다시 계산하고 `DenseRetriever.index_refs()`에 새 식별자를 반영한다. 검색 중 모델이 바뀌면 해당 Dense 검색을 중단한다.
 
 같은 프로세스에서 한 문서의 캐시에 여러 검색기가 접근하면 변경 사항을 순서대로 병합하고 임시 파일을 완성한 뒤 교체한다. 이전 형식의 캐시는 첫 사용 시 다시 만든다.
 
-`build_retriever()`의 기본 검색 모드는 `bm25`다. `hybrid`는 BM25와 Dense 순위를 RRF로 결합하고, `dense`는 Dense 순위에서 후보를 고른다. 두 모드 모두 Dense 요청이 실패하면 BM25 후보를 재정렬하고 진단 정보에 `dense_fallback_reason`을 기록한다. 검색 진단의 `index_refs`에는 점수 계산에 사용한 Dense 벡터의 색인 참조가 포함된다. N-01은 이 참조를 `RetrievalCandidates.index_refs`에 기록한다.
+`build_retriever()`의 기본 검색 모드는 `bm25`다. `hybrid`는 BM25와 Dense 순위를 RRF로 결합한다. Dense 후보 수는 `candidate_k`로 정할 수 있다. 지정하지 않으면 허용 범위의 Dense 청크가 `exact_rrf_limit`(기본 4096)개 이하일 때 전체 Dense 순위를 써서 결합 결과가 전체 계산과 같고, 그보다 많을 때만 `max(top_k * 10, 200)`개로 제한한다. `dense`는 Dense 순위에서 후보를 고른다. 두 모드 모두 Dense 요청이 실패하면 BM25 후보를 재정렬하고 진단 정보에 `dense_fallback_reason`을 기록한다. 검색 진단의 `index_refs`에는 점수 계산에 사용한 Dense 벡터의 색인 참조가 포함된다. N-01은 이 참조를 `RetrievalCandidates.index_refs`에 기록한다.
 
 기본 재정렬 모드 `lexical`은 Kiwi 토큰 일치, 구문, 숫자·단위, 표 머리글을 사용한다. `none`은 기존 순서를 유지한다. `ollama`는 로컬 모델의 JSON 점수를 사용한다. 요청 전 모델 확인 실패, HTTP 요청 실패, 잘못된 점수 응답에는 `lexical`을 적용한다. `cross_encoder`는 선택 설치한 `sentence_transformers`와 로컬 모델을 사용하며 모델을 불러올 수 없으면 `lexical`을 적용한다.
 

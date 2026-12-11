@@ -11,7 +11,7 @@ from typing import Protocol
 
 import httpx
 
-from .dense import (
+from ._ollama_local import (
     LocalOnlyError, _check_local_model, _local_ollama_model_identity, _ollama_request,
     _recheck_ollama_model, check_embedding_url,
 )
