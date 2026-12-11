@@ -43,6 +43,11 @@ class ComparisonState(TypedDict, total=False):
     result: ComparisonResult
 
 
+def search_text(year: int, metric: str) -> str:
+    """Korean reports often write the year as ’24년, so search both forms of the same year."""
+    return f"{year}년 ’{year % 100:02d}년 {metric}"
+
+
 def _failed(state, node, code):
     return {"errors": [*state["errors"], WorkflowError(node, code, False)]}
 
@@ -121,7 +126,7 @@ class ComparativeAnalysisWorkflow:
     def _retrieve(self, state):
         task, target = state["task"], self._target(state)
         scope = [DocumentRef(target.document_id, target.document_version)]
-        query = f"{target.period.value}년 {state['n07'].data.spec.metric}"
+        query = search_text(target.period.value, state["n07"].data.spec.metric)
         # Questions asking for printed changes need both operands and the separate annotation.
         top_k = max(self.top_k, 3) if re.search(r"원문에.*(?:표시|기재|적혀)", task.question) else self.top_k
         result = _checked(retrieve_evidence(RetrievalRequest(task.request_ref, query, scope,

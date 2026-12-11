@@ -294,6 +294,10 @@ def _attributes(fields):
     return nature, scope, basis
 
 
+# A single change arrow on one source line: "’24년 32,750백만원 ➡ ’25년 35,997백만원".
+_TRANSITION = re.compile(r"➡|→|⇒|->")
+
+
 def _record(target, token, value_line, period_line, year_match, metric_line, unit, unit_line,
             qualifier_lines, fields, notes, uncertainty=(), period_context="", numbered_notes=None,
             reviewed_scope=None, *, exact_cell=False, table_row=False):
@@ -341,6 +345,9 @@ def _record(target, token, value_line, period_line, year_match, metric_line, uni
             anchors["unit"] = unit_line.anchor()
     if sign_anchor:
         anchors["sign"] = sign_anchor
+    arrows = list(_TRANSITION.finditer(value_line.text))
+    if len(arrows) == 1 and period_line == value_line:
+        anchors["transition"] = value_line.anchor(*arrows[0].span())
     if nature != "unconfirmed":
         line = next((line for line in qualifier_lines if _nature(line.text) == nature), None)
         if line is not None:
@@ -914,6 +921,34 @@ def same_table_row(a, b):
             and _where(period_a) != _where(period_b) and _where(period_a)[:2] == _where(period_b)[:2])
 
 
+def same_change_line(a, b):
+    """두 값이 한 원문 줄의 화살표 한 개 양쪽에서, 같은 항목 머리 아래 각자의 연도와 함께 읽혔는지.
+
+    "’24년 A ➡ ’25년 B"는 한 항목의 두 시점을 한 문장으로 적은 것이라, 같은 표 같은 행처럼
+    예산 종류·집계 범위를 공유한다. 화살표가 둘 이상이거나 연도·값이 같은 쪽에 있으면 적용하지 않는다.
+    """
+    if not (a.raw_unit and a.raw_unit == b.raw_unit):
+        return False
+    try:
+        arrow_a, arrow_b = a.anchors["transition"], b.anchors["transition"]
+        metric_a, metric_b = a.anchors["metric"], b.anchors["metric"]
+        anchors = [(x.anchors["period"], x.anchors["value"]) for x in (a, b)]
+    except KeyError:
+        return False
+    if arrow_a.block_id is None or _where(arrow_a) != _where(arrow_b) or _where(metric_a) != _where(metric_b):
+        return False
+    if any(anchor.block_id != arrow_a.block_id for pair in anchors for anchor in pair):
+        return False
+    arrow = arrow_a.source_start
+    sides = []
+    for period, value in anchors:
+        before = (period.source_end <= arrow, value.source_end <= arrow)
+        if before[0] != before[1]:
+            return False
+        sides.append(before[0])
+    return sides[0] != sides[1]
+
+
 def _judge(spec, records, uncertain, notes=None):
     mismatch = []
     ids = [x.target_id for x in records]
@@ -923,15 +958,16 @@ def _judge(spec, records, uncertain, notes=None):
         # 이슈 #59: 같은 표 같은 행의 두 연도 칸은 표가 정한 같은 기준(예산 종류·집계 범위)을 공유한다.
         # 두 칸 모두 그 기준이 적혀 있지 않을 때만 '같음'으로 보고, 한쪽이라도 적혀 있으면 기존 규칙을 따른다.
         row = same_table_row(a, b)
+        line = not row and same_change_line(a, b)
         for dimension, code, relation in (
             ("value_nature", "VALUE_NATURE_MISMATCH", _nature_relation(a.value_nature, b.value_nature)),
             ("aggregation_scope", "SCOPE_MISMATCH", _scope_relation(a.aggregation_scope, b.aggregation_scope)),
             ("period", "PERIOD_BASIS_MISMATCH", _period_relation(a.period_basis, b.period_basis)),
         ):
-            if (relation == "unknown" and row and dimension != "period"
+            if (relation == "unknown" and (row or line) and dimension != "period"
                     and getattr(a, dimension) == getattr(b, dimension) == "unconfirmed"):
                 if notes is not None:
-                    notes.append(ComparisonIssue(dimension, "SAME_TABLE_ROW_BASIS", ids))
+                    notes.append(ComparisonIssue(dimension, "SAME_TABLE_ROW_BASIS" if row else "SAME_CHANGE_LINE_BASIS", ids))
                 continue
             if relation == "unknown":
                 uncertain.append(ComparisonIssue(dimension, dimension.upper() + "_UNKNOWN", ids))

@@ -14,7 +14,7 @@ from rag.nodes.check_comparability import CheckComparabilityNode
 from rag.nodes.define_comparison import DefineComparisonNode
 from rag.nodes.get_source_context import build_chunk_lookup, load_block_lookup
 from rag.retrieval.bm25 import BM25Retriever, load_chunks
-from rag.workflows.comparative_analysis import ComparativeAnalysisWorkflow
+from rag.workflows.comparative_analysis import ComparativeAnalysisWorkflow, search_text
 import test_get_source_context as source_context_test
 from test_get_source_context import block, chunk
 
@@ -780,3 +780,54 @@ class PickPromptTests(unittest.TestCase):
         prompt = llm.system_prompts["comparability"]
         self.assertIn('{"targets": [{"target_id"', prompt)
         self.assertIn("raw_value_text", prompt)
+
+
+def sourced(target, text, block="p112-b1"):
+    """Evidence whose whole text is one PDF block, so anchors carry block offsets."""
+    locator = {"pdf_page": 112}
+    span = ContextSpan(block, 0, len(text), 0, locator, len(text))
+    item = EvidenceItem(f"chunk-{block}", target.document_id, target.document_version, 1, text, [], False, [span])
+    return TargetBundle(target.target_id, "retrieved", EvidenceBundle("test", [item], "comparison-context-v1"))
+
+
+def check_sourced(text, other=None):
+    definition = spec().data.spec
+    t1, t2 = definition.targets
+    node = CheckComparabilityNode(Client(), prefer_anchored_values=True)
+    second = sourced(t2, other, "p113-b1") if other else sourced(t2, text)
+    return node.run("test", definition, [sourced(t1, text), second])
+
+
+class ChangeLineTests(unittest.TestCase):
+    """A ’24년 A ➡ ’25년 B line states one item at two times and shares its basis, like one table row.
+
+    The layout follows the KISTEP budget page: the item name alone on one line, the change line below it.
+    """
+
+    def test_one_arrow_line_under_one_heading_is_comparable(self):
+        line = "경상운영비\n❍’24년 4,532백만원 ➡ ’25년 4,566백만원(+34백만원, +0.8% 증)"
+        result = check_sourced(line)
+        self.assertIsNone(result.outcome)
+        self.assertEqual([x.parsed_decimal_str for x in result.data.target_extractions], ["4532", "4566"])
+        self.assertEqual({n.code for n in result.data.basis_notes}, {"SAME_CHANGE_LINE_BASIS"})
+        built = BuildComparisonNode().run("test", spec().data.spec, result)
+        self.assertEqual(built.data.calculations[0].exact_decimal_str, "34")
+
+    def test_stated_different_natures_on_the_line_are_still_not_comparable(self):
+        line = "경상운영비\n❍’24년 결산 4,532백만원 ➡ ’25년 추경 4,566백만원"
+        self.assertEqual(check_sourced(line).outcome, "not_comparable")
+
+    def test_two_arrows_or_separate_lines_keep_the_hold(self):
+        chained = "경상운영비\n❍’24년 4,532백만원 ➡ ’25년 4,566백만원 ➡ ’26년 4,600백만원"
+        self.assertEqual(check_sourced(chained).outcome, "insufficient_evidence")
+        separate = "경상운영비\n❍’24년 4,532백만원\n❍’25년 4,566백만원"
+        self.assertEqual(check_sourced(separate).outcome, "insufficient_evidence")
+
+    def test_values_from_different_sources_keep_the_hold(self):
+        first = "경상운영비\n❍’24년 4,532백만원 ➡ ’25년 4,566백만원"
+        second = "경상운영비\n❍’24년 4,532백만원 ➡ ’25년 4,566백만원"
+        self.assertEqual(check_sourced(first, second).outcome, "insufficient_evidence")
+
+    def test_search_text_includes_the_two_digit_year_form(self):
+        self.assertEqual(search_text(2024, "연구직접비"), "2024년 ’24년 연구직접비")
+        self.assertEqual(search_text(2005, "인건비"), "2005년 ’05년 인건비")
