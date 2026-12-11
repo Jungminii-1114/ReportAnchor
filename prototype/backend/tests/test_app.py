@@ -505,14 +505,21 @@ def test_n10_unsupported_request_blocked_before_execution(env):
 
 
 def test_n10_bad_model_output_is_fail_closed_error(env):
-    cases = ("분류할 수 없습니다", {"route": "T-09", "chat_reply": None},
-             {"route": "general_chat", "chat_reply": None, "reason": "인사"})
+    cases = ("분류할 수 없습니다", {"route": "T-09", "chat_reply": None})
     for n, reply in enumerate(cases):
         review, calls, art = n10_case(env, reply, "안녕하세요", [env["doc_id"]], f"req_n10_bad_{n}")
         assert len(calls) == 1 and node_ids(art) == ["N-10", "N-11"]  # 검색·초안 미실행
         assert art["nodes"][0]["status"] == "error" and art["n10"] is None
         assert review["thread_status"] == "error" and review["sources"] == [] and review["error_message"]
         assert "분류할 수 없습니다" not in json.dumps(review, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("chat_reply", [None, " "])
+def test_n10_general_chat_without_a_reply_uses_a_fixed_reply(env, chat_reply):
+    reply = {"route": "general_chat", "chat_reply": chat_reply, "reason": "인사"}
+    review, calls, art = n10_case(env, reply, "안녕하세요", [], f"req_n10_no_reply_{chat_reply is None}")
+    assert len(calls) == 1 and review["route"] == "general_chat" and review["thread_status"] == "complete"
+    assert review["summary_text"] == "문서에 대해 궁금한 점을 물어보세요." and review["sources"] == []
 
 
 def test_n10_general_chat_with_documents(env):
