@@ -1,6 +1,6 @@
 """FastAPI 앱: 127.0.0.1 전용 REST API + (있으면) frontend/dist 정적 SPA 서빙.
 
-문서·검색·PDF·질의 실행은 `rag_adapter.RagAdapter`(루트 `rag` Workspace)가 맡고, 앱 SQLite는 모델 설정만 보관한다.
+`rag_adapter.RagAdapter`가 문서·검색·PDF·질의 실행을 맡는다. SQLite는 설정과 대화, 완료된 질의 잡을 보관한다.
 """
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ import json
 import re
 import uuid
 from contextlib import asynccontextmanager
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 import httpx
@@ -28,14 +28,27 @@ from .rag_adapter import (MAX_ENGINE_TOP_K, RagAdapter, chunk_bboxes, chunk_deta
 from .credentials import CredentialError
 from .store import Store
 
+from rag.web.compaction import build_active_context
+
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 _SAFE_NAME_RE = re.compile(r"[\x00-\x1f<>:\"|?*]")
+SESSION_NOT_FOUND = "대화 세션을 찾을 수 없습니다."
 
 
 # ---------------------------------------------------------------- 요청 모델
 class DocumentPatch(BaseModel):
     title: str | None = Field(default=None, max_length=120)
     active: bool | None = None
+
+
+class SessionCreate(BaseModel):
+    title: str | None = Field(default=None, max_length=120)
+    document_ids: list[Annotated[str, Field(min_length=1, max_length=64)]] = Field(default_factory=list, max_length=20)
+
+
+class SessionPatch(BaseModel):
+    title: str | None = Field(default=None, max_length=120)
+    status: Literal["active", "archived"] | None = None
 
 
 class ModelRequest(BaseModel):
@@ -80,6 +93,7 @@ class QueryRequest(BaseModel):
     conversation_history: list[HistoryTurn] = Field(default_factory=list, max_length=50)
     comparison_context: ComparisonContext | None = None
     previous_job_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    session_id: str | None = Field(default=None, pattern=r"^s_[a-f0-9]{24}$")
 
 
 # ---------------------------------------------------------------- 앱 상태
@@ -152,8 +166,11 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
     @app.get("/api/health")
     def health() -> dict[str, Any]:
         d = state.models.describe()
-        return {"ok": True, "version": VERSION, "ollama_mode": d["provider"], "model": d["model"],
-                "model_configured": d["enabled"]}
+        result = {"ok": True, "version": VERSION, "ollama_mode": d["provider"], "model": d["model"],
+                  "model_configured": d["enabled"]}
+        if rag.retrieval_fallback_reason:
+            result.update(retrieval_mode=rag.workspace.retrieval_mode, retrieval_fallback_reason=rag.retrieval_fallback_reason)
+        return result
 
     @app.get("/api/models")
     def model_choices(provider: Literal["local", "cloud"] = "local",
@@ -371,16 +388,64 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
             raise HTTPException(404, "청크를 찾을 수 없습니다.")
         return chunk_detail(demo, chunk, document_id)
 
+    # ------------------------------------------------------------ 대화 세션
+    sessions = state.store.sessions
+
+    def _session_or_404(session_id: str) -> dict[str, Any]:
+        session = sessions.get_session(session_id)
+        if session is None:
+            raise HTTPException(404, SESSION_NOT_FOUND)
+        return session
+
+    @app.get("/api/sessions")
+    def list_sessions() -> dict[str, Any]:
+        return {"sessions": sessions.list_sessions()}
+
+    @app.post("/api/sessions", status_code=201)
+    def create_session(body: SessionCreate) -> dict[str, Any]:
+        return sessions.create_session(title=body.title, active_document_ids=list(dict.fromkeys(body.document_ids)),
+                                       context_limit_tokens=settings.context_limit_tokens,
+                                       buffer_ratio=settings.context_buffer_ratio)
+
+    @app.get("/api/sessions/{session_id}")
+    def session_detail(session_id: str) -> dict[str, Any]:
+        session = _session_or_404(session_id)
+        active = build_active_context(sessions, session_id)
+        budget = {key: active[key] for key in ("active_tokens", "threshold_tokens", "context_limit_tokens",
+                                               "buffer_ratio", "needs_compaction")}
+        if active["handoff_over_budget"]:
+            budget.update({key: active[key] for key in ("handoff_over_budget", "handoff_tokens", "handoff_budget")})
+        return {"session": session, "turns": sessions.list_turns(session_id), "compaction": active["compaction"],
+                "compaction_count": active["compaction_count"], "budget": budget,
+                "checkpoints": sessions.list_checkpoints(session_id=session_id)}
+
+    @app.patch("/api/sessions/{session_id}")
+    def update_session(session_id: str, body: SessionPatch) -> dict[str, Any]:
+        session = sessions.update_session(session_id, title=body.title, status=body.status)
+        if session is None:
+            raise HTTPException(404, SESSION_NOT_FOUND)
+        return session
+
+    @app.post("/api/sessions/{session_id}/compact")
+    def compact_session(session_id: str) -> dict[str, Any]:
+        _session_or_404(session_id)
+        result = rag.compact_session(session_id)
+        if result is None:
+            raise HTTPException(409, "압축할 대화가 아직 없습니다.")
+        return result
+
     # ------------------------------------------------------------ 잡·질의
     @app.get("/api/jobs/{job_id}")
     def get_job(job_id: str) -> dict[str, Any]:
-        job = rag.query_job(job_id) or rag.upload_job(job_id)
+        job = rag.query_job(job_id) or rag.upload_job(job_id) or sessions.get_job_snapshot(job_id)
         if job is None:
             raise HTTPException(404, "작업을 찾을 수 없습니다.")
-        return job
+        return {key: value for key, value in job.items() if not key.startswith("_")}
 
     @app.post("/api/queries", status_code=202)
     def create_query(body: QueryRequest) -> dict[str, Any]:
+        if body.session_id is not None:
+            _session_or_404(body.session_id)
         # 공백뿐인 QA 질문은 N-10 사전 검증이 LLM 없이 `needs_clarification`으로 종료한다.
         question = body.question.strip()
         if body.mode == "search" and not question:
@@ -398,9 +463,12 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
                    "previous_job_id": body.previous_job_id,
                    "conversation_history": [turn.model_dump(exclude_none=True) for turn in body.conversation_history],
                    "comparison_context": body.comparison_context.model_dump() if body.comparison_context else None}
+        if body.session_id is not None:
+            payload.update(session_id=body.session_id, raw_question=body.question, document_scope=[
+                {field: docs[key][field] for field in ("document_id", "document_version", "title")} for key in doc_ids
+            ])
         with rag.submission_lock:
-            job_id = rag.submit_query(payload)
-        return {"job_id": job_id}
+            return rag.submit_query(payload)
 
     # ------------------------------------------------------------ 정적 SPA
     dist = settings.frontend_dist.resolve()

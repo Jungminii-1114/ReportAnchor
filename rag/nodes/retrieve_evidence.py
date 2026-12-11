@@ -1,11 +1,11 @@
 """
 N-01, "retrieve_evidence" is a tool for searching relevant chunks of data.(json)
 
-여기서는 BM25의 결과를 공통 형식으로 연결한다.
+여기서는 검색 결과를 공통 형식으로 연결한다.
 
 RetrievalRequest
    ↓ 요청·문서 범위·버전 확인
-BM25Retriever.search()
+retriever.search()
    ↓ 검색 결과를 계약 객체로 변환
 RetrievalCandidates
    ↓ 실행 기록과 함께 포장
@@ -13,11 +13,15 @@ NodeResult[RetrievalCandidates]
 
 """
 
+from __future__ import annotations
+
 import json
 import hashlib
 from dataclasses import asdict
 import argparse
+from math import isfinite
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from rag.contracts import (
     DocumentRef, NodeResult, RetrievalCandidate, RetrievalCandidates,
@@ -25,10 +29,14 @@ from rag.contracts import (
 )
 from rag.retrieval.bm25 import BM25Retriever, load_chunks
 
+if TYPE_CHECKING:
+    from rag.retrieval.dense import DenseRetriever
+    from rag.retrieval.hybrid import HybridRetriever
+
 
 def retrieve_evidence(
     request: RetrievalRequest,
-    retriever: BM25Retriever,
+    retriever: BM25Retriever | DenseRetriever | HybridRetriever,
     *,
     index_ref: str | None = None,
     top_k: int = 5,
@@ -52,20 +60,20 @@ def retrieve_evidence(
             if not isinstance(ref, DocumentRef):
                 raise ValueError('잘못된 문서 범위입니다.')
             ref.__post_init__()
-        for chunk in retriever.chunks:
-            chunk_identity(chunk)
         known_pairs = {chunk_identity(chunk) for chunk in retriever.chunks}
-        requested_pairs = {(ref.document_id, ref.document_version) for ref in request.document_scope}
+        allowed_pairs = {(ref.document_id, ref.document_version) for ref in request.document_scope}
         indexed_scope = getattr(retriever, "indexed_scope", None)
         if indexed_scope is not None:
             if not known_pairs <= indexed_scope:
                 raise ValueError('검색 청크가 색인에 등록된 범위를 벗어났습니다.')
             known_pairs = indexed_scope
-        if not requested_pairs <= known_pairs:
+        if not allowed_pairs <= known_pairs:
             raise ValueError('요청한 문서·버전을 현재 색인에서 확인할 수 없습니다.')
         if index_ref is not None and (not isinstance(index_ref, str) or not index_ref.strip()):
             raise ValueError('잘못된 색인 참조입니다.')
-        if index_ref is None:
+        retriever_index_refs = getattr(retriever, 'index_refs', None)
+        is_bm25 = retriever_index_refs is None
+        if is_bm25 and index_ref is None:
             snapshot = dict(chunks=retriever.chunks, tokenizer=retriever.tokenizer_version,
                             k1=getattr(retriever.index, "k1", None), b=getattr(retriever.index, "b", None),
                             epsilon=getattr(retriever.index, "epsilon", None))
@@ -74,23 +82,66 @@ def retrieve_evidence(
             digest = hashlib.sha256(json.dumps(snapshot, ensure_ascii=False, sort_keys=True,
                                                allow_nan=False).encode()).hexdigest()
             index_ref = 'bm25-runtime-sha256:' + digest
+        if is_bm25:
+            index_refs = _checked_index_refs({'bm25': index_ref})
     except (ValueError, TypeError, KeyError, AttributeError):
         return failed('validate_retrieval_input', 'INVALID_INDEX_OR_SCOPE', '문서 범위와 색인 내용을 확인하세요.')
+
+    search_step = 'bm25_search'
+    diagnostics = {'validate_retrieval_input': StepDiagnostic('success')}
     try:
-        hits = search_for_request(request, retriever, top_k)
+        if is_bm25:
+            hits = search_for_request(request, retriever, top_k)
+        else:
+            search_diagnostics = {}
+            search_with_diagnostics = getattr(retriever, 'search_with_diagnostics', None)
+            mode = getattr(retriever, 'mode', 'hybrid' if search_with_diagnostics else 'dense')
+            search_step = 'dense_search' if mode == 'dense' else 'hybrid_search'
+            if search_with_diagnostics is None:
+                hits = retriever.search(request.search_text, top_k, allowed=allowed_pairs)
+            else:
+                hits, search_diagnostics = search_with_diagnostics(request.search_text, top_k, allowed=allowed_pairs)
+                if search_diagnostics.get('retrieval_mode') == 'dense':
+                    search_step = 'dense_search'
+                if search_diagnostics.get('dense_fallback'):
+                    diagnostics['dense_embedding'] = StepDiagnostic(
+                        'skipped', 'DENSE_FALLBACK', search_diagnostics.get('dense_fallback_reason'), True)
+            refs = search_diagnostics['index_refs'] if 'index_refs' in search_diagnostics else retriever_index_refs()
+            index_refs = _checked_index_refs(refs)
         candidates = []
         for rank, hit in enumerate(hits, 1):
             document_id, version = chunk_identity(hit['chunk'])
-            candidates.append(RetrievalCandidate(
-                hit['chunk_id'], document_id, version, rank,
-                {'bm25_rank': hit['rank'], 'bm25_score': hit['score']}))
+            if (document_id, version) not in allowed_pairs:
+                raise ValueError('검색 결과가 요청한 문서 범위를 벗어났습니다.')
+            if is_bm25:
+                score_metadata = {'bm25_rank': hit['rank'], 'bm25_score': hit['score']}
+            else:
+                score_metadata = {
+                    key: value for key, value in hit['score_metadata'].items()
+                    if isinstance(key, str) and (value is None or isinstance(value, (str, int, float, bool)))
+                    and (not isinstance(value, float) or isfinite(value))
+                }
+            candidates.append(RetrievalCandidate(hit['chunk_id'], document_id, version, rank, score_metadata))
     except (ValueError, TypeError, KeyError, AttributeError, OSError):
-        return failed('bm25_search', 'BM25_SEARCH_FAILED', 'BM25 검색 결과를 구성하지 못했습니다.')
+        reason = 'BM25 검색 결과를 구성하지 못했습니다.' if is_bm25 else '검색 결과를 구성하지 못했습니다.'
+        return failed(search_step, search_step.upper() + '_FAILED', reason)
+    except RuntimeError:
+        if is_bm25:
+            raise
+        return failed(search_step, search_step.upper() + '_FAILED', '검색 결과를 구성하지 못했습니다.')
+    diagnostics[search_step] = StepDiagnostic('success', count=len(candidates))
     return NodeResult('success', RetrievalCandidates(
-        request.request_ref, candidates, {'bm25': index_ref}, request.retrieval_profile),
-        {'validate_retrieval_input': StepDiagnostic('success'),
-         'bm25_search': StepDiagnostic('success', count=len(candidates))},
-        None if candidates else 'no_candidates')
+        request.request_ref, candidates, index_refs, request.retrieval_profile),
+        diagnostics, None if candidates else 'no_candidates')
+
+
+def _checked_index_refs(index_refs):
+    if not isinstance(index_refs, dict) or not index_refs or any(
+        not isinstance(key, str) or not key.strip() or not isinstance(ref, str) or not ref.strip()
+        for key, ref in index_refs.items()
+    ):
+        raise ValueError('잘못된 색인 참조입니다.')
+    return dict(index_refs)
 
 
 def chunk_identity(chunk):
