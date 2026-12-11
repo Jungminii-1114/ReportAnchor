@@ -158,7 +158,7 @@ def t01_question(question: str, history: list[dict[str, str]], lookup: str | Non
 
 
 def chunk_bboxes(demo: Any, chunk: dict[str, Any], page: int,
-                 block_ids: list[str] | None = None) -> list[list[float]]:
+                 block_ids: list[str] | None = None, *, require_all: bool = False) -> list[list[float]]:
     """Use cited blocks when available, including verified adjacent blocks in this document."""
     if block_ids is None:
         block_ids = [span["block_id"] for span in chunk["source_spans"]]
@@ -168,6 +168,8 @@ def chunk_bboxes(demo: Any, chunk: dict[str, Any], page: int,
         if locator.get("type") == "pdf_page_bbox" and locator.get("pdf_page") == page:
             box = list(locator["bbox"])
             boxes[tuple(box)] = box
+        elif require_all:
+            return []
     return list(boxes.values())
 
 

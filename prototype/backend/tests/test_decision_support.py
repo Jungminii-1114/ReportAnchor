@@ -649,6 +649,6 @@ def test_table_row_basis_notice_names_only_the_missing_bases():
               {"dimension": "aggregation_scope", "code": "SAME_TABLE_ROW_BASIS"},
               {"dimension": "value", "code": "VALUE_NOT_VERIFIED"}]
     text = table_row_basis_notice(issues)
-    assert "같은 표의 같은 행" in text and "예산 종류·집계 범위" in text
-    assert "집계 범위가" in table_row_basis_notice(issues[1:]) and "예산 종류" not in table_row_basis_notice(issues[1:])
+    assert "같은 표의 같은 행" in text and "값의 성격·집계 범위" in text
+    assert "집계 범위 표시가" in table_row_basis_notice(issues[1:]) and "값의 성격" not in table_row_basis_notice(issues[1:])
     assert table_row_basis_notice(issues[2:]) is None
