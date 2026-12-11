@@ -5,7 +5,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from harness.common import EVAL_DIR, read_jsonl
+from harness.common import EVAL_DIR, doc_versions, read_jsonl
 from harness.metrics import rank_metrics
 
 
@@ -57,7 +57,10 @@ def main():
 
     questions = {r["qid"]: r for r in read_jsonl(EVAL_DIR / "labels/questions.jsonl")}
     retrieval = read_jsonl(runs / "release-retrieval/exp02_retrieval__trace.jsonl")
-    metrics = [rank_metrics(questions[r["qid"]]["evidence"], r["trace"]["original"]["candidates"]) for r in retrieval]
+    versions = doc_versions()
+    metrics = [rank_metrics(questions[r["qid"]]["evidence"], r["trace"]["original"]["candidates"],
+                            versions=versions, docs=questions[r["qid"]].get("doc_ids") or [])
+               for r in retrieval]
     names = [f"hit@{k}" for k in (1, 3, 5)]
     bar("02-retrieval", f"BM25 Hit@k (n={len(metrics)})", names,
         [100*sum(m[name] for m in metrics)/len(metrics) for name in names], "%")

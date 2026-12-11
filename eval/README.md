@@ -79,11 +79,28 @@ python eval/score.py all eval/runs/final           # → report.md, scores.json
 | 실험 | 판정 기준 |
 |---|---|
 | 01 | 셀 = (쪽, 행 머리 경로, 열 머리 경로, 값, 단위). 값은 정규화 후 일치, 머리는 strict(경로 전체 포함)·lenient(마지막 머리만). 단위는 정확/틀림/없음을 나눔 |
-| 02 | 근거 = (쪽, 용어 묶음). 후보 기준(Recall@k, MRR)과 N-03에 넘어가는 문맥 기준(필수 근거 확보율)을 따로. 재검색은 실행률·구제율·표현 바꾸기 격차 |
+| 02 | 근거 = (쪽, 용어 묶음). 후보 기준(Hit@k, Evidence Recall@k, MRR)과 N-03에 넘어가는 문맥 기준(필수 근거 확보율)을 따로. 재검색은 실행률·구제율·표현 바꾸기 격차 |
 | 03 | 실제 답변: 사람 라벨(S/U) × 공개 여부 → Unsupported Claim Rate, 과잉 보류율. 통제 쌍: T-04 판정 Macro-F1, 변형 유형별 탐지율 |
-| 04 | 결과를 정답/오답/맞는 보류/과잉 보류로 나눠 Coverage, Selective Accuracy, Abstention Accuracy. 도구별 지표, 쪽 단위 인용 정확도, 지연 p50/p95 |
+| 04 | 결과를 정답/오답/맞는 보류/과잉 보류로 나눠 Coverage, Selective Accuracy, Abstention Accuracy. 도구별 지표, 쪽 단위 인용 정확도, T-03 값별 인용, Citation Coverage, 지연 p50/p95 |
 
-신뢰구간은 질문 단위 bootstrap 95%(1,000회, 시드 고정), 짝지은 비교는 McNemar 정확 검정이다.
+신뢰구간은 질문 단위 bootstrap 95%(1,000회, 시드 고정), 짝지은 비교는 McNemar 정확 검정이다. 반복 없는 성공률에는 Wilson 95% 구간을 함께 적는다.
+
+### 채점 규칙 버전 2 (`SCORER_VERSION = 2`)
+
+보고서와 `scores.json`에 버전을 적는다. 규칙을 바꾸면 버전을 올리고 전후 점수를 함께 보고한다.
+
+| 지표 | 정의 |
+|---|---|
+| Hit@k | 상위 k개 후보에 필수 근거가 하나라도 있는 질문의 비율. **버전 1 표의 `Recall@k`와 같은 값이며 이름만 바꿨다.** 근거 하나만 찾아도 1이므로 재현율이 아니다 |
+| Evidence Recall@k | 질문마다 필수 근거 중 상위 k개에서 찾은 비율을 구해 평균한다. 같은 근거를 여러 후보가 맞혀도 한 번만 센다 |
+| all@k | 필수 근거를 상위 k개에서 모두 찾았는가 |
+| 문서 일치 | 후보 청크 ID의 `doc_<PDF sha256 앞 16자>`를 `docs.json`으로 문서 키(D1…)로 바꾼다. 근거에 `doc`이 있으면 그 문서, 없으면 질문의 `doc_ids` 문서여야 맞힌 것으로 센다. 문서를 모르는 청크는 문서를 보지 않는다 |
+| `gold_number_presence` (T-03) | 정답 숫자가 답변 글에 모두 나오는가. 버전 1의 `numbers_correct`와 같은 값이다. 부정문·다른 연도도 통과하므로 '정답'이 아니라 '존재' 지표다 |
+| `value_citation_ok` (T-03) | 비교 문장에 나온 원문 정답 숫자마다, 그 문장의 인용 중 정답 문서·정답 쪽이면서 인용문에 그 숫자가 든 것이 있는가. 근거 용어에 없는 계산값(차이)은 보지 않는다. 비교 블록이 없으면 `None` |
+| T-03 엄격 통과 | 쪽 precision·recall이 1.0이고 `value_citation_ok`가 참. `value_citation_ok`가 `None`이면 버전 1처럼 `quote_recall` 1.0을 요구한다 |
+| Citation Coverage | 답한 결과에서 숫자가 든 답변 문장 중 인용이 하나 이상 붙은 비율. 비교 블록의 `차이는`·`증감률은` 계산 문장은 뺀다 |
+
+숫자 경계 검사(`_numbers_present`, `value_citation_ok`)는 공백을 한 칸으로 남긴 채 찾는다. 공백을 지우면 표 한 줄 `2,607 2,638`이 `26072638`로 붙어 `2,638`을 찾지 못한다.
 
 ## 테스트
 

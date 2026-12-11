@@ -15,7 +15,7 @@ from statistics import mean
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from harness.common import EVAL_DIR, norm, read_jsonl, sha256_file  # noqa: E402
+from harness.common import EVAL_DIR, doc_versions, norm, read_jsonl, sha256_file  # noqa: E402
 from harness.metrics import (SCORER_VERSION, VERDICTS_T02, VERDICTS_T04, claim_rows,  # noqa: E402
                              evidence_group_recall, score_agent, score_controlled_claim, score_retrieval,
                              score_table_cell)
@@ -39,16 +39,6 @@ def _by_question(rows: list[dict], key="qid") -> dict:
 def _rate_ci(rows: list[dict], predicate, key="qid") -> tuple:
     value = rate(rows, predicate)
     return value, bootstrap_ci(_by_question(rows, key), lambda sample: rate(sample, predicate))
-
-
-def _versions() -> dict[str, str]:
-    """docs.json의 PDF sha256 앞 16자 → 문서 키. 검색 후보의 청크 ID로 문서를 가린다."""
-    path = EVAL_DIR / "docs.json"
-    if not path.exists():
-        return {}
-    data = json.loads(path.read_text(encoding="utf-8"))
-    return {entry["sha256"][:16]: key for key, entry in data.items()
-            if not key.startswith("_") and entry.get("sha256")}
 
 
 def _count_ci(rows: list[dict], predicate) -> str:
@@ -83,7 +73,7 @@ def score_exp02(run_dir: Path, questions: dict[str, dict]) -> tuple[list[str], d
 
 
 def _score_exp02_one(name: str, rows: list[dict], questions: dict[str, dict]) -> tuple[list[str], dict]:
-    versions = _versions()
+    versions = doc_versions()
     scored = [score_retrieval(questions[row["qid"]], row["trace"], row.get("top_k", 5), versions)
               for row in rows if row["qid"] in questions and questions[row["qid"]].get("answerable", "yes") == "yes"]
     k = rows[0].get("top_k", 5) if rows else 5

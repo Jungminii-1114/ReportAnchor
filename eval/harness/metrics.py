@@ -24,10 +24,7 @@ def chunk_doc(item: dict, versions: dict[str, str] | None) -> str | None:
 
 def _matches(ev: dict, item: dict, versions: dict[str, str] | None, docs: list[str]) -> bool:
     """근거 하나를 후보가 만족하는가. 후보 문서를 알면 근거 문서(없으면 질문 문서)와 같아야 한다."""
-    doc = chunk_doc(item, versions)
-    if doc is not None and doc not in ([ev["doc"]] if ev.get("doc") else docs or [doc]):
-        return False
-    return evidence_matches(ev, item.get("pages") or [], item.get("text", ""))
+    return evidence_matches(ev, item.get("pages") or [], item.get("text", ""), chunk_doc(item, versions), docs)
 
 
 def _hit(evidence: list[dict], item: dict, versions=None, docs=()) -> list[bool]:
@@ -172,13 +169,16 @@ def _key_fact_recall(gold: dict, text: str) -> float | None:
     return found / len(facts)
 
 
+def _has_number(number: str, text: str) -> bool:
+    """숫자 경계 검사. 공백을 남긴 채 찾는다: 지우면 표 줄 `2,607 2,638`의 `2638`을 앞 숫자에 붙은 것으로 본다."""
+    return re.search(r"(?<![\d.])" + re.escape(norm(number)) + r"(?!\d|\.\d)", norm(text, keep_spaces=True)) is not None
+
+
 def _numbers_present(gold: dict, text: str) -> bool | None:
     numbers = gold.get("numbers") or []
     if not numbers:
         return None
-    body = norm(text)
-    return all(re.search(r"(?<![\d.])" + re.escape(norm(number)) + r"(?!\d|\.\d)", body)
-               for number in numbers)
+    return all(_has_number(number, text) for number in numbers)
 
 
 def citation_scores(question: dict, result: dict, doc_keys: dict[str, str]) -> dict:
@@ -239,11 +239,10 @@ def value_citations_ok(question: dict, result: dict, doc_keys: dict[str, str]) -
     if not values:
         return None
     for value in values:
-        pattern = re.compile(r"(?<![\d.])" + re.escape(norm(value)) + r"(?!\d|\.\d)")
-        holders = [s for s in comparison.get("sentence") or [] if pattern.search(norm(s.get("text", "")))]
+        holders = [s for s in comparison.get("sentence") or [] if _has_number(value, s.get("text", ""))]
         if not holders or not any(
                 (cite := citations.get(n)) and (doc_keys.get(cite.get("document_id")), cite.get("page")) in gold_pages
-                and pattern.search(norm(cite.get("quote", "")))
+                and _has_number(value, cite.get("quote", ""))
                 for s in holders for n in s.get("cite") or []):
             return False
     return True

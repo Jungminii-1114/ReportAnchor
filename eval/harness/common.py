@@ -55,12 +55,13 @@ def sha256_file(path: str | Path) -> str:
 YEAR_SHORT = re.compile(r"[’'‘`](\d{2})(?=\s*년|\b)")
 
 
-def norm(text: Any) -> str:
-    """비교용 정규화: NFKC, `’24`→`2024`, 공백·천 단위 쉼표 제거, 소문자."""
+def norm(text: Any, *, keep_spaces: bool = False) -> str:
+    """비교용 정규화: NFKC, `’24`→`2024`, 공백·천 단위 쉼표 제거, 소문자.
+    keep_spaces: 공백을 한 칸으로 남긴다. 숫자 경계를 볼 때 쓴다(`2,607 2,638`이 한 숫자로 붙지 않게)."""
     text = unicodedata.normalize("NFKC", str(text or "")).replace("\\n", " ")
     text = YEAR_SHORT.sub(lambda m: "20" + m.group(1), text)
     text = re.sub(r"(?<=\d),(?=\d{3})", "", text)
-    return re.sub(r"\s+", "", text).casefold()
+    return re.sub(r"\s+", " " if keep_spaces else "", text).casefold()
 
 
 def term_groups(spec: Any) -> list[list[str]]:
@@ -79,9 +80,22 @@ def groups_satisfied(groups: list[list[str]], text: str) -> bool:
     return bool(groups) and all(any(norm(option) in body for option in options) for options in groups)
 
 
-def evidence_matches(evidence: dict, pages: Iterable[int], text: str, doc: str | None = None) -> bool:
-    """근거 하나(쪽+용어 묶음)를 후보(쪽 목록, 텍스트)가 만족하는가. 쪽을 적지 않은 근거는 쪽을 보지 않는다."""
-    if doc is not None and evidence.get("doc") not in (None, doc):
+def doc_versions() -> dict[str, str]:
+    """docs.json의 PDF sha256 앞 16자 → 문서 키. 검색 후보의 청크 ID로 문서를 가린다."""
+    path = EVAL_DIR / "docs.json"
+    if not path.exists():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return {entry["sha256"][:16]: key for key, entry in data.items()
+            if not key.startswith("_") and entry.get("sha256")}
+
+
+def evidence_matches(evidence: dict, pages: Iterable[int], text: str, doc: str | None = None,
+                     docs: Iterable[str] = ()) -> bool:
+    """근거 하나(쪽+용어 묶음)를 후보(쪽 목록, 텍스트)가 만족하는가. 쪽을 적지 않은 근거는 쪽을 보지 않는다.
+    doc: 후보의 문서 키. 근거의 doc, 근거에 doc이 없으면 질문 문서 docs와 같아야 한다. 둘 다 없으면 문서를 보지 않는다."""
+    expected = [evidence["doc"]] if evidence.get("doc") else list(docs)
+    if doc is not None and expected and doc not in expected:
         return False
     wanted = evidence.get("pages") or ([evidence["page"]] if evidence.get("page") else [])
     if wanted and not set(wanted) & set(pages or []):
