@@ -463,6 +463,9 @@ _HIGHLIGHT_WORD = re.compile(r"[^\W\d_]{2,}")
 _HIGHLIGHT_ENDING = re.compile(r"(?:입니다|이다|에서|으로|은|는|이|가|을|를|의)$")
 
 
+_LINE_CONTINUES = re.compile(r"(?:(?:^|\s|\))(?:및|또는|등)|[가-힣](?:을|를|의|와|과)|,)$")
+
+
 def _citation_signature(text: str) -> tuple[set[str], set[str], set[str]]:
     normalized = unicodedata.normalize("NFKC", text).casefold()
     years = {re.sub(r"\D", "", year) for year in _HIGHLIGHT_YEAR.findall(normalized)}
@@ -507,6 +510,22 @@ def _focused_blocks(refs: list[dict], texts: dict[str, str], claim_text: str) ->
     return selected
 
 
+def _whole_lines(blocks: list[str], refs: list[dict], texts: dict[str, str]) -> list[str]:
+    """줄 중간에서 잘린 인용에 같은 쪽의 앞뒤 줄을 붙인다. 괄호가 열리거나 닫히지 않았거나 조사·접속어로 끝난 줄만 해당한다."""
+    order = list(dict.fromkeys(ref["block_id"] for ref in refs))
+    result: dict[str, None] = {}
+    for block in blocks:
+        first = last = order.index(block)
+        text = lambda: " ".join(texts.get(item, "") for item in order[first:last + 1]).strip()
+        while last - first < 2 and first > 0 and text().count(")") > text().count("("):
+            first -= 1
+        while last - first < 2 and last + 1 < len(order) and (
+                text().count("(") > text().count(")") or _LINE_CONTINUES.search(text())):
+            last += 1
+        result.update(dict.fromkeys(order[first:last + 1]))
+    return list(result)
+
+
 def located_refs(verified_sources: list[dict] | None, refs: list[str], evidence: dict[str, dict],
                  claim_text: str = "", *, claim_id: str | None = None) -> list[str]:
     """검증 단계가 확인한 원문 위치(source_refs의 PDF 쪽·블록)로 각주 근거 키를 만든다.
@@ -530,7 +549,7 @@ def located_refs(verified_sources: list[dict] | None, refs: list[str], evidence:
                 by_page.setdefault(page, []).append(ref)
         for page, spans in sorted(by_page.items()):
             texts = base.get("block_texts") or {}
-            blocks = _focused_blocks(spans, texts, claim_text)
+            blocks = _whole_lines(_focused_blocks(spans, texts, claim_text), spans, texts)
             key = f"{base_ref}@{page}:{tuple(sorted(blocks))!r}"
             excerpt = "\n".join(texts.get(block, "") for block in blocks).strip()
             evidence.setdefault(key, {**base, "pages": [page], "chunk_text": excerpt or base["chunk_text"],
