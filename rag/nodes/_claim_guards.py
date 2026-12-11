@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from fractions import Fraction
 import re
 
 from rag.contracts import EvidenceItem, is_table_figure_layer
@@ -375,6 +376,83 @@ def table_amount_withhold_reason(claim_text: str, items: list[EvidenceItem]) -> 
     return None
 
 
+# ---- 단위·증감 방향 확인 -------------------------------------------------------------------
+# 같은 숫자가 원문에 다른 단위나 반대 방향으로만 있으면 보류한다. 확실한 어긋남만 본다.
+_WON_SCALE = {"원": 1, "천원": 10**3, "만원": 10**4, "백만원": 10**6, "천만원": 10**7, "억원": 10**8, "조원": 10**12}
+_WON = r"(?:조|억|천만|백만|만|천)?[ \t]*원"
+_PLAIN = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
+_WON_AMOUNT = re.compile(rf"(?<![\d,.])({_PLAIN})[ \t]*({_WON})")
+# `1억 2,000만원`처럼 단위를 이어 쓴 금액의 뒷부분은 따로 떼어 볼 수 없다.
+_COMPOUND_HEAD = re.compile(r"\d[ \t]*(?:조|억|만)[ \t]*$")
+_DECLARED_UNIT = re.compile(rf"\([ \t]*(?:단위[ \t]*[:：]?[ \t]*)?({_WON})[ \t]*\)|단위[ \t]*[:：][ \t]*({_WON})")
+_BARE_NUMBER = re.compile(rf"(?<![\d,.])({_PLAIN})(?![\d,.]*\d)(?![ \t]*[가-힣A-Za-z%℃㎡㎥])")
+_CLAIM_CHANGE = re.compile(
+    rf"(?<![\d,.])({_PLAIN})[ \t]*[가-힣%]{{0,3}}?[ \t]*(?:(?:이|가|만큼|정도)[ \t]*)?"
+    r"(?:(늘|증가|증액|상승)|(줄|감소|감액|하락))(?!지|리지|[가-힣]{0,3}지[ \t]*(?:않|못))")
+_MINUS_BEFORE = re.compile(r"(?:[△▽▼−]|(?<![\d~])-)[ \t]*$")
+_PLUS_BEFORE = re.compile(r"\+[ \t]*$")
+_MINUS_AFTER = re.compile(r"[ \t]*[가-힣%]{0,3}?[ \t]*(?:감(?:소|액)?(?![가-힣])|감소|감액|줄)")
+_PLUS_AFTER = re.compile(r"[ \t]*[가-힣%]{0,3}?[ \t]*(?:증(?:가|액)?(?![가-힣])|증가|증액|늘)")
+_ROW_LABEL = re.compile(r"[가-힣A-Za-z][가-힣A-Za-z ·]*")
+_LABEL_LINES = 4  # 표 한 행(항목·전년·금년·증감)이 줄마다 나뉜 경우까지 거슬러 올라간다.
+
+
+def _plain(number: str) -> Fraction:
+    return Fraction(number.replace(",", ""))
+
+
+def _won(number: str, unit: str) -> Fraction:
+    return _plain(number) * _WON_SCALE["".join(unit.split())]
+
+
+def _unit_withhold_reason(fact: str, texts: list[str]) -> str | None:
+    claimed = [(_plain(m[1]), _won(*m.groups())) for m in _WON_AMOUNT.finditer(fact)
+               if not _COMPOUND_HEAD.search(fact[:m.start()])]
+    if not claimed:
+        return None
+    printed = set()  # (숫자, 원 단위로 바꾼 값)
+    for text in texts:
+        printed.update((_plain(m[1]), _won(*m.groups())) for m in _WON_AMOUNT.finditer(text))
+        units = [(m.end(), m[1] or m[2]) for m in _DECLARED_UNIT.finditer(text)]
+        for m in _BARE_NUMBER.finditer(text):
+            if unit := next((unit for end, unit in reversed(units) if end <= m.start()), None):
+                printed.add((_plain(m[1]), _won(m[1], unit)))
+    values = {value for _, value in printed}
+    for number, value in claimed:
+        if value not in values and any(number == other for other, _ in printed):
+            return "주장의 금액 단위가 원문과 다르다."
+    return None
+
+
+def _row_label(text: str, position: int) -> str:
+    lines = text[:position].split("\n")[-_LABEL_LINES:]
+    for line in reversed(lines):
+        if match := _ROW_LABEL.search(line):
+            return "".join(match[0].split())
+    return ""
+
+
+def _direction_withhold_reason(fact: str, texts: list[str]) -> str | None:
+    subject = "".join(fact.split())
+    for change in _CLAIM_CHANGE.finditer(fact):
+        rising, seen = bool(change[2]), set()
+        for text in texts:
+            for m in re.finditer(rf"(?<![\d,.])({_PLAIN})(?![\d,.]*\d)", text):
+                label = _row_label(text, m.start())
+                if _plain(m[1]) != _plain(change[1]) or len(label) < 2 or label not in subject:
+                    continue
+                line_start = text[text.rfind("\n", 0, m.start()) + 1:m.start()]
+                if _MINUS_BEFORE.search(line_start) or _MINUS_AFTER.match(text, m.end()):
+                    seen.add("down")
+                elif _PLUS_BEFORE.search(line_start) or _PLUS_AFTER.match(text, m.end()):
+                    seen.add("up")
+                else:
+                    seen.add("unknown")
+        if seen == {"down" if rising else "up"}:
+            return "주장의 증감 방향이 원문과 다르다."
+    return None
+
+
 def withhold_reason(claim_text: str, items: list[EvidenceItem]) -> str | None:
     """지지 판정을 유지할 수 없는 이유. 문제가 없으면 None."""
     fact = asserted_fact(claim_text)
@@ -383,6 +461,9 @@ def withhold_reason(claim_text: str, items: list[EvidenceItem]) -> str | None:
     if _WHOLE_DOCUMENT.search(fact):
         return "검색한 일부 근거로 문서 전체에 대한 주장을 확정할 수 없다."
     if reason := table_amount_withhold_reason(fact, items):
+        return reason
+    texts = [item.context_text for item in items]
+    if reason := _unit_withhold_reason(fact, texts) or _direction_withhold_reason(fact, texts):
         return reason
     available = _years_in(items)
     for four, two in _CLAIM_YEAR.findall(fact):
