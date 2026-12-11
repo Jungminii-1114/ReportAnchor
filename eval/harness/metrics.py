@@ -11,49 +11,72 @@ GOLD_ROUTE = {"chat": {"general_chat"}, "unsupported": {"unsupported_request", "
 ANSWERED = ("complete", "partial")
 VERDICTS_T02 = ("met", "not_met", "undetermined")
 VERDICTS_T04 = ("supported", "contradicted", "insufficient")
+# 채점 규칙이 바뀌면 올린다. 2: Hit@K 이름, 검색 문서 일치, T-03 값별 인용, 인용 Coverage.
+SCORER_VERSION = 2
 
 
 # ---------------------------------------------------------------- 실험 02: 검색
-def _hit(evidence: list[dict], item: dict) -> list[bool]:
-    return [evidence_matches(ev, item.get("pages") or [], item.get("text", "")) for ev in evidence]
+def chunk_doc(item: dict, versions: dict[str, str] | None) -> str | None:
+    """청크 ID 앞부분(`doc_<PDF sha256 앞 16자>`)으로 평가 문서 키(D1…)를 찾는다. 모르면 None."""
+    prefix = str(item.get("chunk_id") or "").split(":", 1)[0]
+    return (versions or {}).get(prefix.removeprefix("doc_"))
 
 
-def rank_metrics(evidence: list[dict], candidates: list[dict], ks=(1, 3, 5)) -> dict:
-    """후보 기준: Recall@k(필수 근거 하나라도), MRR, 필수 근거 전부 확보(all@k)."""
-    hits = [_hit(evidence, c) for c in candidates]
+def _matches(ev: dict, item: dict, versions: dict[str, str] | None, docs: list[str]) -> bool:
+    """근거 하나를 후보가 만족하는가. 후보 문서를 알면 근거 문서(없으면 질문 문서)와 같아야 한다."""
+    doc = chunk_doc(item, versions)
+    if doc is not None and doc not in ([ev["doc"]] if ev.get("doc") else docs or [doc]):
+        return False
+    return evidence_matches(ev, item.get("pages") or [], item.get("text", ""))
+
+
+def _hit(evidence: list[dict], item: dict, versions=None, docs=()) -> list[bool]:
+    return [_matches(ev, item, versions, list(docs)) for ev in evidence]
+
+
+def rank_metrics(evidence: list[dict], candidates: list[dict], ks=(1, 3, 5), *, versions=None, docs=()) -> dict:
+    """후보 기준.
+    hit@k: 상위 k개에 필수 근거가 하나라도 있는가(예전 이름 Recall@k, 실제로는 Hit Rate).
+    evidence_recall@k: 필수 근거 중 상위 k개에서 찾은 비율. all@k: 필수 근거를 모두 찾았는가. MRR."""
+    hits = [_hit(evidence, c, versions, docs) for c in candidates]
     first = next((index for index, row in enumerate(hits, 1) if any(row)), None)
     out = {"mrr": 1 / first if first else 0.0, "first_hit_rank": first}
     for k in ks:
         top = hits[:k]
-        out[f"recall@{k}"] = any(any(row) for row in top)
-        out[f"all@{k}"] = bool(evidence) and all(any(row[i] for row in top) for i in range(len(evidence)))
+        found = [any(row[i] for row in top) for i in range(len(evidence))]
+        out[f"hit@{k}"] = any(found)
+        out[f"evidence_recall@{k}"] = sum(found) / len(found) if found else None
+        out[f"all@{k}"] = bool(evidence) and all(found)
     return out
 
 
-def context_metrics(evidence: list[dict], candidates: list[dict], context: list[dict]) -> dict:
+def context_metrics(evidence: list[dict], candidates: list[dict], context: list[dict], *, versions=None, docs=()) -> dict:
     """문맥 복원 뒤: N-03에 넘어가는 근거 문맥 안에 필수 근거가 모두 있는가, 후보에서 잃은 근거는 몇 개인가."""
-    in_candidates = [any(evidence_matches(ev, c.get("pages") or [], c.get("text", "")) for c in candidates) for ev in evidence]
-    in_context = [any(evidence_matches(ev, c.get("pages") or [], c.get("text", "")) for c in context) for ev in evidence]
+    in_candidates = [any(_matches(ev, c, versions, list(docs)) for c in candidates) for ev in evidence]
+    in_context = [any(_matches(ev, c, versions, list(docs)) for c in context) for ev in evidence]
     lost = sum(1 for a, b in zip(in_candidates, in_context) if a and not b)
     return {"context_all": bool(evidence) and all(in_context),
             "context_any": any(in_context),
             "context_lost": lost, "candidate_groups": sum(in_candidates)}
 
 
-def score_retrieval(question: dict, trace: dict, k: int = 5) -> dict:
+def score_retrieval(question: dict, trace: dict, k: int = 5, versions: dict[str, str] | None = None) -> dict:
+    """versions: PDF sha256 앞 16자 → 문서 키. 주면 다른 문서의 같은 쪽·같은 용어를 정답으로 세지 않는다."""
     evidence = question.get("evidence") or []
     original = trace["original"]
     expansion = trace["expansion"]
     always = trace.get("expansion_always") or original
+    o = dict(versions=versions, docs=question.get("doc_ids") or [])
+
+    def both(result):
+        return {**rank_metrics(evidence, result["candidates"], **o),
+                **context_metrics(evidence, result["candidates"], result["context"], **o)}
+
     arms = {
-        "baseline": {**rank_metrics(evidence, original["candidates"]),
-                     "context_all": None},
-        "v1_context": {**rank_metrics(evidence, original["candidates"]),
-                       **context_metrics(evidence, original["candidates"], original["context"])},
-        "v2_expansion": {**rank_metrics(evidence, expansion["result"]["candidates"]),
-                         **context_metrics(evidence, expansion["result"]["candidates"], expansion["result"]["context"])},
-        "diag_always_expand": {**rank_metrics(evidence, always["candidates"]),
-                               **context_metrics(evidence, always["candidates"], always["context"])},
+        "baseline": {**rank_metrics(evidence, original["candidates"], **o), "context_all": None},
+        "v1_context": both(original),
+        "v2_expansion": both(expansion["result"]),
+        "diag_always_expand": both(always),
     }
     # Baseline에는 문맥 복원이 없으므로 "필수 근거 확보율"은 후보 상위 k개 기준이다.
     arms["baseline"]["context_all"] = arms["baseline"].get(f"all@{k}")
@@ -185,6 +208,47 @@ def citation_scores(question: dict, result: dict, doc_keys: dict[str, str]) -> d
             "citations": len(citations)}
 
 
+_DIGIT = re.compile(r"\d")
+
+
+def citation_coverage(result: dict) -> float | None:
+    """숫자가 든 답변 문장 중 인용이 하나 이상 붙은 비율. 계산값 문장(인용 없음이 정상)은 뺀다."""
+    segments = []
+    for block in blocks(result):
+        if block.get("type") == "paragraph":
+            segments += block.get("segments") or []
+        elif block.get("type") == "comparison":
+            segments += [s for s in block.get("sentence") or [] if not re.search(r"(차이|증감률)[은는]", s.get("text", ""))]
+    numeric = [s for s in segments if _DIGIT.search(s.get("text", "")) and not re.fullmatch(r"\[.+\]", s.get("text", "").strip())]
+    return sum(1 for s in numeric if s.get("cite")) / len(numeric) if numeric else None
+
+
+def value_citations_ok(question: dict, result: dict, doc_keys: dict[str, str]) -> bool | None:
+    """T-03: 비교 문장에 나온 정답 원문 숫자마다, 그 문장의 인용 중 정답 쪽이면서 인용문에 그 숫자가 든 것이 있는가.
+    계산값(차이)처럼 원문 인용이 없는 숫자는 근거 용어에 없으면 보지 않는다."""
+    comparison = next((b for b in blocks(result) if b.get("type") == "comparison"), None)
+    evidence = question.get("evidence") or []
+    if comparison is None or not evidence:
+        return None
+    citations = {c.get("n"): c for c in ((result or {}).get("answer") or {}).get("citations") or []}
+    docs = question.get("doc_ids") or []
+    gold_pages = {(d, p) for ev in evidence for d in ([ev["doc"]] if ev.get("doc") else docs)
+                  for p in ev.get("pages") or ([ev["page"]] if ev.get("page") else [])}
+    terms = {norm(t) for ev in evidence for group in term_groups(ev.get("terms")) for t in group}
+    values = [n for n in (question.get("gold") or {}).get("numbers") or [] if norm(n) in terms]
+    if not values:
+        return None
+    for value in values:
+        pattern = re.compile(r"(?<![\d.])" + re.escape(norm(value)) + r"(?!\d|\.\d)")
+        holders = [s for s in comparison.get("sentence") or [] if pattern.search(norm(s.get("text", "")))]
+        if not holders or not any(
+                (cite := citations.get(n)) and (doc_keys.get(cite.get("document_id")), cite.get("page")) in gold_pages
+                and pattern.search(norm(cite.get("quote", "")))
+                for s in holders for n in s.get("cite") or []):
+            return False
+    return True
+
+
 def score_agent(question: dict, run: dict, doc_keys: dict[str, str]) -> dict:
     """질문 하나의 실행 하나를 채점한다. outcome: correct / wrong / correct_abstain / over_abstain / failed."""
     gold = question.get("gold") or {}
@@ -217,8 +281,10 @@ def score_agent(question: dict, run: dict, doc_keys: dict[str, str]) -> dict:
             row["overall_answer"] = gold["answer"]
     elif task == "T-03":
         numbers = _numbers_present(gold, text)
-        row["numbers_correct"] = numbers
+        # 정답 숫자가 답변 글에 모두 나오는가. 부정문·다른 연도도 통과하므로 '정답'이 아니라 '존재' 지표다.
+        row["gold_number_presence"] = numbers
         correct = bool(numbers) and any(b.get("type") == "comparison" for b in blocks(result))
+        row["value_citation_ok"] = value_citations_ok(question, result, doc_keys)
     elif task == "T-04":
         predicted = [item.get("verdict") for item in _items(result, "claim_verdicts")]
         expected = list(gold.get("verdicts") or [])
@@ -245,6 +311,7 @@ def score_agent(question: dict, run: dict, doc_keys: dict[str, str]) -> dict:
         answered = task == "chat" and answered
         row["answered"] = answered
     row.update(citation_scores(question, result, doc_keys))
+    row["citation_coverage"] = citation_coverage(result) if answered else None
     if task in {"ambiguous", "unsupported"}:
         outcome = "correct_abstain" if correct and not answered else "wrong"
     elif answerable == "yes":
@@ -254,8 +321,13 @@ def score_agent(question: dict, run: dict, doc_keys: dict[str, str]) -> dict:
     row["outcome"] = outcome
     row["correct"] = outcome in ("correct", "correct_abstain")
     requires_evidence = answerable == "yes" and bool(question.get("evidence"))
-    citation_ok = (row["citation_precision"] == row["citation_recall"] == row["quote_recall"] == 1.0
-                   if requires_evidence else True)
+    if not requires_evidence:
+        citation_ok = True
+    elif task == "T-03" and row.get("value_citation_ok") is not None:
+        # T-03 인용은 값 하나 단위다. 근거 용어가 한 인용문에 모두 있을 필요 없이, 값마다 그 값이 든 정답 쪽 인용이면 된다.
+        citation_ok = row["citation_precision"] == row["citation_recall"] == 1.0 and row["value_citation_ok"]
+    else:
+        citation_ok = row["citation_precision"] == row["citation_recall"] == row["quote_recall"] == 1.0
     row["task_success"] = row["correct"] and row["route_correct"] and citation_ok
     return row
 

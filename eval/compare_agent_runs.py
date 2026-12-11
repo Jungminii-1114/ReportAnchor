@@ -22,7 +22,10 @@ def first_blocker(row: dict) -> str:
         return "strict_success"
     if row["citation_recall"] != 1.0:
         return "missing_gold_pages"
-    if row["quote_recall"] != 1.0:
+    if row["task"] == "T-03" and row.get("value_citation_ok") is not None:
+        if not row["value_citation_ok"]:
+            return "value_not_in_its_citation"
+    elif row["quote_recall"] != 1.0:
         return "missing_gold_quote_terms"
     return "additional_non_gold_citations"
 
@@ -86,7 +89,8 @@ def main() -> None:
     details, summary = compare(args.questions, args.runs)
     args.out.mkdir(parents=True, exist_ok=True)
     fields = ("run", "qid", "task", "split", "route", "status", "route_correct", "correct",
-              "task_success", "outcome", "citation_precision", "citation_recall", "quote_recall", "first_blocker")
+              "task_success", "outcome", "citation_precision", "citation_recall", "quote_recall",
+              "value_citation_ok", "citation_coverage", "first_blocker")
     with (args.out / "cases.csv").open("w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=fields, extrasaction="ignore")
         writer.writeheader()

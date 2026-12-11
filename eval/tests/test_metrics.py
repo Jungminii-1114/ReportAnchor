@@ -33,7 +33,7 @@ class RetrievalMetricTest(unittest.TestCase):
     def test_rank_and_context(self):
         candidates = [{"pages": [1], "text": "무관"}, {"pages": [3], "text": "경상운영비 4,532"}]
         metrics = rank_metrics(EV, candidates)
-        self.assertEqual((metrics["recall@1"], metrics["recall@3"], metrics["mrr"]), (False, True, 0.5))
+        self.assertEqual((metrics["hit@1"], metrics["hit@3"], metrics["mrr"]), (False, True, 0.5))
         lost = context_metrics(EV, candidates, [{"pages": [1], "text": "무관"}])
         self.assertEqual((lost["context_all"], lost["context_lost"]), (False, 1))
 

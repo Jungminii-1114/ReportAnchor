@@ -28,6 +28,16 @@ def bootstrap_ci(clusters: dict[Hashable, list], statistic: Callable[[list], flo
     return low, high
 
 
+def wilson_ci(successes: int, n: int, z: float = 1.959964) -> tuple[float | None, float | None]:
+    """이항 비율의 Wilson 95% 구간. 질문 하나에 한 번씩 실행한 결과(반복 없음)에 쓴다."""
+    if n == 0:
+        return None, None
+    p = successes / n
+    centre = (p + z * z / (2 * n)) / (1 + z * z / n)
+    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
+    return max(0.0, centre - half), min(1.0, centre + half)
+
+
 def mcnemar_exact(b: int, c: int) -> float:
     """짝지은 이진 결과에서 엇갈린 쌍 b(A만 성공), c(B만 성공)로 양측 정확 p값."""
     n = b + c

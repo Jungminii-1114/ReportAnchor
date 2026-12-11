@@ -16,9 +16,11 @@ from statistics import mean
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from harness.common import EVAL_DIR, norm, read_jsonl, sha256_file  # noqa: E402
-from harness.metrics import (VERDICTS_T02, VERDICTS_T04, claim_rows, evidence_group_recall,  # noqa: E402
-                             score_agent, score_controlled_claim, score_retrieval, score_table_cell)
-from harness.stats import bootstrap_ci, fmt, macro_f1, mcnemar_exact, mean_sd, percentile, rate  # noqa: E402
+from harness.metrics import (SCORER_VERSION, VERDICTS_T02, VERDICTS_T04, claim_rows,  # noqa: E402
+                             evidence_group_recall, score_agent, score_controlled_claim, score_retrieval,
+                             score_table_cell)
+from harness.stats import (bootstrap_ci, fmt, macro_f1, mcnemar_exact, mean_sd, percentile, rate,  # noqa: E402
+                           wilson_ci)
 
 SHEET = "exp03_claim_sheet.csv"
 
@@ -37,6 +39,22 @@ def _by_question(rows: list[dict], key="qid") -> dict:
 def _rate_ci(rows: list[dict], predicate, key="qid") -> tuple:
     value = rate(rows, predicate)
     return value, bootstrap_ci(_by_question(rows, key), lambda sample: rate(sample, predicate))
+
+
+def _versions() -> dict[str, str]:
+    """docs.json의 PDF sha256 앞 16자 → 문서 키. 검색 후보의 청크 ID로 문서를 가린다."""
+    path = EVAL_DIR / "docs.json"
+    if not path.exists():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return {entry["sha256"][:16]: key for key, entry in data.items()
+            if not key.startswith("_") and entry.get("sha256")}
+
+
+def _count_ci(rows: list[dict], predicate) -> str:
+    """성공 수/전체와 Wilson 95% 구간. 반복이 있으면 질문 단위 bootstrap이 기본이고, 이것은 참고용이다."""
+    hits = sum(1 for row in rows if predicate(row))
+    return f"{hits}/{len(rows)}, Wilson {fmt(hits / len(rows) if rows else None, wilson_ci(hits, len(rows)))}"
 
 
 def _label_warnings(run_dir: Path, args) -> list[str]:
@@ -65,20 +83,27 @@ def score_exp02(run_dir: Path, questions: dict[str, dict]) -> tuple[list[str], d
 
 
 def _score_exp02_one(name: str, rows: list[dict], questions: dict[str, dict]) -> tuple[list[str], dict]:
-    scored = [score_retrieval(questions[row["qid"]], row["trace"], row.get("top_k", 5))
+    versions = _versions()
+    scored = [score_retrieval(questions[row["qid"]], row["trace"], row.get("top_k", 5), versions)
               for row in rows if row["qid"] in questions and questions[row["qid"]].get("answerable", "yes") == "yes"]
     k = rows[0].get("top_k", 5) if rows else 5
     lines = [f"## 실험 02. 검색과 재검색 — 엔진 {name} (n={len(scored)}, top_k={k})", "",
-             "| 비교군 | Recall@1 | Recall@3 | Recall@5 | MRR | 필수 근거 확보율 | 후보→문맥 손실 근거 수 |",
-             "|---|---|---|---|---|---|---|"]
+             "Hit@k: 상위 k개에 필수 근거가 하나라도 있는 질문 비율(예전 표의 Recall@k). "
+             "Evidence Recall@k: 필수 근거 중 상위 k개에서 찾은 비율의 평균. 후보 문서가 정답 문서와 달라도 맞힌 것으로 세지 않는다.", "",
+             "| 비교군 | Hit@1 | Hit@3 | Hit@5 | Evidence Recall@5 | MRR | 필수 근거 확보율 | 후보→문맥 손실 근거 수 |",
+             "|---|---|---|---|---|---|---|---|"]
     out = {}
     for arm, label in (("baseline", "Baseline (BM25 후보)"), ("v1_context", "Ours v1 (+N-02 문맥)"),
                        ("v2_expansion", "Ours v2 (+재검색)"), ("diag_always_expand", "진단: 항상 확장")):
         flat = [dict(qid=s["qid"], **s["arms"][arm]) for s in scored]
         cells = []
-        for metric in ("recall@1", "recall@3", "recall@5"):
+        for metric in ("hit@1", "hit@3", "hit@5"):
             value, ci = _rate_ci(flat, lambda r, m=metric: r[m])
             cells.append(fmt(value, ci))
+        er = [r["evidence_recall@5"] for r in flat if r.get("evidence_recall@5") is not None]
+        er_value = mean(er) if er else None
+        cells.append(fmt(er_value, bootstrap_ci(_by_question([r for r in flat if r.get("evidence_recall@5") is not None]),
+                                                lambda s: mean(r["evidence_recall@5"] for r in s))))
         mrr = mean(r["mrr"] for r in flat) if flat else None
         mrr_ci = bootstrap_ci(_by_question(flat), lambda s: mean(r["mrr"] for r in s))
         value, ci = _rate_ci(flat, lambda r: r["context_all"])
@@ -86,7 +111,8 @@ def _score_exp02_one(name: str, rows: list[dict], questions: dict[str, dict]) ->
         lines.append(f"| {label} | {' | '.join(cells)} | {fmt(mrr, mrr_ci, pct=False, digits=3)} | {fmt(value, ci)} | "
                      f"{'–' if lost is None else lost} |")
         out[arm] = dict(n=len(flat), mrr=mrr, context_all=value, context_all_ci=ci, lost=lost,
-                        **{m: rate(flat, lambda r, m=m: r[m]) for m in ("recall@1", "recall@3", "recall@5")})
+                        evidence_recall_at_5=er_value,
+                        **{m: rate(flat, lambda r, m=m: r[m]) for m in ("hit@1", "hit@3", "hit@5")})
     v1 = {s["qid"]: s["arms"]["v1_context"]["context_all"] for s in scored}
     v2 = {s["qid"]: s["arms"]["v2_expansion"]["context_all"] for s in scored}
     b = sum(1 for q in v1 if v1[q] and not v2[q])
@@ -147,16 +173,25 @@ def score_exp04(run_dir: Path, questions: dict) -> tuple[list[str], dict]:
             "Abstention Accuracy (답 없음에서 보류)": _rate_ci(no, lambda r: r["outcome"] == "correct_abstain"),
             "Task Success Rate": _rate_ci(rows, lambda r: r["task_success"]),
         }
-        lines += [f"### {arm} (질문 {nq}개 × {repeats}회)", "", "| 지표 | 값 [95% CI] | 반복 간 평균±SD |", "|---|---|---|"]
+        counted = {"Routing Accuracy": (rows, lambda r: r["route_correct"]),
+                   "Coverage (답한 비율)": (yes, lambda r: r.get("answered")),
+                   "Selective Accuracy (답한 것 중 정답)": (answered, lambda r: r["outcome"] == "correct"),
+                   "Abstention Accuracy (답 없음에서 보류)": (no, lambda r: r["outcome"] == "correct_abstain"),
+                   "Task Success Rate": (rows, lambda r: r["task_success"])}
+        lines += [f"### {arm} (질문 {nq}개 × {repeats}회)", "",
+                  "| 지표 | 값 [bootstrap 95% CI] | 성공/전체, Wilson 95% | 반복 간 평균±SD |", "|---|---|---|---|"]
         for name, (value, ci) in summary.items():
             predicate = {"Routing Accuracy": lambda s: rate(s, lambda r: r["route_correct"]),
                          "Task Success Rate": lambda s: rate(s, lambda r: r["task_success"])}.get(name)
             spread = _per_repeat(rows, predicate) if predicate else (None, None)
             sd = f"{fmt(spread[0])} ± {fmt(spread[1])}" if spread[0] is not None else "–"
-            lines.append(f"| {name} | {fmt(value, ci)} | {sd} |")
+            lines.append(f"| {name} | {fmt(value, ci)} | {_count_ci(*counted[name])} | {sd} |")
         cites = [r for r in rows if r.get("citation_precision") is not None]
+        coverage = [r["citation_coverage"] for r in rows if r.get("citation_coverage") is not None]
         lines.append(f"| Citation precision / recall (쪽 단위) | {fmt(mean(r['citation_precision'] for r in cites) if cites else None)} / "
-                     f"{fmt(mean(r['citation_recall'] for r in cites) if cites else None)} | n={len(cites)} |")
+                     f"{fmt(mean(r['citation_recall'] for r in cites) if cites else None)} | n={len(cites)} | – |")
+        lines.append(f"| Citation Coverage (숫자 문장 중 인용 붙은 비율) | {fmt(mean(coverage) if coverage else None)} | "
+                     f"n={len(coverage)} | – |")
         outcomes = defaultdict(int)
         for r in rows:
             outcomes[r["outcome"]] += 1
@@ -193,7 +228,8 @@ def score_exp04(run_dir: Path, questions: dict) -> tuple[list[str], dict]:
                 metric, shown = "Routing Accuracy", fmt(value)
             else:
                 value = rate(subset, lambda r: r["correct"])
-                metric = "Answer Accuracy" if task == "T-01" else "Numerical Accuracy (보류 정답 포함)"
+                metric = ("Answer Accuracy" if task == "T-01"
+                          else "정답 숫자 존재 + 비교 블록 (보류 정답 포함)")
                 shown = fmt(value, bootstrap_ci(_by_question(subset), lambda s: rate(s, lambda r: r["correct"])))
             lines.append(f"| {task} | {len({r['qid'] for r in subset})} | {metric} | {shown} | {latency} |")
             task_out[task] = dict(n=len(subset), value=value, latency_p50=percentile(times, .5), latency_p95=percentile(times, .95))
@@ -372,7 +408,8 @@ def main(argv=None) -> int:
                      f"반복 {run.get('repeat', 1)}, {run['started_at']}")
     warnings = _label_warnings(run_dir, args)
     lines += [""] + [f"> [!warning] {w}" for w in warnings] + ([""] if warnings else [])
-    lines += ["신뢰구간: 질문 단위 bootstrap 95% (1,000회). 비율은 %.", ""]
+    lines += [f"채점 규칙 버전 {SCORER_VERSION}. 신뢰구간: 질문 단위 bootstrap 95% (1,000회), "
+              "반복 없는 비율은 Wilson 95%도 함께 적는다. 비율은 %.", ""]
     scores = {}
     for name in chosen:
         section, data = sections[name]()
@@ -384,6 +421,7 @@ def main(argv=None) -> int:
         return 1
     report = run_dir / ("report.md" if args.command == "all" else f"report_{args.command}.md")
     report.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    scores["scorer_version"] = SCORER_VERSION
     (run_dir / "scores.json").write_text(json.dumps(scores, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
     print("\n".join(lines))
     print(f"\n→ {report}", file=sys.stderr)

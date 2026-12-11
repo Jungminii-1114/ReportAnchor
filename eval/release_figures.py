@@ -58,8 +58,8 @@ def main():
     questions = {r["qid"]: r for r in read_jsonl(EVAL_DIR / "labels/questions.jsonl")}
     retrieval = read_jsonl(runs / "release-retrieval/exp02_retrieval__trace.jsonl")
     metrics = [rank_metrics(questions[r["qid"]]["evidence"], r["trace"]["original"]["candidates"]) for r in retrieval]
-    names = [f"recall@{k}" for k in (1, 3, 5)]
-    bar("02-retrieval", f"BM25 Recall@k (n={len(metrics)})", names,
+    names = [f"hit@{k}" for k in (1, 3, 5)]
+    bar("02-retrieval", f"BM25 Hit@k (n={len(metrics)})", names,
         [100*sum(m[name] for m in metrics)/len(metrics) for name in names], "%")
 
     tasks = base["task"]
