@@ -36,6 +36,7 @@ _THRESHOLD_REQUEST = re.compile(
     r"|(?:을|를)?\s*(?:넘는지|웃도는지|밑도는지))\s*(?:검토|확인|알려|판정)"
 )
 _FACT = re.compile(_QUANTITY + r"|[가-힣]다[.]?$")
+_VERIFICATION = re.compile(r"검증|검토|확인|주장|사실|맞|충족|부합|만족")
 _QUOTED = re.compile(r'["“]([^"“”\n]+)["”]')
 _QUANTITY_END = re.compile(_QUANTITY + "$")
 # "4,566백만원이 맞아?" leaves a subject particle after the amount; drop it before closing the sentence.
@@ -98,6 +99,11 @@ def quoted_statement(text: str) -> str | None:
     if len(statements) != 1 or not _FACT.search(statements[0]) or is_request_not_statement(statements[0]):
         return None
     return statements[0]
+
+
+def is_plain_question(text: str) -> bool:
+    """A question or request that does not ask to verify a claim or check a criterion."""
+    return is_request_not_statement(text) and not _VERIFICATION.search(text)
 
 
 def claim_request(text: str) -> str | None:

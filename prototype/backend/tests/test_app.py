@@ -559,6 +559,33 @@ def test_n10_t04_still_asks_when_there_is_no_single_quoted_statement(env, questi
     assert review["thread_status"] == "clarification" and [call["kind"] for call in calls] == ["N-10"]
 
 
+@pytest.mark.parametrize("question", ["2024년 경상운영비는 얼마인가?", "2024년 12월 기준 경상운영비를 알려 줘"])
+def test_n10_t04_without_a_statement_answers_a_plain_question(env, question):
+    """모델이 사실 질문을 T-04로 잘못 골라도, 검증할 문장이 없으면 되묻지 않고 T-01로 답한다."""
+    reply = {"route": "T-04", "summary_scope": "none", "chat_reply": None, "reason": "주장 검증"}
+    review, calls, art = n10_case(env, reply, question, [env["doc_id"]], "req_n10_t04_plain")
+    assert review["route"] == "T-01" and review["thread_status"] == "complete"
+    assert art["n10"]["ai_route"] == "T-04" and art["n10"]["guard"] == "no_statement"
+    assert node_ids(art) == ["N-10", "T-01", "N-11"]
+
+
+@pytest.mark.parametrize("question,route", [("2024년 경상운영비는 얼마인가?", "T-01"),
+                                            ("그 일정이 기준에 맞는지 검토해 줘.", "T-02")])
+def test_n10_t02_without_a_criterion_answers_only_a_plain_question(env, monkeypatch, question, route):
+    reply = {"route": "T-02", "chat_reply": None, "reason": "기준 검토"}
+    original = env["fake"].reply
+
+    def no_criterion(value):
+        for item in value.get("items", []) if isinstance(value, dict) else []:
+            item.update(status="needs_clarification", operator=None, reason="기준 없음", conditions=[])
+        return original(value)
+    monkeypatch.setattr(env["fake"], "reply", no_criterion)
+    review, calls, art = n10_case(env, reply, question, [env["doc_id"]], "req_n10_t02_plain")
+    assert review["route"] == route
+    assert (review["thread_status"] == "clarification") == (route == "T-02")
+    assert art["n10"]["ai_route"] == "T-02"
+
+
 def test_n10_t03_runs_engine_comparison_on_cloud_model(env):
     reply = {"route": "T-03", "summary_scope": "none", "chat_reply": None, "reason": "수치 비교"}
     review, calls, art = n10_case(env, reply, "2024년과 2025년 경상운영비 차액을 알려줘", [env["doc_id"]],

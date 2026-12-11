@@ -37,7 +37,7 @@ from rag.contracts import is_search_only, is_table_figure_layer  # noqa: E402
 from rag.retrieval.bm25 import is_search_only_chunk  # noqa: E402
 from rag.web.comparison_context import followup_request, load_history  # noqa: E402
 from rag.web.conversation import audit_evidence, evidence_question, is_followup, replace_question_year, year_followup  # noqa: E402
-from rag.web.query_router import claim_request, quoted_statement, route_question  # noqa: E402
+from rag.web.query_router import claim_request, is_plain_question, quoted_statement, route_question  # noqa: E402
 from rag.web.workspace import Workspace  # noqa: E402
 from scripts.run_rag_demo import Demo, SEARCH_ONLY_LABEL  # noqa: E402
 
@@ -441,6 +441,20 @@ class RagAdapter:
                                 sources=searched["sources"], answer=compose_text(NO_MODEL), error_message=NO_MODEL)
         if decision.guard == "sequential_tools":
             return self._run_sequence(job_id, ref, mode, question, top_k, ids, docs, decision, context, nodes, history)
+        if decision.executed_tool == "T-04":
+            statement = claim_request(question) or quoted_statement(question)
+            if statement:
+                question = statement
+            elif is_plain_question(question):
+                decision = self._answer_instead(decision, art, "no_statement")
+            else:
+                message = "검증할 문장을 알려 주세요. 예를 들어 ‘검증: 2025년 경상운영비는 5,000백만원이다.’처럼 입력하세요."
+                return build_review(ref, mode, "clarification", summary=message, answer=compose_text(message), route=route)
+        if decision.executed_tool == "T-02" and is_plain_question(question):
+            review = self._run_tool(job_id, ref, mode, question, top_k, ids, docs, decision, context, nodes)
+            if review["thread_status"] != "clarification":
+                return review
+            decision = self._answer_instead(decision, art, "no_criterion")
         if decision.executed_tool == "T-01":
             effective_question = t01_question(question, history, decision.lookup_question)
             if effective_question is None:
@@ -449,13 +463,15 @@ class RagAdapter:
             if effective_question != question:
                 art["effective_question"] = effective_question
             question = effective_question
-        elif decision.executed_tool == "T-04":
-            statement = claim_request(question) or quoted_statement(question)
-            if not statement:
-                message = "검증할 문장을 알려 주세요. 예를 들어 ‘검증: 2025년 경상운영비는 5,000백만원이다.’처럼 입력하세요."
-                return build_review(ref, mode, "clarification", summary=message, answer=compose_text(message), route=route)
-            question = statement
-        return self._run_tool(job_id, ref, mode, question, top_k, ids, docs, decision, context, nodes)
+        return self._run_tool(job_id, ref, mode, question, top_k, ids, docs, decision, context, nodes,
+                              engine_ref=f"q{job_id}a" if decision.guard == "no_criterion" else None)
+
+    @staticmethod
+    def _answer_instead(decision: router.RouteDecision, art: dict[str, Any], guard: str) -> router.RouteDecision:
+        """The chosen tool has nothing to check, so a plain question is answered by T-01."""
+        decision = replace(decision, route="T-01", target_tool="T-01", executed_tool="T-01", guard=guard)
+        art["n10"] = decision.to_artifact()
+        return decision
 
     def _evidence_review(self, ref, mode, previous_job_id, scope, pages, nodes):
         with self.lock:
