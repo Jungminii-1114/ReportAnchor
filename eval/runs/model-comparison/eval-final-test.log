@@ -1,0 +1,96 @@
+  D1 추출 완료 (1초)
+  [1/2] q1
+  [2/2] q2
+  r0 [1/2] q1 → T-01 complete 0.2s
+  r0 [2/2] q2 → T-01 complete 0.2s
+
+→ /Users/ijeongmin/.codex/worktrees/reportanchor-release-evaluation/ReportAnchor/eval/runs/smoke/report.md
+----------------------------------------------------------------------
+Ran 20 tests in 2.031s
+
+OK
+docs.json에 해시를 고정했습니다: D1
+문서 1개 확인: D1(dev)
+- questions: 2건 {'T-01': 2}
+- claims: 30건 {'supported': 10, 'contradicted': 10, 'insufficient': 10}
+  D6-ORACLE-07-1: doc D6 없음
+  D6-ORACLE-07-2: doc D6 없음
+  D6-ORACLE-07-3: doc D6 없음
+  D6-ORACLE-08-1: doc D6 없음
+  D6-ORACLE-08-2: doc D6 없음
+  D6-ORACLE-08-3: doc D6 없음
+  D6-ORACLE-09-1: doc D6 없음
+  D6-ORACLE-09-2: doc D6 없음
+  D6-ORACLE-09-3: doc D6 없음
+  D6-ORACLE-10-1: doc D6 없음
+  D6-ORACLE-10-2: doc D6 없음
+  D6-ORACLE-10-3: doc D6 없음
+- cells: 30건 {'native': 16, 'native_schedule': 14}
+  D6-SCHED-01: doc D6 없음
+  D6-SCHED-02: doc D6 없음
+  D6-SCHED-03: doc D6 없음
+  D6-SCHED-04: doc D6 없음
+  D6-SCHED-05: doc D6 없음
+  D6-SCHED-06: doc D6 없음
+  D6-SCHED-07: doc D6 없음
+  D6-SCHED-08: doc D6 없음
+  D6-SCHED-09: doc D6 없음
+  D6-SCHED-10: doc D6 없음
+  D6-SCHED-11: doc D6 없음
+  D6-SCHED-12: doc D6 없음
+  D6-SCHED-13: doc D6 없음
+  D6-SCHED-14: doc D6 없음
+/Users/ijeongmin/.codex/worktrees/reportanchor-release-evaluation/ReportAnchor/eval/runs/smoke/exp02_retrieval__trace.jsonl
+/Users/ijeongmin/.codex/worktrees/reportanchor-release-evaluation/ReportAnchor/eval/runs/smoke/exp04_agent__no-n03.jsonl
+/Users/ijeongmin/.codex/worktrees/reportanchor-release-evaluation/ReportAnchor/eval/runs/smoke/exp04_agent__no-n03.jsonl
+/Users/ijeongmin/.codex/worktrees/reportanchor-release-evaluation/ReportAnchor/eval/runs/smoke/exp03_claim_sheet.csv (4개 주장, 라벨 0개 유지). label 열에 S(원문이 뒷받침) 또는 U(아님)를 적으세요.
+# 평가 결과: smoke
+
+- exp02_retrieval / trace: 엔진 `fc4d25a0dfec`, 모델 –/–, 추출기 pymupdf, 반복 1, 2026-12-11T07:57:12+09:00
+- exp04_agent / no-n03: 엔진 `fc4d25a0dfec`, 모델 local/mock, 추출기 pymupdf, 반복 1, 2026-12-11T07:57:13+09:00
+- exp04_agent / no-n03: 엔진 `fc4d25a0dfec`, 모델 local/mock, 추출기 pymupdf, 반복 1, 2026-12-11T07:57:13+09:00
+
+신뢰구간: 질문 단위 bootstrap 95% (1,000회). 비율은 %.
+
+## 실험 02. 검색과 재검색 — 엔진 trace (n=2, top_k=5)
+
+| 비교군 | Recall@1 | Recall@3 | Recall@5 | MRR | 필수 근거 확보율 | 후보→문맥 손실 근거 수 |
+|---|---|---|---|---|---|---|
+| Baseline (BM25 후보) | 100.0 [100.0–100.0] | 100.0 [100.0–100.0] | 100.0 [100.0–100.0] | 1.000 [1.000–1.000] | 100.0 [100.0–100.0] | – |
+| Ours v1 (+N-02 문맥) | 100.0 [100.0–100.0] | 100.0 [100.0–100.0] | 100.0 [100.0–100.0] | 1.000 [1.000–1.000] | 100.0 [100.0–100.0] | 0 |
+| Ours v2 (+재검색) | 100.0 [100.0–100.0] | 100.0 [100.0–100.0] | 100.0 [100.0–100.0] | 1.000 [1.000–1.000] | 100.0 [100.0–100.0] | 0 |
+| 진단: 항상 확장 | 100.0 [100.0–100.0] | 100.0 [100.0–100.0] | 100.0 [100.0–100.0] | 1.000 [1.000–1.000] | 100.0 [100.0–100.0] | 0 |
+
+- v1 → v2 필수 근거 확보: v1만 성공 0건, v2만 성공 0건, McNemar p=1.000
+- 첫 검색 후보 0개: 0건 / 재검색 실행(trigger rate): 0/2 / 실행된 질문 중 근거 확보(rescue rate): 0/0
+
+| 비교군 | 원문 단어 질문 확보율 | 표현 바꾼 질문 확보율 | Paraphrase gap ↓ |
+|---|---|---|---|
+| v1_context | 100.0 | 100.0 | 0.0 |
+| v2_expansion | 100.0 | 100.0 | 0.0 |
+| diag_always_expand | 100.0 | 100.0 | 0.0 |
+
+근거 형태별 v1 필수 근거 확보율: table 100.0 (n=2)
+
+## 실험 04. 전체 업무 수행
+
+### no-n03 (질문 2개 × 1회)
+
+| 지표 | 값 [95% CI] | 반복 간 평균±SD |
+|---|---|---|
+| Routing Accuracy | 100.0 [100.0–100.0] | 100.0 ± 0.0 |
+| Coverage (답한 비율) | 100.0 [100.0–100.0] | – |
+| Selective Accuracy (답한 것 중 정답) | 100.0 [100.0–100.0] | – |
+| Abstention Accuracy (답 없음에서 보류) | – | – |
+| Task Success Rate | 100.0 [100.0–100.0] | 100.0 ± 0.0 |
+| Citation precision / recall (쪽 단위) | 100.0 / 100.0 | n=2 |
+
+결과 분포: correct 2
+
+| 대상 | n | 핵심 지표 | 값 | Latency p50 / p95 (초) |
+|---|---|---|---|---|
+| T-01 | 2 | Answer Accuracy | 100.0 [100.0–100.0] | 0.2 / 0.2 |
+
+- dev: 정답(보류 정답 포함) 100.0 (실행 2건)
+
+<sys>:0: DeprecationWarning: builtin type swigvarlink has no __module__ attribute

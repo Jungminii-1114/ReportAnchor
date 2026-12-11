@@ -1,0 +1,266 @@
+{
+  "deepseek-final-t04": [
+    {
+      "qid": "D1-T04-001",
+      "verdict": "supported",
+      "gold": "supported",
+      "strict": true,
+      "label_pages": [
+        {
+          "page": 111,
+          "terms": [
+            [
+              "총예산"
+            ],
+            [
+              "6.1"
+            ]
+          ]
+        }
+      ],
+      "citations": [
+        {
+          "page": 111,
+          "matches_native_text": true,
+          "quote": "총예산 : ’24년 69,082백만원 ➡ ’25년 73,300백만원(4,218백만원, 6.1% 증)"
+        }
+      ]
+    },
+    {
+      "qid": "D1-T04-002",
+      "verdict": "contradicted",
+      "gold": "contradicted",
+      "strict": false,
+      "label_pages": [
+        {
+          "page": 113,
+          "terms": [
+            [
+              "시설비"
+            ],
+            [
+              "149"
+            ]
+          ]
+        }
+      ],
+      "citations": [
+        {
+          "page": 110,
+          "matches_native_text": true,
+          "quote": " 시설비 (’24년) 1,914백만원 → (’25년) 1,765백만원, △149백만원 감"
+        }
+      ]
+    },
+    {
+      "qid": "D6-T04-001",
+      "verdict": "supported",
+      "gold": "supported",
+      "strict": true,
+      "label_pages": [
+        {
+          "doc": "D6",
+          "page": 18,
+          "terms": [
+            [
+              "민관협업 AI 교육"
+            ],
+            [
+              "4월"
+            ]
+          ]
+        }
+      ],
+      "citations": [
+        {
+          "page": 18,
+          "matches_native_text": true,
+          "quote": "민관협업 AI 교육 시범운영\n4월"
+        }
+      ]
+    },
+    {
+      "qid": "D6-T04-002",
+      "verdict": "contradicted",
+      "gold": "contradicted",
+      "strict": true,
+      "label_pages": [
+        {
+          "doc": "D6",
+          "page": 18,
+          "terms": [
+            [
+              "민주화운동기념관 개관"
+            ],
+            [
+              "6월"
+            ]
+          ]
+        }
+      ],
+      "citations": [
+        {
+          "page": 18,
+          "matches_native_text": true,
+          "quote": "민주화운동기념관 개관\n6월"
+        }
+      ]
+    }
+  ],
+  "qwen-final-t04-schedule": [
+    {
+      "qid": "D1-T04-001",
+      "verdict": "supported",
+      "gold": "supported",
+      "strict": false,
+      "label_pages": [
+        {
+          "page": 111,
+          "terms": [
+            [
+              "총예산"
+            ],
+            [
+              "6.1"
+            ]
+          ]
+        }
+      ],
+      "citations": [
+        {
+          "page": 111,
+          "matches_native_text": true,
+          "quote": "총예산 : ’24년 69,082백만원 ➡ ’25년 73,300백만원(4,218백만원, 6.1% 증)"
+        },
+        {
+          "page": 116,
+          "matches_native_text": false,
+          "quote": " 자본예산서\n\\n  (단위 : 백만원)\n\\n증  감\n\\n항     목\n2024년\n(A)\n\\n2025년\n(B)\n\\n(B-A)\n\\n  1. 공기구비품\n20\n23\n3\n\\n  2. 도      서\n6\n6\n-\n\\n  3. 기 기 장 비\n40\n55\n15\n\\n  4. 전 산 장 비\n357\n350\n△7\n\\n계\n423\n434\n11\n\\n 자금예산서\n\\n  (단위 : 백만원)\n\\n증  감\n\\n항     목\n"
+        },
+        {
+          "page": 19,
+          "matches_native_text": true,
+          "quote": "❍우수 R&D 성과창출 견인 및 과학기술인의 자긍심을 고취를 위한 ｢국가연구\n\\n개발 우수성과 100선｣ 선정 및 홍보\n\\n- 2024년 성과를 대상으로 기술분야별 선정평가위원회 평가 및 성과검증을 통해 \n\\n정부 지원 R&D 우수성과 우수 발굴 및 대국민 홍보\n\\n※ 사례집(e-book 포함), 홍보 동영상 제작･배포(과천과학관･문체부 전광판 등) 및 온라인(과기부･\n\\nKISTEP･NTI"
+        },
+        {
+          "page": 91,
+          "matches_native_text": true,
+          "quote": " 방위력개선사업 사업타당성조사\n\\n사업 목적\n\\n❍대규모 방위력개선 신규사업 착수 이전에 투명하고 공정하게 점검함으로써 \n\\n예산 낭비방지 및 재정운영의 효율성 제고\n\\n- 군 결정 소요에 대해 차년도 예산편성 전에 재정당국 관점에서 예산반영 여부 \n\\n판단의 기초자료로 활용\n\\n사업 필요성 \n\\n❍군 소요의 필요성 및 사업추진계획의 적절성을 분석하여, 공정･투명한 예산 \n\\n편성･집행과 "
+        },
+        {
+          "page": 113,
+          "matches_native_text": false,
+          "quote": "시설비\n\\n❍’24년 1,914백만원 ➡ ’25년 1,765백만원(△149백만원, △7.8% 감)\n\\n(단위 : 백만원)\n\\n’25예산\n\\n구  분\n’24예산\n\\n(A)\n\\n(B)\n\\n증 감\n(B-A)\n비   고\n\\n평가공간확보사업\n442\n442\n- ∙평가회의장 임대료 및 관리비 등 전년수준\n\\n시설보수 및 장비교체사업\n1,323\n1,323\n- ∙전산 및 시설 유지보수비 전년수준\n\\n전년도이"
+        }
+      ]
+    },
+    {
+      "qid": "D1-T04-002",
+      "verdict": "contradicted",
+      "gold": "contradicted",
+      "strict": false,
+      "label_pages": [
+        {
+          "page": 113,
+          "terms": [
+            [
+              "시설비"
+            ],
+            [
+              "149"
+            ]
+          ]
+        }
+      ],
+      "citations": [
+        {
+          "page": 110,
+          "matches_native_text": true,
+          "quote": " 시설비 (’24년) 1,914백만원 → (’25년) 1,765백만원, △149백만원 감"
+        }
+      ]
+    },
+    {
+      "qid": "D6-T04-001",
+      "verdict": "supported",
+      "gold": "supported",
+      "strict": true,
+      "label_pages": [
+        {
+          "doc": "D6",
+          "page": 18,
+          "terms": [
+            [
+              "민관협업 AI 교육"
+            ],
+            [
+              "4월"
+            ]
+          ]
+        }
+      ],
+      "citations": [
+        {
+          "page": 18,
+          "matches_native_text": true,
+          "quote": "민관협업 AI 교육 시범운영\n4월"
+        }
+      ]
+    },
+    {
+      "qid": "D6-T04-002",
+      "verdict": "contradicted",
+      "gold": "contradicted",
+      "strict": true,
+      "label_pages": [
+        {
+          "doc": "D6",
+          "page": 18,
+          "terms": [
+            [
+              "민주화운동기념관 개관"
+            ],
+            [
+              "6월"
+            ]
+          ]
+        }
+      ],
+      "citations": [
+        {
+          "page": 18,
+          "matches_native_text": true,
+          "quote": "민주화운동기념관 개관\n6월"
+        }
+      ]
+    }
+  ],
+  "qwen-direction-regression": [
+    {
+      "qid": "D1-T04-002",
+      "verdict": "contradicted",
+      "gold": "contradicted",
+      "strict": false,
+      "label_pages": [
+        {
+          "page": 113,
+          "terms": [
+            [
+              "시설비"
+            ],
+            [
+              "149"
+            ]
+          ]
+        }
+      ],
+      "citations": [
+        {
+          "page": 110,
+          "matches_native_text": true,
+          "quote": " 시설비 (’24년) 1,914백만원 → (’25년) 1,765백만원, △149백만원 감"
+        }
+      ]
+    }
+  ]
+}
