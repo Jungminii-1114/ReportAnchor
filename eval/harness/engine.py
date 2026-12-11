@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import time
@@ -127,7 +128,6 @@ class Engine(AbstractContextManager):
     # ------------------------------------------------------------ 질의
     def ask(self, question: str, document_ids: list[str], *, top_k: int = 5,
             history: list[dict] | None = None) -> dict:
-        before = set(self.rag.captured)
         body: dict[str, Any] = {"question": question, "document_ids": document_ids, "top_k": top_k}
         if history:
             body["conversation_history"] = history
@@ -136,11 +136,19 @@ class Engine(AbstractContextManager):
         if response.status_code != 202:
             return dict(status="rejected", http_status=response.status_code, detail=response.text[:500],
                         wall_ms=round((time.monotonic() - started) * 1000))
+        job_id = response.json()["job_id"]
         try:
-            job = self._wait(response.json()["job_id"], self.query_timeout)
+            job = self._wait(job_id, self.query_timeout)
         except TimeoutError:
             return dict(status="timeout", wall_ms=round((time.monotonic() - started) * 1000))
         wall_ms = round((time.monotonic() - started) * 1000)
-        captured = [dict(ref=ref, **entry) for ref, entry in list(self.rag.captured.items()) if ref not in before]
+        # The backend moves completed node state into this job's local H-02 artifact.
+        # Read only the isolated evaluation library, never the interactive workspace.
+        artifact_path = self.settings.artifact_dir / "h02" / f"{job_id}.json"
+        try:
+            artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            artifact = {}
+        captured = [node["captured"] for node in artifact.get("nodes", []) if node.get("captured")]
         return dict(status=job["status"], error=job.get("error"), result=job.get("result"), wall_ms=wall_ms,
-                    captured=captured)
+                    captured=captured, n10=artifact.get("n10"))

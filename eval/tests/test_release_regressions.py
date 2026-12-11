@@ -5,8 +5,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from harness.metrics import score_agent
-from rag.contracts import EvidenceItem
+from rag.contracts import ContextSpan, DraftClaim, EvidenceItem, Verdict
 from rag.nodes._claim_guards import withhold_reason
+from rag.nodes._source_amounts import verify_source_amount
 from rag.web.query_router import claim_request, criteria_request
 
 
@@ -29,6 +30,24 @@ class ReleaseRegressions(unittest.TestCase):
         self.assertIn("증감 방향", withhold_reason("기타수입은 전년보다 21백만원 늘었다.", [item]))
         self.assertIsNone(withhold_reason("기타수입은 전년보다 21백만원 줄었다.", [item]))
         self.assertIsNone(withhold_reason("다른 예산은 전년보다 21백만원 늘었다.", [item]))
+
+    def test_directional_proof_accepts_natural_prior_year_comparison(self):
+        text = "운영비 (2024년) 1,914백만원 → (2025년) 1,765백만원, △149백만원 감"
+        locator = {"pdf_page": 4}
+        item = EvidenceItem("c", "d", "v", 1, text, [], False,
+                            [ContextSpan("b", 0, len(text), 0, locator, len(text))])
+        blocks = {"b": {"doc_id": "d", "version_sha256": "v", "pdf_page": 4,
+                        "source_locator": locator, "text": text}}
+        for word in ("전년보다", "전년도 대비", "작년보다"):
+            with self.subTest(word=word):
+                claim = DraftClaim("x", f"2025년 운영비는 {word} 149백만원 늘었다.", ["c"])
+                contradicted = verify_source_amount(claim, [item], blocks)
+                self.assertEqual(contradicted.verdict, Verdict.CONTRADICTED)
+                self.assertEqual(contradicted.source_refs["c"][0]["source_locator"], locator)
+                reverse = DraftClaim("x", f"2025년 운영비는 {word} 149백만원 줄었다.", ["c"])
+                self.assertEqual(verify_source_amount(reverse, [item], blocks).verdict, Verdict.SUPPORTED)
+        wrong_year = DraftClaim("x", "2024년 운영비는 전년보다 149백만원 늘었다.", ["c"])
+        self.assertIsNone(verify_source_amount(wrong_year, [item], blocks))
 
     def test_source_quote_and_route_are_required_for_success(self):
         question = {"qid": "p", "task": "T-01", "doc_ids": ["D1"], "gold": {"numbers": ["5"]},
