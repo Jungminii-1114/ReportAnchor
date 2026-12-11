@@ -146,3 +146,15 @@ def test_cloud_requires_explicit_selection_and_development_opt_in(tmp_path):
     with pytest.raises(ModelError, match="실행 모드"):
         manager.chat(MESSAGES, cfg=ModelConfig("local", LOCAL_BASE_URL, "gpt-oss:120b-cloud"))
     assert calls == ["/api/tags", "/api/tags"]
+
+
+def test_embedding_only_models_are_never_offered_or_autodetected(tmp_path):
+    store = Store(tmp_path / "models.db")
+    store.init()
+    models = [{"name": "embed:latest", "capabilities": ["embedding"]},
+              {"name": "chat:latest", "capabilities": ["completion", "tools"]}, {"name": "legacy:latest"}]
+    manager = ModelManager(Settings(data_dir=tmp_path), store,
+                           httpx.MockTransport(lambda request: httpx.Response(200, json={"models": models})))
+    manager.initialize()
+    assert manager.get().model == "chat:latest"
+    assert manager.model_choices("local", None)["models"] == ["chat:latest", "legacy:latest"]

@@ -261,6 +261,8 @@ class ModelManager:
             item["name"] for item in models
             if isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"].strip()
             and not (item.get("remote_model") or item.get("remote_host") or is_cloud_model(item["name"]))
+            # 임베딩 전용 모델은 답변을 만들 수 없다. 기능 목록이 없는 이전 Ollama에서는 거르지 않는다.
+            and "completion" in (item.get("capabilities") or ["completion"])
         ))
 
     # ---- 호출 ----
