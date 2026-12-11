@@ -16,7 +16,7 @@ from rag.llm.ollama_client import OllamaClient
 from rag.nodes._claim_guards import is_request_not_statement
 from rag.nodes.get_source_context import build_chunk_lookup, get_source_context, load_block_lookup
 from rag.nodes.retrieve_evidence import retrieve_evidence
-from rag.nodes.verify_grounding import VerifyGroundingNode
+from rag.nodes.verify_grounding import VerifyGroundingNode, verifiable_evidence
 from rag.retrieval.bm25 import BM25Retriever, answer_chunks, load_chunks
 
 
@@ -101,7 +101,7 @@ class ClaimVerificationWorkflow:
     def __init__(self, retriever, chunk_lookup, block_lookup, client, *,
                  top_k=5, context_config=None, human_approvals=None):
         if type(top_k) is not int or not 1 <= top_k <= 10:
-            raise ValueError("검증에 사용할 검색 결과 수는 1~10개로 지정하세요.")
+            raise ValueError("검증에 사용할 검색 결과 수는 1-10개로 지정하세요.")
         self.retriever = retriever
         self.chunks = chunk_lookup
         self.blocks = block_lookup
@@ -143,7 +143,7 @@ class ClaimVerificationWorkflow:
         if context.status == "error":
             return ClaimReviewFinding(claim_id, statement, None, "원문 근거 조회를 완료하지 못했습니다.",
                                       error_stage="N-02")
-        items = [item for item in context.data.evidence_items if not (item.review_required or item.search_only)]
+        items = verifiable_evidence(context.data.evidence_items)
         if not items:
             return ClaimReviewFinding(claim_id, statement, Verdict.INSUFFICIENT,
                                        "선택한 문서에서 주장과 대조할 근거를 확보하지 못했습니다.")
@@ -157,7 +157,8 @@ class ClaimVerificationWorkflow:
         check = result.data.checks[0]
         sources = [
             EvidenceSource(item.chunk_id, item.document_id, item.document_version,
-                           check.source_refs.get(item.chunk_id, item.source_refs), item.context_truncated)
+                           check.source_refs.get(item.chunk_id, item.source_refs), item.context_truncated,
+                           review_required=item.review_required)
             for item in items if not check.source_refs or item.chunk_id in check.source_refs
         ]
         if not check.source_refs and check.verdict in (Verdict.SUPPORTED, Verdict.CONTRADICTED):

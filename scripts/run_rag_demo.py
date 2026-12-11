@@ -24,7 +24,8 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from rag.contracts import ContextExpansionConfig, DocumentRef, RetrievalRequest, is_table_figure_layer
+from rag.contracts import ContextExpansionConfig, DocumentRef, RetrievalRequest
+from rag.evidence_visual import visual_flags
 from rag.nodes.retrieve_evidence import retrieve_evidence
 from rag.nodes.draft_answer import DraftAnswerNode
 from rag.nodes.get_source_context import (
@@ -201,21 +202,14 @@ class Demo:
             matched_tokens=sorted(set(tokens) & set(tokenize(chunk["search_text"]))),
             reconstruction_match=True, text_origin=chunk.get("text_origin", "pdf_native_text"), source_spans=spans,
             page_block_count=sum(len(self.page_blocks.get((self.doc_id, self.version, page), []))
-                                 for page in chunk["pdf_pages"]))
+                                 for page in chunk["pdf_pages"]),
+            **visual_flags(chunk, self.blocks, (span["block_id"] for span in spans)))
         if is_search_only_chunk(chunk, self.blocks):
             display_text = SEARCH_ONLY_LABEL + chunk["search_text"]
             return dict(source, search_only=True, verification_status="unverified", review_required=True,
-                        visual_region=True, image_reading=True,
                         human_review=None, text=display_text, context_text=display_text,
                         context_source_spans=[], evidence_refs=[], context_chunk_ids=[],
                         context_verification_status="unverified")
-        cited_blocks = [self.blocks[span["block_id"]] for span in chunk["source_spans"]]
-        # 이슈 #57: 표·그림·스캔에서 온 근거는 답변에 원본 영역 이미지를 함께 붙인다. 판독이 확실한지와 관계없다.
-        source["visual_region"] = bool(chunk.get("table_context") or item.review_required or any(
-            is_table_figure_layer(block) or block.get("kind") in ("table", "figure") or block.get("review_required")
-            for block in cited_blocks))
-        # OCR·VLM처럼 이미지를 읽어 만든 글자는 작은 '이미지 판독' 배지로만 구분한다.
-        source["image_reading"] = bool(item.review_required or any(block.get("review_required") for block in cited_blocks))
         verification = chunk.get("verification_status", "unverified")
         return dict(source, verification_status=verification, review_required=item.review_required,
                     human_review=item.human_review, context_text=item.context_text, context_source_spans=spans,

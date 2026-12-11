@@ -25,6 +25,6 @@ uv sync                                  # .venv 생성·의존성 설치
 | `REPORTANCHOR_ALLOW_CLOUD` | `1`이면 공개 자료 실험용 Ollama Cloud 선택 허용 |
 
 - **AI 모델과 연결**에서 로컬 Ollama에 설치된 모델을 검색해 선택한다. 마지막으로 활성화한 환경을 다시 불러오고, 로컬과 클라우드에서 선택한 모델과 주소를 각각 기억한다.
-- 공개 자료 실험용으로 REPORTANCHOR_ALLOW_CLOUD=1을 설정한 뒤 **Ollama Cloud → 키 등록 → 연결 확인 및 저장**을 선택한다. 문서가 포함되지 않은 짧은 요청으로 인증을 확인하고 키를 운영체제 자격 증명 저장소에 보관한다. 시스템 저장소를 사용할 수 없는 환경은 OLLAMA_API_KEY를 사용한다.
+- 공개 자료 실험용으로 REPORTANCHOR_ALLOW_CLOUD=1을 설정한 뒤 **Ollama Cloud → 키 등록 → 연결 확인 및 저장**을 선택한다. 문서가 포함되지 않은 짧은 요청으로 인증을 확인하고 키를 운영체제 자격 증명 저장소에 보관한다. 환경 변수나 `.env`의 `OLLAMA_API_KEY`를 우선 사용하며, 이 값이 없으면 저장소의 키를 사용한다.
 - `../frontend/dist`(= `prototype/frontend/dist`)가 있으면 `/`에서 정적 UI(SPA)를 함께 제공한다.
 - 페이지 번호는 1부터 시작한다(`/api/documents/{id}/pages/1`).

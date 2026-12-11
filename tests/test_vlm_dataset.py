@@ -189,7 +189,7 @@ class VLMDatasetTests(unittest.TestCase):
         self.assertEqual(reopened.review_queue(key, status="approved")["total"], 0)
 
 
-    def test_comparison_uses_only_approved_values_and_revocation_withholds_them(self):
+    def test_comparison_uses_anchored_values_without_approval_and_keeps_reviewed_scope(self):
         import time
 
         import pymupdf
@@ -248,9 +248,10 @@ class VLMDatasetTests(unittest.TestCase):
             self.assertEqual(job["status"], "completed", job.get("error"))
             return job["result"]
 
-        waiting = compare("vlm-table-waiting")
-        self.assertEqual(waiting["comparison_result"]["calculations"], [])
-        self.assertEqual(waiting["comparison_result"]["verified_values"], [])
+        unreviewed = compare("vlm-table-unreviewed")["comparison_result"]
+        self.assertEqual(unreviewed["calculations"], [])
+        self.assertEqual([value["raw_value_text"] for value in unreviewed["verified_values"]], ["4,532", "4,566"])
+        self.assertIn("CONSTRAINT_UNCONFIRMED", {issue["code"] for issue in unreviewed["issues"]})
         queue = workspace.review_queue(key)["entries"]
         self.assertTrue(queue)
         for item in queue:
@@ -281,7 +282,9 @@ class VLMDatasetTests(unittest.TestCase):
             self.assertAlmostEqual(box[3] - box[1], 19)
         for item in queue:
             workspace.decide_review(key, item["chunk_id"], item["fingerprint"], False)
-        self.assertEqual(compare("vlm-table-revoked")["comparison_result"]["verified_values"], [])
+        revoked = compare("vlm-table-revoked")["comparison_result"]
+        self.assertEqual(revoked["calculations"], [])
+        self.assertEqual(revoked["verified_values"], unreviewed["verified_values"])
 
 
 class ProjectedTableComparisonTests(unittest.TestCase):

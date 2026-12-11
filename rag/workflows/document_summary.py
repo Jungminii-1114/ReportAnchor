@@ -11,6 +11,7 @@ import re
 
 from rag.contracts import DocumentRef, is_search_only, is_table_figure_layer
 from rag.nodes.get_source_context import load_block_lookup
+from rag.retrieval.bm25 import is_native_text_chunk
 
 _SECTION = re.compile(r"^(?:[Ⅰ-Ⅻ]{1,4}|[IVX]{1,5})[.]?\s+[가-힣A-Za-z0-9].{1,64}$|^붙임\s*\d*\s+[가-힣0-9].{1,60}$")
 _CATALOG = re.compile(r"목\s*차|[·.]{5,}")
@@ -244,24 +245,28 @@ def _themes(pages, table_labels):
 def include_table_figure_block(block, *, has_native_text: bool) -> bool:
     """Include image tables and tables from pages without readable native text."""
     return (block.get("kind") in ("table", "table_title", "table_unit")
-            and not is_search_only(block) and not block.get("review_required")
+            and not is_search_only(block)
             and (not has_native_text or block.get("extraction_method") == "table_figure:image_model")
             and bool(block["text"].strip()))
 
 
 def summarize_document(document: SummaryDocument, blocks, chunks=(), approvals=None):
-    """Read every physical page for native, approved and applicable table spans."""
+    """Read every physical page for native, OCR, VLM and applicable table spans."""
     doc = document.document
+    identity = doc.document_id, doc.document_version
     if document.page_count is not None and (type(document.page_count) is not int or document.page_count < 1):
         raise ValueError("PDF의 전체 페이지 수를 확인하세요.")
-    pending = Counter()
-    by_page = defaultdict(list)
-    native_counts = Counter()
+    text_blocks = {}
+    native_blocks = set()
     table_blocks = []
+    chunks = list(chunks)
+    # 청크에만 검색 전용 표시가 있어도 그 블록 전체를 요약 본문으로 되살리지 않는다.
+    search_only_blocks = {span["block_id"] for chunk in chunks if is_search_only(chunk)
+                          for span in chunk.get("source_spans", ())}
     for block in blocks.values():
-        if is_search_only(block):
+        if is_search_only(block) or block.get("block_id") in search_only_blocks:
             continue
-        if (block.get("doc_id"), block.get("version_sha256")) != (doc.document_id, doc.document_version):
+        if (block.get("doc_id"), block.get("version_sha256")) != identity:
             continue
         if is_table_figure_layer(block):
             table_blocks.append(block)
@@ -269,43 +274,55 @@ def summarize_document(document: SummaryDocument, blocks, chunks=(), approvals=N
         page = block["pdf_page"]
         if document.page_count is not None and page > document.page_count:
             raise ValueError("추출 블록이 PDF 페이지 범위를 벗어났습니다.")
-        if block.get("review_required"):
-            pending[page] += 1
-        elif block["text"].strip():
-            by_page[page].append((block, 0, len(block["text"]), False))
-            native_counts[page] += 1
-    approved_spans = set()
+        if block["text"].strip():
+            block_id = block["block_id"]
+            text_blocks[block_id] = block
+            if is_native_text_chunk(block) and block.get("extraction_method") != "ocr":
+                native_blocks.add(block_id)
+
+    spans_by_block = defaultdict(dict)
+    serialized_table_blocks = set()
+    approvals = approvals or {}
     for chunk in chunks:
         if is_table_figure_layer(chunk) or is_search_only(chunk):
             continue
-        if (chunk["doc_id"], chunk["version_sha256"]) != (doc.document_id, doc.document_version):
+        if (chunk["doc_id"], chunk["version_sha256"]) != identity:
             continue
-        if not chunk.get("review_required") or chunk["chunk_id"] not in (approvals or {}):
-            continue
+        spans = chunk.get("source_spans", ())
         if chunk.get("source_span_layout") == "contiguous_original_window" and chunk.get("table_context"):
-            # An approved NW table window may still be serialized cells, not a readable source excerpt.
+            # NW table windows can contain serialized cells even after approval.
+            serialized_table_blocks.update(span["block_id"] for span in spans)
             continue
-        for span in chunk["source_spans"]:
-            key = span["block_id"], span["start_char"], span["end_char"]
-            block = blocks[key[0]]
-            if (key in approved_spans or not block.get("review_required")
-                    or is_table_figure_layer(block) or is_search_only(block)):
+        if is_native_text_chunk(chunk):
+            continue
+        approved = chunk["chunk_id"] in approvals
+        for span in spans:
+            block_id = span["block_id"]
+            if block_id not in text_blocks or block_id in native_blocks:
                 continue
-            if ((block["doc_id"], block["version_sha256"], block["pdf_page"])
-                    != (doc.document_id, doc.document_version, span["pdf_page"])
-                    or not 0 <= key[1] < key[2] <= len(block["text"])):
-                raise ValueError("승인한 추출 근거를 원문에 연결할 수 없습니다.")
-            page = block["pdf_page"]
-            by_page[page].append((block, key[1], key[2], True))
-            approved_spans.add(key)
-            if key[1:] == (0, len(block["text"])):
-                pending[page] -= 1
+            block = text_blocks[block_id]
+            begin, end = span["start_char"], span["end_char"]
+            if block["pdf_page"] != span["pdf_page"] or not 0 <= begin < end <= len(block["text"]):
+                raise ValueError("추출 근거를 원문에 연결할 수 없습니다.")
+            excerpts = spans_by_block[block_id]
+            excerpts[begin, end] = approved or excerpts.get((begin, end), False)
+
+    by_page = defaultdict(list)
+    native_pages = set()
+    for block_id, block in text_blocks.items():
+        page = block["pdf_page"]
+        if excerpts := spans_by_block.get(block_id):
+            by_page[page].extend((block, begin, end, approved) for (begin, end), approved in excerpts.items())
+        elif block_id not in serialized_table_blocks or block_id in native_blocks:
+            by_page[page].append((block, 0, len(block["text"]), False))
+            if block_id in native_blocks:
+                native_pages.add(page)
     tables_by_page = defaultdict(list)
     table_labels = defaultdict(list)
     table_counts = Counter()
     for block in table_blocks:
         page = block["pdf_page"]
-        if not include_table_figure_block(block, has_native_text=bool(native_counts[page])):
+        if not include_table_figure_block(block, has_native_text=page in native_pages):
             continue
         if document.page_count is not None and page > document.page_count:
             raise ValueError("추출 블록이 PDF 페이지 범위를 벗어났습니다.")
@@ -323,7 +340,8 @@ def summarize_document(document: SummaryDocument, blocks, chunks=(), approvals=N
     examined = []
     unavailable = []
     pages = []
-    remaining = document.page_count or max([0, *by_page, *pending, *tables_by_page])
+    text_pages = {block["pdf_page"] for block in text_blocks.values()}
+    remaining = document.page_count or max([0, *text_pages, *tables_by_page])
     for page in range(1, remaining + 1):
         snippets = []
         entries = by_page[page]
@@ -336,10 +354,10 @@ def summarize_document(document: SummaryDocument, blocks, chunks=(), approvals=N
         tables = tables_by_page[page]
         if entries or tables:
             examined.append(page)
-            status = "native" if native_counts[page] else "reviewed_extraction" if entries else "table_extraction"
+            status = "native" if page in native_pages else "text_extraction" if entries else "table_extraction"
         else:
             unavailable.append(page)
-            status = "pending_review" if pending[page] else "no_extracted_text"
+            status = "no_extracted_text"
         # One leading passage and the best table or budget evidence when present.
         # A repeated chapter title (e.g. a running header) is not page content.
         body = [p for p in snippets if p is not heading and " ".join(p.text.split()) != chapter]
@@ -347,7 +365,7 @@ def summarize_document(document: SummaryDocument, blocks, chunks=(), approvals=N
         supplementary = _select([p for p in snippets if p not in primary and p.kind in ("table", "budget")], 1)
         table_excerpts = _with_table_labels(tables, table_labels)
         pages.append(PageSummary(page, status, chapter, len(entries) + table_counts[page],
-                                 _toc_passages(entries) + primary + supplementary + table_excerpts, pending[page]))
+                                 _toc_passages(entries) + primary + supplementary + table_excerpts))
     status = ("coverage_unknown" if document.page_count is None else
               "complete" if not unavailable else "partial" if examined else "insufficient_evidence")
     return DocumentSummary(doc.document_id, doc.document_version, document.title, document.page_count,

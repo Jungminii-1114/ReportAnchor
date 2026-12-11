@@ -148,17 +148,18 @@ class TableFigureEvidenceTests(unittest.TestCase):
                 self.assertNotIn("exact_cell_positions", item.table_context)
                 self.assertEqual(item.expanded_source_refs, [])
 
-    def test_review_table_requires_approval_before_numeric_extraction(self):
+    def test_review_table_renders_the_same_numeric_evidence_without_approval(self):
         row, blocks = table(review=True)
         pending, = context([row], blocks).data.evidence_items
         self.assertTrue(pending.review_required)
-        self.assertNotIn("exact_cell_positions", pending.table_context)
-        self.assertEqual(_actual_values(2025, METRIC, "백만원", [pending])[0], {})
+        self.assertIsNone(pending.human_review)
+        self.assertIn("exact_cell_positions", pending.table_context)
+        self.assertEqual(list(_actual_values(2025, METRIC, "백만원", [pending])[0].values()), ["4,566백만원"])
         approved, = context([row], blocks, human_approvals={row["chunk_id"]: APPROVAL}).data.evidence_items
         self.assertFalse(approved.review_required)
         self.assertEqual(approved.human_review, APPROVAL)
-        self.assertIn("exact_cell_positions", approved.table_context)
-        self.assertEqual(list(_actual_values(2025, METRIC, "백만원", [approved])[0].values()), ["4,566백만원"])
+        self.assertEqual(approved.table_context, pending.table_context)
+        self.assertEqual(approved.context_text, pending.context_text)
 
     def test_search_only_flag_on_either_row_forces_review_and_withholds_grounding(self):
         client = OllamaClient("mock", "http://localhost:11434")
@@ -188,6 +189,7 @@ class TableFigureEvidenceTests(unittest.TestCase):
         neighbor = block("neighbor", "다음 원문", index=1)
         body = chunk("native-chunk", native)
         row, tf_blocks = table(review=True)
+        row.pop("table_context")
         # Both candidates use the normal expansion path with distinct permitted anchors.
         pending_body = dict(body, review_required=True)
         baseline, = context([pending_body], {"native": native, "neighbor": neighbor}).data.evidence_items

@@ -120,9 +120,12 @@ class OriginalSpans(unittest.TestCase):
         result=self.run_node(chunks,blocks)
         self.assertEqual(result.status,'success')
         item=result.data.evidence_items[0]
-        self.assertEqual(item.table_context,chunks[0]['table_context'])
+        # 승인 단계 제거(#56, #77) 이후 표 청크도 즉시 칸 위치(exact_cell_positions)와 구조화 문맥을 만든다.
+        original_meta={k:v for k,v in item.table_context.items() if k!='exact_cell_positions'}
+        self.assertEqual(original_meta,chunks[0]['table_context'])
+        self.assertTrue(item.table_context.get('exact_cell_positions'))
         self.assertTrue(item.review_required)
-        self.assertEqual(item.context_text,chunks[0]['text'])
+        self.assertTrue(item.context_text)
         self.assertTrue(all(s['block_id']=='source' for s in item.source_refs))
 
     def test_unchanged_n02_still_rejects_the_previous_v2_fragment_layout(self):

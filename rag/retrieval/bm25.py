@@ -13,7 +13,7 @@ from pathlib import Path
 
 from rank_bm25 import BM25Okapi
 
-from rag.contracts import RetrievalCandidates, is_search_only
+from rag.contracts import RetrievalCandidates, is_search_only, is_table_figure_layer
 
 from .tokenizer import TOKENIZER_VERSION, tokenize
 
@@ -62,12 +62,27 @@ def evidence_candidates(retrieval: RetrievalCandidates, chunks, blocks) -> Retri
     ])
 
 
-def covered_by_native_text(chunk: dict, native_pages: set, has_native: bool) -> bool:
+def is_native_text_chunk(chunk: dict) -> bool:
+    """PDF 텍스트 레이어에서 읽은 청크인지 확인한다."""
+    return (not is_table_figure_layer(chunk) and not is_search_only(chunk)
+            and chunk.get("text_origin", "pdf_native_text") != "ocr"
+            and not chunk.get("review_required"))
+
+
+def native_text_pages(chunks) -> set[int]:
+    """Collect the PDF pages covered by native-text chunks."""
+    return {
+        page for chunk in chunks if is_native_text_chunk(chunk)
+        for page in chunk.get("pdf_pages") or ()
+    }
+
+
+def covered_by_native_text(chunk: dict, native_pages: set[int], has_native: bool) -> bool:
     """OCR·VLM 청크의 모든 쪽에 이미 원문 텍스트 청크가 있으면 중복 보완본으로 본다.
 
     쪽 정보가 없는 청크는 예전처럼 문서에 원문 청크가 하나라도 있으면 보완본으로 본다.
     """
-    if not chunk.get("review_required"):
+    if is_table_figure_layer(chunk) or not (chunk.get("review_required") or chunk.get("text_origin") == "ocr"):
         return False
     pages = set(chunk.get("pdf_pages") or ())
     return pages <= native_pages if pages else has_native
@@ -80,9 +95,9 @@ def answer_chunks(chunks: list[dict]) -> list[dict]:
     화면이 원본 영역 이미지와 '이미지 판독' 배지를 함께 보여 준다.
     """
     eligible = [chunk for chunk in chunks if not is_search_only(chunk)]
-    native = [chunk for chunk in eligible if not chunk.get("review_required")]
-    native_pages = {page for chunk in native for page in chunk.get("pdf_pages") or ()}
-    return [chunk for chunk in eligible if not covered_by_native_text(chunk, native_pages, bool(native))]
+    native_pages = native_text_pages(eligible)
+    has_native = any(is_native_text_chunk(chunk) for chunk in eligible)
+    return [chunk for chunk in eligible if not covered_by_native_text(chunk, native_pages, has_native)]
 
 
 class BM25Retriever:

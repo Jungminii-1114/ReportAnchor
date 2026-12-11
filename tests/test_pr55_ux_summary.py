@@ -106,7 +106,7 @@ class TableFigureSummaryTests(unittest.TestCase):
         self.assertEqual(summary.pages[0].passages, [])
         self.assertEqual(page_text(demo, 1), "")
 
-    def test_legacy_vlm_tables_keep_the_approval_requirement(self):
+    def test_readable_legacy_vlm_tables_are_summarized_without_approval(self):
         native = block("native", 1, "사업 목표와 추진 계획을 설명한다.")
         text = "운영비 예산 4,566백만원"
         reviewed = block("reviewed", 2, text, kind="table", extraction_method="vlm_table", review_required=True)
@@ -115,12 +115,15 @@ class TableFigureSummaryTests(unittest.TestCase):
         chunk = dict(chunk_id="approval", doc_id=DOC.document_id, version_sha256=DOC.document_version,
                      review_required=True,
                      source_spans=[dict(block_id="reviewed", pdf_page=2, start_char=0, end_char=len(text))])
-        pending = summarize_document(doc, demo.blocks, [chunk])
-        self.assertEqual(pending.examined_pages, [1])
-        self.assertEqual(pending.pages[1].status, "pending_review")
+        summary = summarize_document(doc, demo.blocks, [chunk])
+        self.assertEqual(summary.examined_pages, [1, 2])
+        self.assertEqual(summary.pages[1].status, "text_extraction")
+        excerpt, = summary.pages[1].passages
+        self.assertEqual((excerpt.text, excerpt.kind), (text, "table"))
+        self.assertFalse(excerpt.source_ref["human_reviewed"])
         approved = summarize_document(doc, demo.blocks, [chunk], {"approval": {"fingerprint": "fixture"}})
         self.assertEqual(approved.examined_pages, [1, 2])
-        self.assertEqual(approved.pages[1].status, "reviewed_extraction")
+        self.assertEqual(approved.pages[1].status, "text_extraction")
         excerpt, = approved.pages[1].passages
         self.assertEqual((excerpt.text, excerpt.kind), (text, "table"))
         self.assertTrue(excerpt.source_ref["human_reviewed"])

@@ -21,11 +21,13 @@ from uuid import uuid4
 from rag.ingest.limits import MAX_PDF_PAGES
 from rag.contracts import (ComparisonTask, ContextExpansionConfig, CriteriaReviewTask, DocumentRef, RetrievalRequest,
                            RoutedTask, is_search_only, is_table_figure_layer)
+from rag.evidence_visual import visual_flags
 from rag.nodes.draft_answer import DraftAnswerNode
 from rag.nodes.get_source_context import anchored_table_cells, anchored_table_unit, build_chunk_lookup, get_source_context, load_block_lookup
 from rag.nodes.retrieve_evidence import retrieve_evidence
 from rag.nodes.verify_grounding import _validate_client_config
-from rag.retrieval.bm25 import BM25Retriever, covered_by_native_text, evidence_candidates, is_search_only_chunk
+from rag.retrieval.bm25 import (BM25Retriever, covered_by_native_text, evidence_candidates, is_native_text_chunk,
+                                is_search_only_chunk, native_text_pages)
 from rag.retrieval.tokenizer import tokenize
 from rag.workflows.document_qa import DocumentQAWorkflow
 from rag.workflows.comparative_analysis import ComparativeAnalysisWorkflow
@@ -572,10 +574,10 @@ class Workspace:
                     eligible = [c for c in demo.chunks if not is_search_only_chunk(c, demo.blocks)]
                     # 이슈 #56: 승인 여부로 답변 근거를 막지 않는다. 원문 텍스트가 이미 있는 쪽의 OCR·VLM 보완본만
                     # (승인되지 않았으면) 답변 인덱스에서 빼고 검토 목록에 남긴다.
-                    native = [c for c in eligible if not c.get("review_required")]
-                    native_pages = {page for c in native for page in c["pdf_pages"]}
+                    native_pages = native_text_pages(eligible)
+                    has_native = any(is_native_text_chunk(c) for c in eligible)
                     duplicate = {c["chunk_id"] for c in eligible
-                                 if covered_by_native_text(c, native_pages, bool(native)) and c["chunk_id"] not in approvals}
+                                 if covered_by_native_text(c, native_pages, has_native) and c["chunk_id"] not in approvals}
                     if source_mode == "primary":
                         index_chunks.extend(c for c in eligible if c["chunk_id"] not in duplicate)
                     elif source_mode == "review":
@@ -753,10 +755,18 @@ class Workspace:
         return dict(route="clarification", result=dict(kind="clarification", query=query, request_ref=request_ref,
             sources=[], elapsed_ms=0, message="어느 자료를 확인할까요? 왼쪽에서 문서를 추가하거나 선택해 주세요."))
 
+    @staticmethod
+    def _title_in_query(title, query):
+        """질문에 적힌 문서 이름. 업로드 제목은 파일 이름이라 확장자를 뺀 이름으로도 찾는다."""
+        if title in query:
+            return title
+        stem = Path(title).stem.strip()
+        return stem if stem != title and len(stem) >= 2 and stem in query else None
+
     def _new_browser_comparison(self, query, top_k, ids, request_ref, turn):
         demos = self._selected_demos(ids)
-        named = [(key, self.records[key]["title"]) for key, _ in demos if self.records[key]["title"] in query]
-        if len(demos) == 2 and (paired := self._period_documents(demos)):
+        named = [(key, written) for key, _ in demos if (written := self._title_in_query(self.records[key]["title"], query))]
+        if len(named) != 1 and len(demos) == 2 and (paired := self._period_documents(demos)):
             # 이슈 #59: 연도가 다른 PDF 두 개는 연도마다 제 문서에서 값을 찾는다. 비교 이력은 문서 하나 기준이라 남기지 않는다.
             job = self.compare(query, top_k, [key for key, _ in demos], request_ref, period_documents=paired)
             return dict(route=job["kind"], job_id=job["id"])
@@ -1021,7 +1031,8 @@ class Workspace:
                     sources.append(dict(summary_passage=True, document_key=document_key,
                         title=document.title, chunk_id=passage.ref, pages=[passage.pdf_page],
                         context_text=passage.text, text=passage.text, source_spans=[ref],
-                        context_source_spans=[ref], human_review=ref["human_reviewed"]))
+                        context_source_spans=[ref], human_review=ref["human_reviewed"],
+                        **visual_flags({}, demo.blocks, [passage.source_ref["block_id"]])))
         return dict(documents=summaries), sources
 
     def _summary_worker(self, key, query, top_k, ids, request_ref):
@@ -1063,7 +1074,8 @@ class Workspace:
                         sources.append(dict(claim_id=finding.claim_id, document_key=doc_key,
                             title=self.records[doc_key]["title"], chunk_id=source.chunk_id, pages=pages,
                             source_spans=refs, text="\\n".join(ref["text"] for ref in refs),
-                            human_review=approvals.get(source.chunk_id)))
+                            human_review=approvals.get(source.chunk_id),
+                            **visual_flags(chunks[source.chunk_id], blocks, (ref["block_id"] for ref in refs))))
                 response = dict(kind="claim_verification", query=query, request_ref=request_ref, document_ids=ids,
                     claim_result=dict(request_ref=result.request_ref, status=result.status,
                                       findings=[asdict(item) for item in result.findings]),
@@ -1111,7 +1123,9 @@ class Workspace:
                                 chunk_id=source["chunk_id"], pages=sorted({s["source_locator"]["pdf_page"] for s in spans}),
                                 text=text, context_text=context_text, source_spans=spans,
                                 context_source_spans=context_spans,
-                                human_review=approvals.get(source["chunk_id"])))
+                                human_review=approvals.get(source["chunk_id"]),
+                                **visual_flags(chunks[source["chunk_id"]], blocks,
+                                               (span["block_id"] for span in spans))))
                 n05 = state.get("n05")
                 trace = {"n05": dict(status=n05.status, outcome=n05.outcome)} if n05 else {}
                 criteria_trace = []
@@ -1246,7 +1260,8 @@ class Workspace:
                                 and s["start_char"] <= anchor.source_start < anchor.source_end <= s["end_char"]
                                 for s in source_chunk["source_spans"]),
                             source_spans=[], context_source_spans=[dict(block_id=anchor.block_id,
-                                start_char=anchor.source_start, end_char=anchor.source_end, text=anchor.text)]))
+                                start_char=anchor.source_start, end_char=anchor.source_end, text=anchor.text)],
+                            **visual_flags(source_chunk, demo.blocks, [anchor.block_id])))
                     for index, change in enumerate(result.reported_changes):
                         ref = change.source_ref
                         block = blocks[ref["block_id"]]
@@ -1255,7 +1270,8 @@ class Workspace:
                         sources.append(dict(reported_change=index, document_key=doc_key,
                             title=self.records[doc_key]["title"], chunk_id=f'reported-{index}',
                             pages=[block["pdf_page"]], text=change.reported_text, context_text=change.reported_text,
-                            source_spans=[span], context_source_spans=[span]))
+                            source_spans=[span], context_source_spans=[span],
+                            **visual_flags({}, blocks, [ref["block_id"]])))
                 source_query = (conversation or {}).get("effective_query", query)
                 sources.extend(self._review_sources(demos, source_query, top_k, request_ref, tokenize(source_query)))
                 original = (conversation or {}).get("original_query", query)

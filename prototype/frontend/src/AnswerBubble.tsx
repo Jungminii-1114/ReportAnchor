@@ -30,21 +30,44 @@ function ImageReadingBadge() {
 }
 
 /** 이슈 #57: 표·그림·스캔 근거는 판독 확실성과 관계없이 원본 영역 이미지를 답변 아래에 함께 보여 준다. */
-function RegionImages({ citations, onJump }: { citations: Citation[]; onJump: (citation: Citation) => void }) {
-  const [failed, setFailed] = useState<Set<number>>(() => new Set());
-  const shown = citations.filter((citation) => citation.region_image && !failed.has(citation.n)).slice(0, 4);
-  if (!shown.length) return null;
-  return <div className="region-images" aria-label="원본 영역">
-    {shown.map((citation) => <figure key={citation.n} className="region-image">
-      <button type="button" onClick={() => onJump(citation)}
-        aria-label={`근거 ${citation.n} 원본 영역, ${citation.title} p.${citation.page}로 이동`}>
-        <img src={api.regionImageUrl(citation.document_id, citation.page, citation.chunk_id)} loading="lazy"
-          alt={`근거 ${citation.n}의 원본 영역 (p.${citation.page})`}
-          onError={() => setFailed((prev) => new Set(prev).add(citation.n))} />
-      </button>
-      <figcaption>[{citation.n}] p.{citation.page}{citation.image_reading && <ImageReadingBadge />}</figcaption>
-    </figure>)}
-  </div>;
+function RegionImages({ citations, onJump }: {
+  citations: Citation[];
+  onJump: (citation: Citation, hasHighlight?: boolean) => void;
+}) {
+  const [failed, setFailed] = useState<Set<string>>(() => new Set());
+  const [expanded, setExpanded] = useState(false);
+  const id = useId();
+  const previews = citations.filter((citation) => citation.region_image);
+  if (!previews.length) return null;
+  const initialCount = 4;
+  const remaining = previews.length - initialCount;
+  const shown = expanded ? previews : previews.slice(0, initialCount);
+  return <>
+    <div className="region-images" id={id} role="group" aria-label="원본 영역">
+      {shown.map((citation) => {
+        const url = api.regionImageUrl(citation.document_id, citation.page, citation.chunk_id, citation.highlight_block_ids);
+        const failedToLoad = failed.has(url);
+        return <figure key={citation.n} className="region-image">
+          {!failedToLoad && <button type="button" className="region-image-preview" onClick={() => onJump(citation)}
+            aria-label={`근거 ${citation.n} 원본 영역, ${citation.title} p.${citation.page}로 이동`}>
+            <img src={url} loading="lazy" alt={`근거 ${citation.n}의 원본 영역 (p.${citation.page})`}
+              onError={() => setFailed((prev) => new Set(prev).add(url))} />
+          </button>}
+          <figcaption>
+            [{citation.n}]{' '}{failedToLoad
+              ? <button type="button" className="page-link" onClick={() => onJump(citation, false)}
+                aria-label={`근거 ${citation.n}, ${citation.title} p.${citation.page} 원본 보기`}>p.{citation.page} 원본 보기</button>
+              : `p.${citation.page}`}
+            {citation.image_reading && <ImageReadingBadge />}
+          </figcaption>
+        </figure>;
+      })}
+    </div>
+    {remaining > 0 && <button type="button" className="text-button region-images-toggle" aria-controls={id}
+      aria-expanded={expanded} onClick={() => setExpanded((prev) => !prev)}>
+      {expanded ? '접기' : `더 보기 (${remaining})`}
+    </button>}
+  </>;
 }
 
 function citationSource(citation: Citation): SourceReference {
@@ -208,7 +231,7 @@ export function AnswerBubble({ review, documents, onJump, onChoose, showEvidence
   const answer = review.answer;
   const citations = generalChat ? [] : answer?.citations ?? [];
   const citationsByNumber = new Map(citations.map((citation) => [citation.n, citation]));
-  const jump = (citation: Citation) => onJump(citationSource(citation), citation.page);
+  const jump = (citation: Citation, hasHighlight?: boolean) => onJump(citationSource(citation), citation.page, hasHighlight);
 
   function renderCitations(numbers: number[]) {
     return numbers.map((number) => {
@@ -280,7 +303,6 @@ export function AnswerBubble({ review, documents, onJump, onChoose, showEvidence
                   {block.page_count === null ? `읽을 수 있었던 ${block.examined_count}쪽 확인` : `전체 ${block.page_count}쪽 중 ${block.examined_count}쪽 원문 확인`}
                 </p>
                 {block.unavailable_pages.length > 0 && <p className="evidence-notice">텍스트를 읽지 못한 쪽 {block.unavailable_pages.join(', ')}</p>}
-                {block.pending_pages.length > 0 && <p className="evidence-notice">검토 대기 추출이 있는 쪽 {block.pending_pages.join(', ')}</p>}
                 {block.sections.length === 0 && <p className="answer-text">요약에 인용할 원문을 확인하지 못했어요.</p>}
                 {block.sections.map((section, sectionIndex) => <div key={sectionIndex}>
                   <h4>{section.heading}</h4>
