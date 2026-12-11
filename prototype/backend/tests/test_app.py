@@ -534,6 +534,31 @@ def test_n10_t02_runs_engine_criteria_review(env):
     assert review["route"] == "T-02" and review["answer"]["blocks"][0]["type"] == "checklist"
 
 
+@pytest.mark.parametrize("question", [
+    '다음 문장이 맞는지 검증해 줘: "{claim}"',
+    '다음 주장이 원문과 맞는지 확인해 줘: “{claim}”',
+    '보고서에 "{claim}"라고 나오는데 틀린 내용이야?',
+])
+def test_n10_t04_verifies_the_quoted_statement(env, question):
+    """따옴표 밖의 말투와 관계없이, 모델이 T-04를 고르면 따옴표 안의 문장 하나를 검증한다."""
+    reply = {"route": "T-04", "summary_scope": "none", "chat_reply": None, "reason": "주장 검증"}
+    review, calls, art = n10_case(env, reply, question.format(claim=SUPPORTED_CLAIM), [env["doc_id"]], "req_n10_t04_quoted")
+    assert art["n10"]["executed_tool"] == "T-04" and review["thread_status"] == "complete"
+    item, = review["answer"]["blocks"][0]["items"]
+    assert item["statement"] == SUPPORTED_CLAIM and item["verdict"] == "supported"
+
+
+@pytest.mark.parametrize("question", [
+    '"경상운영비" 관련 주장을 검증하고 싶어',
+    '"2025년 경상운영비는 얼마인가요?" 이 내용을 검증하고 싶어',
+    '"2025년 경상운영비는 늘었다." 또는 "2025년 경상운영비는 줄었다." 중에 맞는 주장을 골라 줘',
+])
+def test_n10_t04_still_asks_when_there_is_no_single_quoted_statement(env, question):
+    reply = {"route": "T-04", "summary_scope": "none", "chat_reply": None, "reason": "주장 검증"}
+    review, calls, art = n10_case(env, reply, question, [env["doc_id"]], "req_n10_t04_unclear")
+    assert review["thread_status"] == "clarification" and [call["kind"] for call in calls] == ["N-10"]
+
+
 def test_n10_t03_runs_engine_comparison_on_cloud_model(env):
     reply = {"route": "T-03", "summary_scope": "none", "chat_reply": None, "reason": "수치 비교"}
     review, calls, art = n10_case(env, reply, "2024년과 2025년 경상운영비 차액을 알려줘", [env["doc_id"]],

@@ -37,7 +37,7 @@ from rag.contracts import is_search_only, is_table_figure_layer  # noqa: E402
 from rag.retrieval.bm25 import is_search_only_chunk  # noqa: E402
 from rag.web.comparison_context import followup_request, load_history  # noqa: E402
 from rag.web.conversation import audit_evidence, evidence_question, is_followup, replace_question_year, year_followup  # noqa: E402
-from rag.web.query_router import claim_request, route_question  # noqa: E402
+from rag.web.query_router import claim_request, quoted_statement, route_question  # noqa: E402
 from rag.web.workspace import Workspace  # noqa: E402
 from scripts.run_rag_demo import Demo, SEARCH_ONLY_LABEL  # noqa: E402
 
@@ -450,7 +450,7 @@ class RagAdapter:
                 art["effective_question"] = effective_question
             question = effective_question
         elif decision.executed_tool == "T-04":
-            statement = claim_request(question)
+            statement = claim_request(question) or quoted_statement(question)
             if not statement:
                 message = "검증할 문장을 알려 주세요. 예를 들어 ‘검증: 2025년 경상운영비는 5,000백만원이다.’처럼 입력하세요."
                 return build_review(ref, mode, "clarification", summary=message, answer=compose_text(message), route=route)
