@@ -30,10 +30,11 @@ export interface Turn {
 
 export interface UploadProgress { current: number; total: number; progress?: number }
 
+// [ ]가 있는 예시는 보내지 않고 입력창에 채워, 사용자가 빈칸을 바꾸게 한다.
 const exampleQuestions = [
   '이 문서의 핵심 내용을 알려줘',
-  '이 문서가 제시한 조건을 충족하는지 검토해줘',
-  '문서에 나온 주요 수치를 비교해줘',
+  '2024년과 2025년 [지표] 차액을 알려줘',
+  '검증: [확인할 문장]',
 ];
 
 function pendingAnswerText({ stage, mode }: Turn) {
@@ -107,6 +108,19 @@ export function ReviewPanel(props: ReviewPanelProps) {
     if (submit(question)) setQuestion('');
   }
 
+  function fillExample(example: string) {
+    const start = example.indexOf('[');
+    if (start < 0) {
+      if (submit(example)) input.current?.focus();
+      return;
+    }
+    setQuestion(example);
+    requestAnimationFrame(() => {
+      input.current?.focus();
+      input.current?.setSelectionRange(start, example.indexOf(']') + 1);
+    });
+  }
+
   return <aside className="review-panel" id="review-panel" aria-label="검토 대화">
     <header className="pane-header review-header">
       <h1>대화</h1>
@@ -157,9 +171,7 @@ export function ReviewPanel(props: ReviewPanelProps) {
     }}>
       {props.turns.length === 0 && <ul className="question-examples" aria-label="예시 질문">
         {exampleQuestions.map((example) => <li key={example}>
-          <button type="button" disabled={!acceptsQuestions || props.selectedCount === 0} onClick={() => {
-            if (submit(example)) input.current?.focus();
-          }}>{example}</button>
+          <button type="button" disabled={!acceptsQuestions || props.selectedCount === 0} onClick={() => fillExample(example)}>{example}</button>
         </li>)}
       </ul>}
       {props.turns.map((turn) => <article className="turn" key={turn.id}>

@@ -25,6 +25,7 @@ ROUTES = (*PILOT_TOOLS, "general_chat", "needs_clarification", "unsupported_requ
 MAX_TITLES = 20
 MAX_TITLE_CHARS = 120
 MAX_CHAT_REPLY_CHARS = 600
+CHAT_FALLBACK = "문서에 대해 궁금한 점을 물어보세요."
 
 CLARIFY_NO_DOCUMENT = "질문할 문서를 먼저 추가하거나 선택해 주세요."
 CLARIFY_HANDOFF_DOCUMENT = "확인할 문서를 선택한 뒤 다시 질문해 주세요."
@@ -252,7 +253,7 @@ def interpret(resp: dict[str, Any], question: str, doc_count: int, *,
             return clarify(guard="general_chat_blocked_handoff_reference", message=CLARIFY_VAGUE)
         reply = resp.get("chat_reply")
         if not isinstance(reply, str) or not reply.strip():
-            raise ModelError("bad_chat_reply", "대화 답변 형식이 올바르지 않습니다.")
+            reply = CHAT_FALLBACK  # 작은 모델이 답변을 비워도 인사가 오류로 끝나지 않게 한다.
         return RouteDecision("general_chat", route, None, None, chat_reply=reply.strip()[:MAX_CHAT_REPLY_CHARS],
                              reason=reason)
     if route in available_tools:
