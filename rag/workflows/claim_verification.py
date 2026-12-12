@@ -48,14 +48,52 @@ class ClaimReviewResult:
 _QUOTED_PASSAGE = re.compile(r'"([^"]{12,350})"|“([^”]{12,350})”')
 
 
-def _verbatim_sources(reason: str, items: list[EvidenceItem], blocks: dict) -> list[EvidenceSource]:
+_MONTH_CLAIM = re.compile(
+    r"(?P<event>[가-힣A-Za-z][가-힣A-Za-z· ]{2,75}?)(?:\s*일정)?(?:은|는|이|가)\s*"
+    r"(?P<month>1[0-2]|[1-9])월(?:이다|입니다|이에요|에\s*(?:계획됐다|예정이다|진행된다))?[.。]?"
+)
+
+
+def _schedule_evidence(statement, items, verdict):
+    """Require the event and month on the same source row. Never promote a verdict."""
+    claim = _MONTH_CLAIM.fullmatch(statement.strip())
+    if not claim or verdict not in (Verdict.SUPPORTED, Verdict.CONTRADICTED):
+        return None
+    event = "".join(claim["event"].split())
+    if len(event) < 4 or re.search(r"아니|않|또는|그리고|이전|이후|부터|까지", event):
+        return None
+    pattern = re.compile(re.escape(event) + r"(1[0-2]|[1-9])월[.]?")
+    matches = {}
+    for item in items:
+        if item.search_only or item.review_required:
+            continue
+        lines = [s.strip() for s in item.context_text.splitlines() if s.strip()]
+        # Native extraction may serialize a single two-cell row as two separate lines.
+        # Never join arbitrary lines in a longer chunk.
+        if len(lines) == 2 and "".join(lines[0].split()) == event and re.fullmatch(r"(?:1[0-2]|[1-9])월", lines[1]):
+            lines = [item.context_text.strip()]
+        for line in lines:
+            match = pattern.fullmatch("".join(line.split()).strip("•○∘∙-"))
+            if match:
+                matches.setdefault(int(match[1]), []).append((line.strip(), item))
+    if len(matches) != 1:
+        return []
+    month, hits = next(iter(matches.items()))
+    if (month == int(claim["month"])) != (verdict == Verdict.SUPPORTED):
+        return []
+    return hits
+
+
+def _verbatim_sources(reason: str, items: list[EvidenceItem], blocks: dict, *, schedule_line=None) -> list[EvidenceSource]:
     """Resolve quoted verdict evidence to in-scope PDF offsets, if every quote is unambiguous."""
     quotes = list(dict.fromkeys((match[1] or match[2]).replace(r"\n", "\n").strip()
                                 for match in _QUOTED_PASSAGE.finditer(reason)))
+    if schedule_line is not None:
+        quotes = [schedule_line]
     sources: dict[str, EvidenceSource] = {}
     for quote in quotes:
         words = quote.split()
-        if not words or len("".join(words)) < 12:
+        if not words or (schedule_line is None and len("".join(words)) < 12):
             return []
         pattern = re.compile(r"\s+".join(map(re.escape, words)))
         locations = {}
@@ -165,6 +203,21 @@ class ClaimVerificationWorkflow:
             # Keep an existing deterministic proof authoritative. Narrow model citations only using
             # locations matched against the original PDF extraction and keep candidates in the audit.
             sources = _verbatim_sources(check.reason, items, self.blocks) or sources
+        schedule = _schedule_evidence(statement, items, check.verdict)
+        if schedule is not None and not check.source_refs:
+            if not schedule:
+                return ClaimReviewFinding(claim_id, statement, Verdict.INSUFFICIENT,
+                                          "같은 일정 행에서 해당 행사와 판정에 맞는 월을 확인하지 못했습니다.")
+            # A different event in the same month is never a citation for this claim.
+            narrowed = []
+            for line, item in schedule:
+                narrowed = _verbatim_sources("", [item], self.blocks, schedule_line=line)
+                if narrowed:
+                    break
+            if not narrowed:
+                return ClaimReviewFinding(claim_id, statement, Verdict.INSUFFICIENT,
+                                          "일정표에서 해당 행의 원문 위치를 확인하지 못했습니다.")
+            sources = narrowed
         if context.status == "partial" and check.verdict != Verdict.INSUFFICIENT:
             return ClaimReviewFinding(claim_id, statement, Verdict.INSUFFICIENT,
                                       "일부 후보 원문을 확보하지 못해 판정을 보류했습니다.", sources)

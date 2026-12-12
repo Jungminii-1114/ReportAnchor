@@ -69,6 +69,22 @@ _TWO_YEAR_LIST = re.compile(
 )
 
 
+# Reject unambiguous different measures before a slot model can drop one of them.
+_TWO_MEASURES = re.compile(
+    r"(?:19|20)\d{2}년(?:도)?\s+(?P<left>[가-힣A-Za-z·]{2,32})\s*(?:예산|금액|총액)?(?:과|와|및|,)\s*"
+    r"(?:19|20)\d{2}년(?:도)?\s+(?P<right>[가-힣A-Za-z·]{2,32}?)"
+    r"(?:\s+(?:예산|금액|총액))?(?:의|을|를)?\s+(?:차이|차액|비교|증감)"
+)
+
+
+def _different_measures(question):
+    pair = _TWO_MEASURES.search(question)
+    if pair is None:
+        return False
+    a, b = (re.sub(r"(?:예산|금액|총액)$", "", s) for s in pair.groups())
+    return bool(a and b and a != b)
+
+
 def _simple_metric(question):
     question = _EXPENDITURE_BASIS.sub("", question, count=1)
     match = _TWO_YEAR_LIST.fullmatch(question)
@@ -144,7 +160,9 @@ def _read_slots(raw: str, question: str):
     exact_keys(obj, ("metric", "document_mentions", "constraints", "operations", "unsupported"))
     metric = obj["metric"]
     split_metrics = []
-    if metric is not None and (not text(metric) or metric.strip() not in question):
+    if metric is not None and not text(metric):
+        raise ValueError("invalid metric")
+    if metric is not None and metric.strip() not in question:
         # '경상운영비, 인건비'처럼 질문의 지표 여러 개를 묶은 값은 다중 지표 요청이다.
         split_metrics = [part for part in _METRIC_LIST.split(metric.strip()) if part]
         if len(split_metrics) < 2 or any(part not in question for part in split_metrics):
@@ -326,6 +344,12 @@ class DefineComparisonNode:
                 raise ValueError
         except (ValueError, TypeError):
             return failure("validate_input", "INVALID_COMPARISON_TASK", "요청·질문·문서 범위를 확인하세요.")
+
+        if _different_measures(task.question):
+            return NodeResult("success", ComparisonDefinition(task.request_ref, None, [], ["multiple_metrics"]),
+                              {"validate_input": StepDiagnostic("success"),
+                               "extract_slots": StepDiagnostic("skipped", reason="두 연도의 지표가 다릅니다.")},
+                              "unsupported_comparison")
 
         if task.resolved_spec is not None:
             try:

@@ -1,0 +1,476 @@
+{
+  "inputs": {
+    "structure_pages.jsonl": "97ece43d22fcc78d7348453ea4bf7ec35aee0ea57a996e78b04f81aa6386b2ba",
+    "questions.jsonl": "28725460ba0b6a144c3fde33808010306a6698c57e1ea0035d0d7f677f41c5fa",
+    "release-tables/exp01_tables__b1.jsonl": "293483c371fc9f1dfeaefa39b27c36fef6eafa8a7e672b6cb20671387dec7393",
+    "release-tables/exp01_tables__docling.jsonl": "b24bc677970bb5031f1640ab6ca2a87c653be1c570b16033f62f022c4df4054d",
+    "cite-deepseek/exp04_agent__full.jsonl": "0af6df2b5ba144b7773389b604b0714d28f51b97564816e5fc8cb4385e2fa4c5",
+    "ai-draft/cite-deepseek-review.jsonl": "5d6593deb9aa5a0636ab2199f31c17f7794dac0863daed9409f40c221bc9aa47",
+    "cite-qwen/exp04_agent__full.jsonl": "7e78e5f5fdf39e144bdea7f43612225f831bf1b21470d9fd800b010d2c03ffd5",
+    "ai-draft/cite-qwen-review.jsonl": "1d8dc197301c188a50e0b99fa45fd801e94161af9914a1513a9400fd59b3bf52"
+  },
+  "versions": {
+    "D1": "0530d100e08517b60bb2acb9504d7ead70107f0c23a586738fb37e2191d1add8",
+    "D6": "d99d02ad4b90e19dc1f8e2d4de5cb4c99710081da24b1a356be193d96415b3ec"
+  },
+  "pymupdf": "1.28.2",
+  "tables": {
+    "b1": {
+      "D1/109": {
+        "tp": 4,
+        "fp": 24,
+        "fn": 18,
+        "precision": 0.14285714285714285,
+        "recall": 0.18181818181818182,
+        "f1": 0.16
+      },
+      "D1": {
+        "tp": 17,
+        "fp": 38,
+        "fn": 28,
+        "precision": 0.3090909090909091,
+        "recall": 0.37777777777777777,
+        "f1": 0.34
+      },
+      "total": {
+        "tp": 29,
+        "fp": 100,
+        "fn": 90,
+        "precision": 0.2248062015503876,
+        "recall": 0.24369747899159663,
+        "f1": 0.23387096774193547
+      },
+      "D1/112": {
+        "tp": 13,
+        "fp": 14,
+        "fn": 10,
+        "precision": 0.48148148148148145,
+        "recall": 0.5652173913043478,
+        "f1": 0.52
+      },
+      "D6/17": {
+        "tp": 4,
+        "fp": 32,
+        "fn": 32,
+        "precision": 0.1111111111111111,
+        "recall": 0.1111111111111111,
+        "f1": 0.1111111111111111
+      },
+      "D6": {
+        "tp": 12,
+        "fp": 62,
+        "fn": 62,
+        "precision": 0.16216216216216217,
+        "recall": 0.16216216216216217,
+        "f1": 0.16216216216216217
+      },
+      "D6/18": {
+        "tp": 8,
+        "fp": 30,
+        "fn": 30,
+        "precision": 0.21052631578947367,
+        "recall": 0.21052631578947367,
+        "f1": 0.21052631578947367
+      }
+    },
+    "docling": {
+      "D1/109": {
+        "tp": 12,
+        "fp": 10,
+        "fn": 10,
+        "precision": 0.5454545454545454,
+        "recall": 0.5454545454545454,
+        "f1": 0.5454545454545454
+      },
+      "D1": {
+        "tp": 28,
+        "fp": 13,
+        "fn": 17,
+        "precision": 0.6829268292682927,
+        "recall": 0.6222222222222222,
+        "f1": 0.6511627906976745
+      },
+      "total": {
+        "tp": 102,
+        "fp": 13,
+        "fn": 17,
+        "precision": 0.8869565217391304,
+        "recall": 0.8571428571428571,
+        "f1": 0.8717948717948718
+      },
+      "D1/112": {
+        "tp": 16,
+        "fp": 3,
+        "fn": 7,
+        "precision": 0.8421052631578947,
+        "recall": 0.6956521739130435,
+        "f1": 0.7619047619047619
+      },
+      "D6/17": {
+        "tp": 36,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0
+      },
+      "D6": {
+        "tp": 74,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0
+      },
+      "D6/18": {
+        "tp": 38,
+        "fp": 0,
+        "fn": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0
+      }
+    }
+  },
+  "citations": {
+    "cite-deepseek": {
+      "total": {
+        "runs": 114,
+        "cited_runs": 66,
+        "dangling": 0,
+        "located": 253,
+        "citations": 273,
+        "unlinked": 0,
+        "pairs": 278,
+        "not_located": 20,
+        "location_rate": 0.9267399267399268
+      },
+      "T-01": {
+        "runs": 66,
+        "cited_runs": 39,
+        "dangling": 0,
+        "located": 50,
+        "citations": 59,
+        "unlinked": 0,
+        "pairs": 64,
+        "not_located": 9,
+        "location_rate": 0.847457627118644
+      },
+      "T-02": {
+        "runs": 9,
+        "cited_runs": 6,
+        "dangling": 0,
+        "located": 10,
+        "citations": 13,
+        "unlinked": 0,
+        "pairs": 13,
+        "not_located": 3,
+        "location_rate": 0.7692307692307693
+      },
+      "T-03": {
+        "runs": 12,
+        "cited_runs": 0,
+        "dangling": 0,
+        "location_rate": null
+      },
+      "T-04": {
+        "runs": 12,
+        "cited_runs": 12,
+        "dangling": 0,
+        "located": 24,
+        "citations": 32,
+        "unlinked": 0,
+        "pairs": 32,
+        "not_located": 8,
+        "location_rate": 0.75
+      },
+      "T-05": {
+        "runs": 6,
+        "cited_runs": 6,
+        "dangling": 0,
+        "located": 153,
+        "citations": 153,
+        "unlinked": 0,
+        "pairs": 153,
+        "location_rate": 1.0
+      },
+      "multi": {
+        "runs": 3,
+        "cited_runs": 3,
+        "dangling": 0,
+        "located": 16,
+        "citations": 16,
+        "unlinked": 0,
+        "pairs": 16,
+        "location_rate": 1.0
+      },
+      "ambiguous": {
+        "runs": 3,
+        "cited_runs": 0,
+        "dangling": 0,
+        "location_rate": null
+      },
+      "unsupported": {
+        "runs": 3,
+        "cited_runs": 0,
+        "dangling": 0,
+        "location_rate": null
+      },
+      "semantic": {
+        "correct": 198,
+        "total": 278,
+        "pending": 0,
+        "accuracy": 0.7122302158273381
+      },
+      "verbatim": {
+        "correct": 153,
+        "total": 153,
+        "pending": 0,
+        "accuracy": 1.0
+      },
+      "non_verbatim": {
+        "correct": 45,
+        "total": 125,
+        "pending": 0,
+        "accuracy": 0.36
+      }
+    },
+    "cite-qwen": {
+      "total": {
+        "runs": 114,
+        "cited_runs": 51,
+        "dangling": 0,
+        "located": 702,
+        "citations": 726,
+        "unlinked": 0,
+        "pairs": 729,
+        "not_located": 24,
+        "location_rate": 0.9669421487603306
+      },
+      "T-01": {
+        "runs": 66,
+        "cited_runs": 27,
+        "dangling": 0,
+        "located": 405,
+        "citations": 405,
+        "unlinked": 0,
+        "pairs": 405,
+        "location_rate": 1.0
+      },
+      "T-02": {
+        "runs": 9,
+        "cited_runs": 3,
+        "dangling": 0,
+        "not_located": 9,
+        "citations": 15,
+        "unlinked": 0,
+        "pairs": 15,
+        "located": 6,
+        "location_rate": 0.4
+      },
+      "T-03": {
+        "runs": 12,
+        "cited_runs": 3,
+        "dangling": 0,
+        "located": 3,
+        "citations": 3,
+        "unlinked": 0,
+        "pairs": 6,
+        "location_rate": 1.0
+      },
+      "T-04": {
+        "runs": 12,
+        "cited_runs": 9,
+        "dangling": 0,
+        "located": 18,
+        "citations": 33,
+        "unlinked": 0,
+        "pairs": 33,
+        "not_located": 15,
+        "location_rate": 0.5454545454545454
+      },
+      "T-05": {
+        "runs": 6,
+        "cited_runs": 6,
+        "dangling": 0,
+        "located": 153,
+        "citations": 153,
+        "unlinked": 0,
+        "pairs": 153,
+        "location_rate": 1.0
+      },
+      "multi": {
+        "runs": 3,
+        "cited_runs": 3,
+        "dangling": 0,
+        "located": 117,
+        "citations": 117,
+        "unlinked": 0,
+        "pairs": 117,
+        "location_rate": 1.0
+      },
+      "ambiguous": {
+        "runs": 3,
+        "cited_runs": 0,
+        "dangling": 0,
+        "location_rate": null
+      },
+      "unsupported": {
+        "runs": 3,
+        "cited_runs": 0,
+        "dangling": 0,
+        "location_rate": null
+      },
+      "semantic": {
+        "correct": 672,
+        "total": 729,
+        "pending": 0,
+        "accuracy": 0.9218106995884774
+      },
+      "verbatim": {
+        "correct": 657,
+        "total": 657,
+        "pending": 0,
+        "accuracy": 1.0
+      },
+      "non_verbatim": {
+        "correct": 15,
+        "total": 72,
+        "pending": 0,
+        "accuracy": 0.20833333333333334
+      }
+    }
+  },
+  "review_status": "AI draft only. Not a final release score.",
+  "citation_engine": "38ceec53bc77-dirty",
+  "path_a": {
+    "bfdfb7c": {
+      "docling": "2.155.0",
+      "pymupdf": "1.28.2",
+      "scores": {
+        "D1/109": {
+          "tp": 12,
+          "fp": 10,
+          "fn": 10,
+          "precision": 0.5454545454545454,
+          "recall": 0.5454545454545454,
+          "f1": 0.5454545454545454
+        },
+        "D1": {
+          "tp": 28,
+          "fp": 13,
+          "fn": 17,
+          "precision": 0.6829268292682927,
+          "recall": 0.6222222222222222,
+          "f1": 0.6511627906976745
+        },
+        "total": {
+          "tp": 102,
+          "fp": 13,
+          "fn": 17,
+          "precision": 0.8869565217391304,
+          "recall": 0.8571428571428571,
+          "f1": 0.8717948717948718
+        },
+        "D1/112": {
+          "tp": 16,
+          "fp": 3,
+          "fn": 7,
+          "precision": 0.8421052631578947,
+          "recall": 0.6956521739130435,
+          "f1": 0.7619047619047619
+        },
+        "D6/17": {
+          "tp": 36,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "D6": {
+          "tp": 74,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "D6/18": {
+          "tp": 38,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        }
+      },
+      "tables": 8,
+      "review_required": 4
+    },
+    "candidate": {
+      "docling": "2.155.0",
+      "pymupdf": "1.28.2",
+      "scores": {
+        "D1/109": {
+          "tp": 22,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "D1": {
+          "tp": 42,
+          "fp": 3,
+          "fn": 3,
+          "precision": 0.9333333333333333,
+          "recall": 0.9333333333333333,
+          "f1": 0.9333333333333333
+        },
+        "total": {
+          "tp": 116,
+          "fp": 3,
+          "fn": 3,
+          "precision": 0.9747899159663865,
+          "recall": 0.9747899159663865,
+          "f1": 0.9747899159663865
+        },
+        "D1/112": {
+          "tp": 20,
+          "fp": 3,
+          "fn": 3,
+          "precision": 0.8695652173913043,
+          "recall": 0.8695652173913043,
+          "f1": 0.8695652173913043
+        },
+        "D6/17": {
+          "tp": 36,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "D6": {
+          "tp": 74,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        },
+        "D6/18": {
+          "tp": 38,
+          "fp": 0,
+          "fn": 0,
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0
+        }
+      },
+      "tables": 8,
+      "review_required": 4
+    }
+  }
+}

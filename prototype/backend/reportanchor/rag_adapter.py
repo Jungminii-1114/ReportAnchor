@@ -213,7 +213,7 @@ def _whole_summary_request(question: str) -> bool:
     scope = router.summary_scope(question)
     if scope in ("none", "partial"):
         return False
-    if scope == "whole":
+    if scope == "whole" or router.explicit_summary(question):
         return True
     try:
         return route_question(question)[0] == "summary"

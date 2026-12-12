@@ -157,11 +157,12 @@ def _actual_values(year, metric, unit, items: list[EvidenceItem]):
             values.setdefault(number * 10 ** power, raw if raw.endswith(source_unit) else raw + source_unit)
 
     if year is None:
-        pattern = re.compile(r"(?<![\w])" + re.escape(metric) + r"\s*(?:은|는|이|가|:|：)?\s*"
+        label = r"[ \t]*".join(map(re.escape, "".join(metric.split())))
+        pattern = re.compile(r"(?<![\w])" + label + r"[ \t]*(?:은|는|이|가|:|：)?[ \t]*"
                              r"((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(" + _UNIT_PATTERN + r")(?:$|[\s.,;)]|" + _PARTICLE + ")")
         for item in items:
             for amount, source_unit in pattern.findall(item.context_text):
-                add(amount, source_unit)
+                add(amount, "".join(source_unit.split()))
         return values, None
     target = ComparisonTarget("target_001", ComparisonPeriod(f"{year}년", year), "doc", "version")
     other = ComparisonTarget("target_002", ComparisonPeriod(f"{year - 1}년", year - 1), "doc", "version")

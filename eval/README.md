@@ -137,3 +137,7 @@ HF_HUB_OFFLINE=1 python scripts/ingest_uploaded_pdf.py --extractor table-figure 
 ```
 
 기존 `harness.tracing.engine_table_dump`에 출력 디렉터리의 chunks JSONL을 넣는다. 제품 앱에 검증 우회 옵션은 추가되지 않았다.
+
+## 추가 검증 · 표 구조화와 인용 정확도
+
+[표본, 산식, 검수 방법과 실행 절차](../docs/evidence-quality-2026-12-13.md)를 참고한다. 기존 30개 셀 적중률, 쪽 단위 인용 정밀도와 구분해 보고한다.

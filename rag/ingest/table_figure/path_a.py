@@ -261,11 +261,168 @@ def _column_repair_reasons(cells: list[dict]) -> list[str]:
     return reasons
 
 
+def _rejoin_notes(cells, words):
+    """Restore a bulleted trailing notes column fragmented into word-sized slots."""
+    headers = [i for i, c in enumerate(cells) if c.get("column_header")]
+    if not headers:
+        return False
+    end = max(cells[i]["col"] for i in headers)
+    last = sorted((i for i in headers if cells[i]["col"] == end), key=lambda i: cells[i]["row"])
+    title = norm_text(join_words([w for i in last for w in words.get(i, [])]))
+    if title not in {"사유", "주요사유", "증감사유", "비고", "주요내용"}:
+        return False
+    start = max((cells[i]["col"] + cells[i]["col_span"] for i in headers
+                 if cells[i]["col"] < end), default=0)
+    if not start or start > end:
+        return False
+    body = {}
+    for i, cell in enumerate(cells):
+        if cell["col"] >= start and not cell.get("column_header"):
+            body.setdefault(cell["row"], []).append(i)
+    if not body or not any(len(indices) > 1 for indices in body.values()):
+        return False
+    bullets = {"∘", "∙", "•", "○", "◦"}
+    moves = []
+    for row, indices in body.items():
+        if any(cells[i]["row_span"] != 1 or cells[i].get("row_header") for i in indices):
+            return False
+        tokens = reading_order([w for i in indices for w in words.get(i, [])])
+        if not tokens:
+            return False
+        prev = [i for i, c in enumerate(cells) if c["row"] == row and c["col"] == start - 1]
+        if len(prev) != 1:
+            return False
+        left = reading_order(words.get(prev[0], []))
+        # Only move a detached list marker, never digits or a sign.
+        if len(left) == 2 and left[1].text in bullets and norm_number(left[0].text) is not None:
+            tokens.insert(0, left[1])
+            moves.append((prev[0], [left[0]]))
+        if (tokens[0].text[0] not in bullets or any(w.text in bullets for w in tokens[1:])
+                or any(abs(w.bbox[3] - tokens[0].bbox[3]) > 3 for w in tokens)
+                or any(norm_number(w.text) is not None for w in tokens)):
+            return False
+        moves.append((indices[0], tokens))
+    for i, tokens in moves:
+        words[i] = tokens
+    for indices in [last, *body.values()]:
+        cells[indices[0]].update(col=start, col_span=1)
+        for i in indices[1:]:
+            cells[i]["_absorbed"] = True
+    words[last[0]] = [w for i in last for w in words.get(i, [])]
+    cells[last[0]]["row_span"] = max(cells[i]["row"] + cells[i]["row_span"] for i in last) - cells[last[0]]["row"]
+    return True
+
+
+def _repair_total_headers(cells, words):
+    """Use the PDF's leading total label only if the following columns are numeric."""
+    rows = {}
+    for i, c in enumerate(cells):
+        rows.setdefault(c["row"], []).append(i)
+    repaired = []
+    for indices in rows.values():
+        indices.sort(key=lambda i: cells[i]["col"])
+        if len(indices) < 3 or any(cells[i].get("column_header") for i in indices):
+            continue
+        a, b = indices[:2]
+        first, second = cells[a], cells[b]
+        if any(cells[i]["col_span"] != 1 or cells[i]["row_span"] != 1 for i in (a, b)):
+            continue
+        if (first["col"], second["col"]) not in ((0, 1), (1, 2)):
+            continue
+        labels = [norm_text(join_words(words.get(i, []))) for i in (a, b)]
+        split = first["col"] == 0 and labels in (["합", "계"], ["총", "계"], ["소", "계"])
+        offset = first["col"] == 1 and labels[0] in ("합계", "총계", "소계")
+        if not split and not offset:
+            continue
+        if offset and any(c["col"] == 0 and c["row"] <= first["row"] < c["row"] + c["row_span"]
+                          for c in cells):
+            continue
+        if sum(norm_number(join_words(words.get(i, []))) is not None for i in indices if cells[i]["col"] >= 2) < 2:
+            continue
+        if split:
+            words[a].extend(words.pop(b))
+            second["_absorbed"] = True
+        first.update(col=0, col_span=2, row_header=True)
+        repaired.append(first["row"])
+    return repaired
+
+
+def _separate_amounts(cells, by_cell):
+    """Reassign PDF tokens only when a vacant adjacent column has independent x evidence."""
+    slots = {(c["row"], c["col"]): i for i, c in enumerate(cells)}
+    if len(slots) != len(cells):
+        return [], False
+    anchors = {}
+    for i, c in enumerate(cells):
+        ws = by_cell.get(i, [])
+        if (len(ws) == 1 and norm_number(ws[0].text) is not None and
+                not c.get("column_header") and not c.get("row_header") and
+                c["col_span"] == c["row_span"] == 1):
+            anchors.setdefault(c["col"], []).append(ws[0].bbox[2])
+    moved, ambiguous = [], False
+    headers = {c["col"] for c in cells if c.get("column_header") and c["col_span"] == 1}
+    for i, c in enumerate(cells):
+        ws = reading_order(by_cell.get(i, []))
+        if c.get("column_header") or c.get("row_header") or len(ws) < 2:
+            continue
+        # A label spanning the amount column may include the final number. Require an
+        # explicit amount heading, a wide gap and independent right-edge alignment.
+        if (c["col"] == 0 and c["col_span"] == 2 and c["row_span"] == 1 and
+                (c["row"], 1) not in slots and norm_number(ws[-1].text) is not None and
+                any(_LETTER_RE.search(w.text) for w in ws[:-1])):
+            aligned = anchors.get(1, [])
+            heading = any(h["col"] == 1 and h.get("column_header") and h["col_span"] == 1 and
+                          norm_text(join_words(by_cell.get(k, []))) in {"금액", "예산", "수량", "인원"}
+                          for k, h in enumerate(cells))
+            if (not heading or len(aligned) < 2 or any(abs(x - ws[-1].bbox[2]) > 3 for x in aligned)
+                    or ws[-1].bbox[0] - max(w.bbox[2] for w in ws[:-1]) < 10
+                    or any(abs(w.bbox[3] - ws[-1].bbox[3]) > 2 for w in ws[:-1])
+                    or any(x["row"] < c["row"] < x["row"] + x["row_span"] and
+                           x["col"] <= 1 < x["col"] + x["col_span"] for x in cells)):
+                ambiguous = True
+                continue
+            j = len(cells)
+            slots[c["row"], 1] = j
+            c.update(col_span=1, row_header=True)
+            cells.append(dict(row=c["row"], col=1, row_span=1, col_span=1, text="", bbox=ws[-1].bbox))
+            by_cell[i], by_cell[j] = ws[:-1], [ws[-1]]
+            moved.append(ws[-1].word_id)
+            continue
+        if not all(norm_number(w.text) is not None for w in ws):
+            continue
+        j = slots.get((c["row"], c["col"] + 1))
+        target = c["col"] + 1
+        blocked = j is None and any(
+            x["row"] <= c["row"] < x["row"] + x["row_span"] and
+            x["col"] <= target < x["col"] + x["col_span"] for x in cells)
+        if (len(ws) != 2 or not {c["col"], target} <= headers or blocked
+                or c["col_span"] != 1 or c["row_span"] != 1
+                or (j is not None and (by_cell.get(j) or cells[j].get("row_header")
+                    or cells[j].get("column_header") or cells[j]["col_span"] != 1 or cells[j]["row_span"] != 1))):
+            ambiguous = True
+            continue
+        left, right = ws
+        # Right-aligned numeric columns, same baseline, at least two other rows per column.
+        if (abs(left.bbox[3] - right.bbox[3]) > 2 or right.bbox[0] - left.bbox[2] < 4
+                or any(len(xs := anchors.get(col, [])) < 2 or
+                       any(abs(x - w.bbox[2]) > 3 for x in xs)
+                       for col, w in ((c["col"], left), (c["col"] + 1, right)))):
+            ambiguous = True
+            continue
+        if j is None:
+            j = len(cells)
+            slots[c["row"], target] = j
+            cells.append(dict(row=c["row"], col=target, row_span=1, col_span=1, text="", bbox=right.bbox))
+        by_cell[i], by_cell[j] = [left], [right]
+        moved.append(right.word_id)
+    return moved, ambiguous
+
+
 def build_table(region_table: dict, page_no: int, table_id: str, page_words: list[Word]) -> PathAResult:
     """Docling 정규화 표 하나를 경로 A 표로 만든다."""
     tb = region_table["bbox"]
     region_words = [w for w in page_words if center_in(w.bbox, tb, pad=2.0)]
-    dcells = region_table.get("cells", [])
+    dcells = [dict(cell) for cell in region_table.get("cells", [])]
     # 1) 단어 → 셀 배정: 셀 bbox(1.5pt 여유) 안에 중심이 있는 단어
     owner: dict[str, int] = {}
     conflict_words = []
@@ -310,8 +467,13 @@ def build_table(region_table: dict, page_no: int, table_id: str, page_words: lis
     ]
     # 3) 셀 만들기 — 글자는 PDF 단어에서만
     table = empty_table(table_id, page_no, tb, "pdf_text")
+    moved, ambiguous = _separate_amounts(dcells, by_cell)
+    totals = _repair_total_headers(dcells, by_cell)
+    rejoined = _rejoin_notes(dcells, by_cell)
     differs = 0
     for i, c in enumerate(dcells):
+        if c.get("_absorbed"):
+            continue
         ws = reading_order(by_cell.get(i, []))
         text = join_words(ws)
         if norm_text(text) != norm_text(c.get("text")):
@@ -321,7 +483,7 @@ def build_table(region_table: dict, page_no: int, table_id: str, page_words: lis
                                         col_span=c["col_span"], bbox=bbox,
                                         column_header=bool(c.get("column_header")), row_header=bool(c.get("row_header")),
                                         word_ids=[w.word_id for w in ws]))
-    conflicts = slot_conflicts(dcells)
+    conflicts = slot_conflicts([c for c in dcells if not c.get("_absorbed")])
     table["title"] = title
     table["unit"] = unit
     reasons = []
@@ -333,11 +495,21 @@ def build_table(region_table: dict, page_no: int, table_id: str, page_words: lis
         reasons.append("overlapping_slot")
     if not dcells:
         reasons.append("no_cells")
+    if rejoined:
+        reasons.append("notes_column_recovered")
+    if totals:
+        reasons.append("total_header_recovered")
+    if ambiguous:
+        reasons.append("ambiguous_numeric_cell")
+    if moved:
+        reasons.append("numeric_alignment_recovered")
     reasons.extend(_column_repair_reasons(table["cells"]))
     diagnostics = {"region_words": len(region_words), "assigned_words": len(owner),
                    "missing_words": [w.word_id for w in missing], "missing_text": " ".join(w.text for w in missing)[:300],
                    "conflict_words": conflict_words, "slot_conflicts": conflicts,
-                   "docling_text_differs": differs, "docling_cells": len(dcells), "reasons": reasons}
+                   "docling_text_differs": differs, "docling_cells": len(region_table.get("cells", [])), "reasons": reasons}
+    if moved:
+        diagnostics["realigned_word_ids"] = moved
     overlap_originals = []
     if conflicts:
         resolve_overlaps(table["cells"], originals=overlap_originals)

@@ -1010,14 +1010,14 @@ class Workspace:
         except (OSError, ValueError, TypeError, KeyError):
             self._update_job(key, status="error", stage="대화 실패", error="모델 응답을 받지 못했어요. 연결 상태를 확인해 주세요.")
 
-    def _summary_payload(self, demos, approvals, *, plan_budget=False):
+    def _summary_payload(self, demos, approvals, *, plan_budget=False, query=""):
         summaries = []
         sources = []
         for document_key, demo in demos:
             record = self.records[document_key]
             page_count = len(demo.page_layouts) if demo.pdf else getattr(demo, "page_count_override", None)
             document = SummaryDocument(DocumentRef(demo.doc_id, demo.version), record["title"], page_count)
-            summary = summarize_document(document, demo.blocks, demo.chunks, approvals)
+            summary = summarize_document(document, demo.blocks, demo.chunks, approvals, query=query)
             entry = asdict(summary)
             entry["document_key"] = document_key
             if not plan_budget:
@@ -1043,7 +1043,7 @@ class Workspace:
                 demos = self._selected_demos(ids)
                 approvals = {ref: value for doc_key, demo in demos
                              for ref, value in self._review_approvals(doc_key, demo).items()}
-            summary, sources = self._summary_payload(demos, approvals,
+            summary, sources = self._summary_payload(demos, approvals, query=query,
                 plan_budget="사업계획" in "".join(query.split()) and "예산" in query)
             response = dict(kind="summary", query=query, request_ref=request_ref, document_ids=ids,
                 summary_result=summary, sources=sources, elapsed_ms=round((time.monotonic() - started) * 1000))

@@ -37,6 +37,8 @@ def norm_text(s: str | None) -> str:
 
 def norm_number(s: str | None) -> str | None:
     """숫자 셀이면 쉼표를 지운 정규 문자열, 아니면 None. △/▲는 음수로 본다."""
+    if re.search(r"\d\s+[-+△▲▽▼]?\d", s or ""):
+        return None  # A collapsed pair of cell values must never become one amount.
     t = norm_text(s)
     if not t:
         return None

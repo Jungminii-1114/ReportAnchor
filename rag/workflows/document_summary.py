@@ -250,7 +250,25 @@ def include_table_figure_block(block, *, has_native_text: bool) -> bool:
             and bool(block["text"].strip()))
 
 
-def summarize_document(document: SummaryDocument, blocks, chunks=(), approvals=None):
+def _focus_terms(query):
+    """Only explicit focus phrases influence selection. Never use the query as evidence."""
+    match = re.search(r"(.{1,180}?)(?:을|를)?\s*(?:중심으로|위주로|(?:세|두|[23])\s*축으로)", query)
+    if not match:
+        return []
+    text = re.split(r"(?:보고서|공고문|문서|계획|자료|목차)(?:을|를|의)\s*", match[1])[-1]
+    terms = re.findall(r"[가-힣A-Za-z]{2,}", text.casefold())
+    return list(dict.fromkeys(t for t in terms if t not in {"해당", "관련", "대해", "내용", "위한"}))[:12]
+
+
+def _focused(passages, terms):
+    if not terms:
+        return None
+    candidates = [p for p in passages if p.kind != "toc" and _priority(p)]
+    return max((p for p in candidates if any(t in p.text.casefold() for t in terms)),
+               key=lambda p: (sum(t in p.text.casefold() for t in terms), _priority(p)), default=None)
+
+
+def summarize_document(document: SummaryDocument, blocks, chunks=(), approvals=None, *, query=""):
     """Read every physical page for native, OCR, VLM and applicable table spans."""
     doc = document.document
     identity = doc.document_id, doc.document_version
@@ -336,6 +354,8 @@ def summarize_document(document: SummaryDocument, blocks, chunks=(), approvals=N
         else:
             # The dataset uses the table block ID plus _title or _unit for its labels.
             table_labels[block["block_id"].rsplit("_", 1)[0]].append(excerpt)
+    focus = _focus_terms(query)
+    highlighted = []
     chapter = "표지 및 문서 개요"
     examined = []
     unavailable = []
@@ -363,13 +383,29 @@ def summarize_document(document: SummaryDocument, blocks, chunks=(), approvals=N
         body = [p for p in snippets if p is not heading and " ".join(p.text.split()) != chapter]
         primary = _select(body, 1) or ([heading] if heading else [])
         supplementary = _select([p for p in snippets if p not in primary and p.kind in ("table", "budget")], 1)
+        focus_passage = _focused(body, focus)
+        if focus_passage:
+            highlighted.append(focus_passage)
+            if focus_passage not in primary + supplementary:
+                supplementary.append(focus_passage)
         table_excerpts = _with_table_labels(tables, table_labels)
         pages.append(PageSummary(page, status, chapter, len(entries) + table_counts[page],
                                  _toc_passages(entries) + primary + supplementary + table_excerpts))
     status = ("coverage_unknown" if document.page_count is None else
               "complete" if not unavailable else "partial" if examined else "insufficient_evidence")
+    sections = _section_outlines(pages, table_labels)
+    selected = []
+    for term in focus:
+        passage = _focused([p for p in highlighted if p not in selected], [term])
+        if passage and all(p.text != passage.text for p in selected):
+            selected.append(passage)
+        if len(selected) == 4:
+            break
+    if selected:
+        sections.insert(0, dict(title="요청 주제와 관련된 원문", first_page=min(p.pdf_page for p in selected),
+                                last_page=max(p.pdf_page for p in selected), passage_refs=[p.ref for p in selected]))
     return DocumentSummary(doc.document_id, doc.document_version, document.title, document.page_count,
-                           examined, unavailable, pages, _section_outlines(pages, table_labels),
+                           examined, unavailable, pages, sections,
                            _themes(pages, table_labels), status)
 
 

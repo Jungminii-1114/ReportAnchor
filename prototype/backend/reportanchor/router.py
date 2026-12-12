@@ -162,11 +162,31 @@ def precheck(question: str) -> RouteDecision | None:
     return None
 
 
+# A length modifier ("이 2쪽 게시물") is different from a locator ("2쪽에서").
+_DOC_KIND = r"(?:문서|자료|보고서|계획서?|공고문?|게시물|PDF)"
+_DOC_LENGTH = re.compile(rf"(?<!\w)(?:이|해당|총)\s*\d+\s*(?:쪽|페이지)(?:짜리|의)?\s*(?={_DOC_KIND})", re.I)
+_DOC_SUMMARY = re.compile(
+    rf"{_DOC_KIND}(?:을|를|의|에\s*대해)?\s*(?:간단히\s*|핵심만\s*)?요약"
+    rf"|{_DOC_KIND}(?:을|를|의|에\s*대해).{{1,180}}(?:중심으로|위주로|축으로|관점에서).{{0,60}}요약", re.I)
+_NEGATED_SUMMARY = re.compile(r"요약(?:은|을|하지)?\s*(?:빼|제외|말|하지\s*마|필요\s*없)")
+
+
+def _partial(question: str) -> bool:
+    scoped = _DOC_LENGTH.sub(" ", _WHOLE_SCOPE_RE.sub(" ", question))
+    return bool(_PARTIAL_SCOPE_RE.search(scoped) or re.search(r"(?:표|장|절|부록|목차|부분)만\s*(?:간단히\s*)?요약", scoped))
+
+
+def explicit_summary(question: str) -> bool:
+    compound = re.search(r"요약(?:하고|해서|한\s*뒤|한\s*후|하고서|해\s*주고)|요약.{0,15}(?:따로|별도로|추가로)", question)
+    return bool(not compound and not _partial(question) and not _NEGATED_SUMMARY.search(question)
+                and (_DOC_SUMMARY.search(question) or (_WHOLE_SCOPE_RE.search(question) and "요약" in question)))
+
+
 def summary_scope(question: str) -> str:
     """요약 요청의 범위를 코드로만 판단한다: 'partial'(장·절·쪽 한정) · 'whole'(전체·모든 쪽) · 'unscoped' · 'none'."""
     if not _SUMMARY_RE.search(question):
         return "none"
-    if _PARTIAL_SCOPE_RE.search(_WHOLE_SCOPE_RE.sub(" ", question)):
+    if _partial(question):
         return "partial"
     return "whole" if _WHOLE_SCOPE_RE.search(question) else "unscoped"
 
@@ -189,7 +209,7 @@ def interpret(resp: dict[str, Any], question: str, doc_count: int, *,
     reason = resp.get("reason")
     reason = reason.strip()[:200] if isinstance(reason, str) and reason.strip() else None
     scope = resp.get("summary_scope")
-    partial = _PARTIAL_SCOPE_RE.search(_WHOLE_SCOPE_RE.sub(" ", question))
+    partial = _partial(question)
     available_tools = PILOT_TOOLS if decision_support else TOOL_LABELS
     if route not in ROUTES or (route == DECISION_ROUTE and not decision_support):
         raise ModelError("bad_route", "질문 분류 결과가 올바르지 않습니다.")
@@ -217,8 +237,17 @@ def interpret(resp: dict[str, Any], question: str, doc_count: int, *,
             return tool(requested_tools[0], guard="sequential_tools")
         options = ", ".join(available_tools[item] for item in requested_tools)
         return clarify(guard="multiple_tools", message=f"{options} 요청을 확인했어요. 어느 작업부터 진행할까요?")
-    is_summary = route == "T-05" or scope in ("whole", "partial")
-    if is_summary or (partial and _SUMMARY_RE.search(question)):
+    if route == "T-01" and explicit_summary(question):
+        if not doc_count:
+            return clarify(guard="tool_without_document")
+        return tool("T-05", guard="explicit_document_summary")
+    # A scope hint alone must not turn a lookup, comparison or review into a summary.
+    summary_words = bool(_SUMMARY_RE.search(question)) and not _NEGATED_SUMMARY.search(question)
+    if route == "T-05" and not summary_words and re.search(
+            r"얼마|몇\s*(?:명|개|건|월|일|쪽|페이지)|누구|어디|이유|까닭|왜|충족|검증", question):
+        return tool("T-01", guard="specific_question") if doc_count else clarify(guard="tool_without_document")
+    is_summary = route == "T-05" or (summary_words and scope in ("whole", "partial"))
+    if is_summary or (partial and summary_words):
         if not doc_count:
             return clarify(guard="tool_without_document")
         if scope == "partial" or partial:
