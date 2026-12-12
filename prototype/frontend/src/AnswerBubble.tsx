@@ -230,6 +230,8 @@ export function AnswerBubble({ review, documents, onJump, onChoose, showEvidence
   const generalChat = review.route === 'general_chat';
   const answer = review.answer;
   const citations = generalChat ? [] : answer?.citations ?? [];
+  const fallbackNotice = !generalChat ? answer?.notices.find((notice) => notice.code === 'dense_fallback') : undefined;
+  const visibleNotices = !generalChat && answer ? answer.notices.filter((notice) => notice.code !== 'dense_fallback') : [];
   const citationsByNumber = new Map(citations.map((citation) => [citation.n, citation]));
   const jump = (citation: Citation, hasHighlight?: boolean) => onJump(citationSource(citation), citation.page, hasHighlight);
 
@@ -317,7 +319,7 @@ export function AnswerBubble({ review, documents, onJump, onChoose, showEvidence
         {answer.choices?.map((choice) => <button type="button" className="tonal-button" key={`${choice.choice}:${choice.baseline_year ?? ''}`}
           disabled={!onChoose} onClick={() => onChoose?.(choice)}>{choice.label}</button>)}
       </div>}
-      {!generalChat && answer.notices.map((notice) => <p key={notice.code} className="evidence-notice">{notice.text}</p>)}
+      {visibleNotices.map((notice) => <p key={notice.code} className="evidence-notice">{notice.text}</p>)}
       {!generalChat && <RegionImages citations={citations} onJump={jump} />}
       {citations.length > 0 && <details className="answer-disclosure">
         <summary>참고 근거 {citations.length}건</summary>
@@ -335,5 +337,11 @@ export function AnswerBubble({ review, documents, onJump, onChoose, showEvidence
     </> : <LegacyAnswer review={review} documents={documents} onJump={onJump} />}
     {(showEvidenceAudit || review.route === 'evidence_audit') && review.evidence_audit &&
       <EvidenceDetails audit={review.evidence_audit} onJump={onJump} expanded={review.route === 'evidence_audit'} />}
+    {fallbackNotice && <div className="answer-indicators">
+      <span className="fallback-dot-wrap" tabIndex={0} role="note" aria-label={fallbackNotice.text}>
+        <span className="fallback-dot" aria-hidden="true" />
+        <span className="fallback-dot-tooltip" role="tooltip">{fallbackNotice.text}</span>
+      </span>
+    </div>}
   </div>;
 }

@@ -458,3 +458,31 @@ dialog:has(.model-picker) { width: min(580px, calc(100% - 24px)); }
 .region-image figcaption { margin-top: 4px; color: var(--on-surface-variant); font-size: 12px; }
 .region-images-toggle { margin-inline-start: 8px; }
 .image-reading-badge { display: inline-block; margin-inline-start: 6px; padding: 0 6px; border-radius: 999px; background: var(--secondary-container); color: var(--on-secondary-container); font-size: 11px; line-height: 18px; vertical-align: middle; }
+.answer-indicators { display: flex; align-items: center; gap: 6px; margin: 6px 0 0 8px; }
+.fallback-dot-wrap { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 999px; cursor: help; }
+.fallback-dot-wrap:hover, .fallback-dot-wrap:focus-visible { background: var(--tertiary-container); }
+.fallback-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--tertiary); }
+.fallback-dot-tooltip {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 4;
+  width: max-content;
+  max-width: min(260px, calc(100vw - 48px));
+  padding: 6px 10px;
+  border: 1px solid var(--outline-variant);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--on-surface);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 12%);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: normal;
+  word-break: keep-all;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity .12s ease;
+}
+.fallback-dot-wrap:hover .fallback-dot-tooltip,
+.fallback-dot-wrap:focus-visible .fallback-dot-tooltip { opacity: 1; visibility: visible; }
