@@ -10,9 +10,12 @@ const { outputFiles } = await build({
   stdin: {
     resolveDir: fileURLToPath(new URL('../src/', import.meta.url)),
     contents: `
-      export { AnswerBubble, RegionImageDialog, TableDetails } from './AnswerBubble';
+      export { AnswerBubble, RegionImageDialog, TableDetails, scrollOpenDisclosure } from './AnswerBubble';
+      export { initialReaderLocation } from './App';
       export { Explorer } from './Explorer';
-      export { DocumentInfo } from './Reader';
+      export { DocumentInfo, Reader } from './Reader';
+      export { ReviewPanel } from './ReviewPanel';
+      export { CompactionDialog } from './WorkspaceDialogs';
       export { api } from './api';
       export { ContinuousPdf } from './ContinuousPdf';
       export * as pdfZoom from './pdfZoom';
@@ -20,6 +23,7 @@ const { outputFiles } = await build({
     `,
   },
   jsx: 'automatic',
+  loader: { '.css': 'empty' },
   bundle: true,
   write: false,
   format: 'esm',
@@ -30,11 +34,32 @@ const { outputFiles } = await build({
         path: import.meta.resolve(path), external: true,
       }));
     },
+  }, {
+    // Server rendering cannot click the menu trigger. Render just this popup open.
+    name: 'open-conversation-menu',
+    setup(builder) {
+      builder.onResolve({ filter: /^\.\/Controls$/ }, ({ importer, resolveDir }) => {
+        if (importer.endsWith('ReviewPanel.tsx')) return { path: resolveDir, namespace: 'panel-controls' };
+      });
+      builder.onLoad({ filter: /.*/, namespace: 'panel-controls' }, ({ path }) => ({
+        resolveDir: path,
+        loader: 'jsx',
+        contents: `
+          export * from './Controls';
+          import { Popup as ClosedPopup } from './Controls';
+          export function Popup(props) {
+            return props.label === '대화 메뉴' ? props.children(() => {}) : <ClosedPopup {...props} />;
+          }
+        `,
+      }));
+    },
   }],
 });
 const source = Buffer.from(outputFiles[0].contents).toString('base64');
-const { AnswerBubble, RegionImageDialog, TableDetails, Explorer, DocumentInfo, api, ContinuousPdf, pdfZoom, afterFailure, decodeImage } =
-  await import(`data:text/javascript;base64,${source}`);
+const {
+  AnswerBubble, RegionImageDialog, TableDetails, scrollOpenDisclosure, Explorer, DocumentInfo, Reader, initialReaderLocation,
+  ReviewPanel, CompactionDialog, api, ContinuousPdf, pdfZoom, afterFailure, decodeImage,
+} = await import(`data:text/javascript;base64,${source}`);
 
 function render(component, props) {
   return renderToStaticMarkup(createElement(component, props));
@@ -45,6 +70,159 @@ const citation = {
   n: 1, document_id: document.document_id, title: document.title, page: 3, chunk_id: 'table:2',
   highlight_block_ids: ['row:1', 'row:2'], region_image: true, quote: '운영비 135',
 };
+
+function renderPanel(props) {
+  return render(ReviewPanel, {
+    turns: [], documents: [document], mode: 'qa', connectionReady: true, selectedCount: 1, ...props,
+  });
+}
+
+test('both modes require a document for sending, examples and follow-up choices', () => {
+  const review = {
+    thread_status: 'complete',
+    answer: { blocks: [], notices: [], citations: [], choices: [{ choice: 'doc', label: '운영비' }] },
+  };
+  for (const mode of ['qa', 'search']) {
+    const html = renderPanel({ mode, selectedCount: 0 });
+    assert.match(html, /선택 문서 0개/);
+    assert.match(html, /질문할 문서를 왼쪽에서 선택해 주세요\./);
+    assert.match(html, /<button[^>]*aria-label="전송"[^>]*disabled/);
+    assert.match(html, /<button[^>]*disabled[^>]*>이 문서의 핵심 내용을 3줄로 정리해 줘/);
+    const turns = [{ id: 'one', question: '비교해 줘', review }];
+    assert.match(renderPanel({ mode, turns, selectedCount: 0 }), /<button[^>]*disabled[^>]*>운영비/);
+    assert.doesNotMatch(renderPanel({ mode, turns }), /<button[^>]*disabled[^>]*>운영비/);
+  }
+});
+
+test('composer describes the selection and gives editable examples in plain Korean', () => {
+  const html = renderPanel({ selectedTitle: document.title });
+  assert.match(html, /선택 문서 1개/);
+  assert.match(html, /title="연간 보고서">연간 보고서/);
+  assert.match(html, /주요 수치와 출처 쪽수를 알려줘/);
+  assert.match(html, /지원 대상이나 조건 같은 기준을 확인해 줘/);
+  assert.match(html, /다음 문장을 검증해 줘: \(확인할 문장\)/);
+  assert.doesNotMatch(html, /예산|차액|\d{4}년|\d+\s*(억|만)?\s*원/);
+  assert.doesNotMatch(html, /왼쪽에서 선택|\[지표\]|\[확인할 문장\]/);
+  assert.match(renderPanel({ selectedCount: 3 }), /선택 문서 3개/);
+});
+
+test('new conversation appears in the header after a turn and empty conversations cannot be compacted', () => {
+  const turns = [{ id: 'one', question: '요약해 줘', answerText: '답변입니다.' }];
+  const compactButton = (props) => {
+    const html = renderPanel({ onCompact() {}, ...props });
+    return html.match(/<button\b.*?<\/button>/gs).find((button) => button.includes('이전 대화 압축'));
+  };
+  assert.doesNotMatch(renderPanel({}), /새 대화/);
+  const header = renderPanel({ turns }).split('</header>')[0];
+  assert.match(header, /class="review-actions"><button[^>]*class="text-button"[^>]*><svg.*?<\/svg>새 대화<\/button>/s);
+  assert.equal(header.match(/새 대화/g)?.length, 1);
+  assert.match(compactButton({}), /disabled="".*대화가 생기면 사용할 수 있어요\./s);
+  assert.doesNotMatch(compactButton({ turns }), /disabled|대화가 생기면/);
+  assert.match(compactButton({ turns, pending: true }), /disabled/);
+  assert.match(compactButton({ turns, sessionBusy: true }), /disabled/);
+});
+
+test('answer disclosures scroll on the next frame only while open and respect reduced motion', (t) => {
+  const original = globalThis.window;
+  t.after(() => {
+    if (original === undefined) delete globalThis.window;
+    else globalThis.window = original;
+  });
+  const frames = [];
+  let reducedMotion = false;
+  globalThis.window = {
+    requestAnimationFrame(callback) { frames.push(callback); },
+    matchMedia(query) {
+      assert.equal(query, '(prefers-reduced-motion: reduce)');
+      return { matches: reducedMotion };
+    },
+  };
+  const calls = [];
+  const details = { open: false, scrollIntoView(options) { calls.push(options); } };
+  scrollOpenDisclosure({ currentTarget: details });
+  assert.equal(frames.length, 0);
+  details.open = true;
+  scrollOpenDisclosure({ currentTarget: details });
+  assert.equal(calls.length, 0);
+  frames.shift()();
+  reducedMotion = true;
+  scrollOpenDisclosure({ currentTarget: details });
+  frames.shift()();
+  scrollOpenDisclosure({ currentTarget: details });
+  details.open = false;
+  frames.shift()();
+  assert.deepEqual(calls, [{ block: 'nearest', behavior: 'smooth' }, { block: 'nearest', behavior: 'auto' }]);
+});
+
+test('pending answers announce the stage separately from elapsed seconds', (t) => {
+  const submittedAt = '2026-12-01T00:00:00Z';
+  t.mock.method(Date, 'now', () => Date.parse(submittedAt) + 12900);
+  const turn = { id: 'one', question: '확인해 줘', submittedAt, mode: 'qa' };
+  for (const [stage, mode, expected] of [
+    ['개별 주장과 원문을 대조하는 중', 'qa', '개별 주장과 원문을 대조하는 중…'],
+    ['선택한 자료 검색 중…', 'search', '선택한 자료 검색 중…'],
+    ['retrieving', 'qa', '근거 검색 중…'],
+    ['   ', 'qa', '검토 중…'],
+    [undefined, 'search', '검색 중…'],
+  ]) {
+    const html = renderPanel({ pending: true, turns: [{ ...turn, mode, stage }] });
+    assert.ok(html.includes(`<span aria-live="polite">${expected}</span><small>12초</small>`));
+  }
+  const finished = renderPanel({ turns: [{ ...turn, answerText: '답변입니다.' }] });
+  assert.doesNotMatch(finished, /pending-answer|12초/);
+});
+
+test('reader restores only an active PDF and a valid integer page in this tab', (t) => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'sessionStorage', original);
+    else delete globalThis.sessionStorage;
+  });
+  const archived = { ...document, document_id: 'archived', active: false };
+  const documents = [archived, document, { ...document, document_id: 'second', page_count: 7 }];
+  const fallback = { documentId: 'doc', page: 1 };
+  const storage = new Map();
+  Object.defineProperty(globalThis, 'sessionStorage', {
+    configurable: true, value: { getItem: (key) => storage.get(key) ?? null },
+  });
+  const key = 'reportanchor.readerLocation';
+  assert.deepEqual(initialReaderLocation(documents), fallback);
+  for (const page of [1, 7]) {
+    const location = { documentId: 'second', page };
+    storage.set(key, JSON.stringify({ ...location, chunkId: 'old' }));
+    assert.deepEqual(initialReaderLocation(documents), location);
+  }
+  for (const page of [0, 8, 1.5, '3', null]) {
+    storage.set(key, JSON.stringify({ documentId: 'second', page }));
+    assert.deepEqual(initialReaderLocation(documents), fallback);
+  }
+  for (const documentId of ['missing', 'archived']) {
+    storage.set(key, JSON.stringify({ documentId, page: 2 }));
+    assert.deepEqual(initialReaderLocation(documents), fallback);
+  }
+  storage.set(key, '{');
+  assert.deepEqual(initialReaderLocation(documents), fallback);
+  assert.equal(initialReaderLocation([archived]), null);
+});
+
+test('settings, PDF tooltips and conversation details use distinct labels', () => {
+  for (const collapsed of [true, false]) {
+    const html = render(Explorer, { collapsed, documents: [document], selected: new Set() });
+    assert.match(html, /aria-label="AI 모델 설정" title="AI 모델 설정"/);
+  }
+  assert.match(renderPanel({}), /aria-label="답변 표시 설정" title="답변 표시 설정"/);
+  const reader = { document, location: { documentId: 'doc', page: 1 } };
+  const html = render(Reader, { ...reader, pdfWide: false });
+  assert.match(html, /title="대화창을 접고 PDF를 넓게 보기"/);
+  assert.match(html, /title="현재 쪽을 큰 창에서 보기"/);
+  assert.match(render(Reader, { ...reader, pdfWide: true }), /title="대화창을 다시 펼치기"/);
+  assert.match(render(CompactionDialog, { content: { pending: '불러오는 중…' } }), /이전 대화 압축/);
+  const review = {
+    thread_status: 'complete', answer: { blocks: [], citations: [], notices: [] },
+    evidence_audit: { candidates: [], citations: [], search_status: 'success' },
+  };
+  assert.match(render(AnswerBubble, { review, showEvidenceAudit: true }), /<summary>검색 근거 상세 보기<\/summary>/);
+});
 
 test('table details render the chunk labels in order and omit absent fields', () => {
   const table = {
@@ -77,7 +255,7 @@ test('zoom dialog requests the same highlighted blocks at high resolution and of
   assert.match(html, /<dialog[^>]*aria-labelledby=/);
   assert.match(html, /연간 보고서 · p\.3/);
   assert.match(html, /block_id=row%3A1&amp;block_id=row%3A2&amp;scale=4/);
-  assert.match(html, /원문 p\.3으로 이동/);
+  assert.match(html, /원문 p\.3 이동/);
   assert.match(html, /aria-label="닫기"/);
 });
 

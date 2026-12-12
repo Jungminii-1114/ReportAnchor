@@ -682,7 +682,8 @@ def test_engine_unconfirmed_codes_map_to_fixed_public_codes():
               "sources": []}
     view = project_t01(result, docs)
     codes = [(item["claim_id"], item["reason_code"]) for item in view["unconfirmed"]]
-    assert codes == [("item_001", "insufficient"), ("c2", "contradicted"), ("c3", "insufficient"),
+    # 주장 ID·인용이 없는 미답변 항목은 빈 공개 항목으로 내보내지 않는다(건수 안내만 유지).
+    assert codes == [("c2", "contradicted"), ("c3", "insufficient"),
                      ("c4", "insufficient"), ("c5", "verification_failed")]
     assert all(item["reason"] == UNCONFIRMED_REASONS[item["reason_code"]] for item in view["unconfirmed"])
     assert [n.code for n in view["answer"].notices] == ["claims_excluded", "scope_limited"]
@@ -727,7 +728,9 @@ def test_n10_summary_scope(env, question, scope, route):
     assert review["route"] == route
     if route == "T-05":
         assert node_ids(art) == ["N-10", "T-05", "N-11"]
-        assert [call["kind"] for call in calls] == ["N-10"]
+        # T-05는 절별 요약(Map)·문서 요약(Reduce)·묶음 검증(N-03)만 추가로 부른다.
+        kinds = [call["kind"] for call in calls]
+        assert kinds[0] == "N-10" and set(kinds[1:]) <= {"T-05-map", "T-05-reduce", "N-03"}
         assert calls[0]["body"]["model"] == "deepseek-v4.1-flash"
         block, = review["answer"]["blocks"]
         assert block["type"] == "document_summary" and block["examined_count"] == block["page_count"] == 4

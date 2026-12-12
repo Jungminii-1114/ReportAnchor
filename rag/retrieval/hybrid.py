@@ -49,6 +49,16 @@ class HybridRetriever:
             if self.indexed_scope is not None:
                 self.indexed_scope = self.indexed_scope.union(_chunk_identity(chunk) for chunk in dense.chunks)
 
+    def prime_queries(self, questions: list[str]) -> None:
+        prime = getattr(self.dense, "prime_queries", None)
+        if prime is not None:
+            prime(questions)
+
+    def clear_query_cache(self) -> None:
+        clear = getattr(self.dense, "clear_query_cache", None)
+        if clear is not None:
+            clear()
+
     def _dense_candidate_k(self, top_k, allowed):
         if self.candidate_k is not None:
             return self.candidate_k

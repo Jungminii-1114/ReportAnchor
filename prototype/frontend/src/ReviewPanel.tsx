@@ -23,21 +23,22 @@ export interface Turn {
   jobId?: string;
   submittedAt: string;
   finishedAt?: string;
-  request: Pick<QueryRequest, 'question' | 'document_ids' | 'mode' | 'session_id' | 'previous_job_id'> &
+  request: Pick<QueryRequest, 'question' | 'document_ids' | 'mode' | 'session_id' | 'previous_job_id' | 'previous_turn_job_id'> &
     Partial<Pick<QueryRequest, 'top_k' | 'request_ref'>>;
   documentScope: Array<Pick<DocumentItem, 'document_id' | 'document_version' | 'title'>>;
 }
 
 export interface UploadProgress { current: number; total: number; progress?: number }
 
-// [ ]가 있는 예시는 보내지 않고 입력창에 채워, 사용자가 빈칸을 바꾸게 한다.
 const exampleQuestions = [
-  '이 문서의 핵심 내용을 알려줘',
-  '2024년과 2025년 [지표] 차액을 알려줘',
-  '검증: [확인할 문장]',
+  { text: '이 문서의 핵심 내용을 3줄로 정리해 줘' },
+  { text: '주요 수치와 출처 쪽수를 알려줘' },
+  { text: '지원 대상이나 조건 같은 기준을 확인해 줘', edit: '지원 대상이나 조건' },
+  { text: '다음 문장을 검증해 줘: (확인할 문장)', edit: '(확인할 문장)' },
 ];
 
 function pendingAnswerText({ stage, mode }: Turn) {
+  stage = stage?.trim();
   switch (stage) {
     case 'queued':
     case 'starting':
@@ -53,8 +54,20 @@ function pendingAnswerText({ stage, mode }: Turn) {
     case 'assembling':
       return '답변 정리 중…';
     default:
+      if (stage) return stage.endsWith('…') ? stage : `${stage}…`;
       return mode === 'search' ? '검색 중…' : '검토 중…';
   }
+}
+
+function ElapsedTime({ submittedAt }: { submittedAt: string }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const startedAt = Date.parse(submittedAt);
+  if (!Number.isFinite(startedAt)) return null;
+  return <small>{Math.max(0, Math.floor((now - startedAt) / 1000))}초</small>;
 }
 
 interface ReviewPanelProps {
@@ -64,6 +77,7 @@ interface ReviewPanelProps {
   limit: EvidenceLimit;
   connectionReady: boolean;
   selectedCount: number;
+  selectedTitle?: string;
   pending: boolean;
   sessionBusy: boolean;
   canPersistSession: boolean;
@@ -91,12 +105,13 @@ export function ReviewPanel(props: ReviewPanelProps) {
   const end = useRef<HTMLDivElement>(null);
   const shouldFollow = useRef(true);
   const hintId = useId();
-  const constraint = !props.connectionReady ? '서버에 연결한 뒤 질문할 수 있습니다.' :
-    props.mode === 'search' && props.selectedCount === 0 ? '검색할 자료를 선택하세요.' :
+  const constraint = props.selectedCount === 0 ? '질문할 문서를 왼쪽에서 선택해 주세요.' :
+    !props.connectionReady ? '서버에 연결한 뒤 질문할 수 있습니다.' :
     props.selectedCount > maxDocumentScope ? `검색할 자료는 ${maxDocumentScope}개까지 선택할 수 있습니다.` : '';
   const acceptsQuestions = !props.pending && !props.sessionBusy && !constraint;
   const canSend = acceptsQuestions && Boolean(question.trim());
-  const canDelete = props.connectionReady && !props.pending && !props.sessionBusy && props.onDelete && props.turns.length > 0;
+  const hasTurns = props.turns.length > 0;
+  const canDelete = props.connectionReady && !props.pending && !props.sessionBusy && props.onDelete && hasTurns;
 
   useEffect(() => { if (shouldFollow.current) end.current?.scrollIntoView({ block: 'end' }); }, [props.turns]);
 
@@ -117,16 +132,16 @@ export function ReviewPanel(props: ReviewPanelProps) {
     input.current?.focus();
   }
 
-  function fillExample(example: string) {
-    const start = example.indexOf('[');
-    if (start < 0) {
-      if (submit(example)) input.current?.focus();
+  function fillExample({ text, edit }: typeof exampleQuestions[number]) {
+    if (!edit) {
+      if (submit(text)) input.current?.focus();
       return;
     }
-    setQuestion(example);
+    const start = text.indexOf(edit);
+    setQuestion(text);
     requestAnimationFrame(() => {
       input.current?.focus();
-      input.current?.setSelectionRange(start, example.indexOf(']') + 1);
+      input.current?.setSelectionRange(start, start + edit.length);
     });
   }
 
@@ -134,26 +149,29 @@ export function ReviewPanel(props: ReviewPanelProps) {
     <header className="pane-header review-header">
       <h1>대화</h1>
       <div className="review-actions">
-      <Popup label="대화 표시 설정" icon={<Settings size={17} aria-hidden="true" />}>{() =>
+      {hasTurns && <button type="button" className="text-button" disabled={!props.connectionReady || props.sessionBusy}
+        onClick={async () => {
+          if (await props.onNew()) resetComposer();
+        }}><Plus size={17} aria-hidden="true" />새 대화</button>}
+      <Popup label="답변 표시 설정" icon={<Settings size={17} aria-hidden="true" />}>{() =>
         <fieldset>
           <legend>답변 표시</legend>
-          <label className="evidence-switch">검색 후보 · 최종 인용
+          <label className="evidence-switch">검색 근거 상세 보기
             <input type="checkbox" role="switch" checked={props.showEvidenceAudit}
+              aria-describedby="evidence-description"
               onChange={(event) => props.onShowEvidenceAudit(event.target.checked)} />
           </label>
+          <p id="evidence-description">검색한 자료와 답변에 인용한 부분을 보여 줘요.</p>
         </fieldset>
       }</Popup>
       <Popup label="대화 메뉴">{(close) => <>
-        <button disabled={!props.connectionReady || props.sessionBusy || (!props.canPersistSession && !props.turns.length && !question)}
-          onClick={async () => {
-            close();
-            if (await props.onNew()) resetComposer();
-          }}><Plus size={17} />새 질문</button>
-        <button disabled={!props.turns.length || props.pending} onClick={() => { close(); props.onExport(); }}>
-          <Download size={17} />대화 JSON 내보내기
+        <button disabled={!hasTurns || props.pending} onClick={() => { close(); props.onExport(); }}>
+          <Download size={17} />대화 기록 저장 (JSON)
         </button>
-        {props.onCompact && <button disabled={props.pending || props.sessionBusy} onClick={() => { close(); props.onCompact?.(); }}>
-          <Archive size={17} />대화 컨텍스트 압축
+        {props.onCompact && <button disabled={!hasTurns || props.pending || props.sessionBusy} onClick={() => { close(); props.onCompact?.(); }}>
+          <Archive size={17} /><span>이전 대화 압축<small>
+            {hasTurns ? '오래된 대화를 요약해 다음 답변에 활용해요.' : '대화가 생기면 사용할 수 있어요.'}
+          </small></span>
         </button>}
         {props.onViewCompaction && <button disabled={props.sessionBusy} onClick={() => { close(); props.onViewCompaction?.(); }}>
           <FileText size={17} />최근 압축 메모 보기
@@ -189,9 +207,9 @@ export function ReviewPanel(props: ReviewPanelProps) {
       const node = thread.current;
       if (node) shouldFollow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 64;
     }}>
-      {props.turns.length === 0 && <ul className="question-examples" aria-label="예시 질문">
-        {exampleQuestions.map((example) => <li key={example}>
-          <button type="button" disabled={!acceptsQuestions || props.selectedCount === 0} onClick={() => fillExample(example)}>{example}</button>
+      {!hasTurns && <ul className="question-examples" aria-label="예시 질문">
+        {exampleQuestions.map((example) => <li key={example.text}>
+          <button type="button" disabled={!acceptsQuestions} onClick={() => fillExample(example)}>{example.text}</button>
         </li>)}
       </ul>}
       {props.turns.map((turn) => <article className="turn" key={turn.id}>
@@ -199,7 +217,7 @@ export function ReviewPanel(props: ReviewPanelProps) {
         {turn.notice ? <p className="thread-notice" role="status">{turn.notice}</p> :
           turn.review ? <AnswerBubble review={turn.review} documents={props.documents} onJump={props.onJump}
             showEvidenceAudit={props.showEvidenceAudit}
-            onChoose={props.pending || props.sessionBusy || !props.connectionReady ? undefined : (choice) => {
+            onChoose={!acceptsQuestions ? undefined : (choice) => {
               shouldFollow.current = true;
               props.onChoose(turn, choice);
             }} /> :
@@ -209,7 +227,11 @@ export function ReviewPanel(props: ReviewPanelProps) {
             </div>
             <div className="answer-bubble">
               {turn.error ? <p className="answer-text" role="alert">{turn.error}</p> : turn.answerText ?
-                <p className="answer-text">{turn.answerText}</p> : <p className="pending-answer" role="status">{pendingAnswerText(turn)}</p>}
+                <p className="answer-text">{turn.answerText}</p> :
+                <p className="pending-answer">
+                  <span aria-live="polite">{pendingAnswerText(turn)}</span>
+                  <ElapsedTime submittedAt={turn.submittedAt} />
+                </p>}
             </div>
           </div>}
       </article>)}
@@ -221,10 +243,14 @@ export function ReviewPanel(props: ReviewPanelProps) {
       {props.upload.progress !== undefined && <span className="meta">{Math.round(props.upload.progress)}%</span>}
     </div>}
     <form className="composer-wrap" onSubmit={(event) => { event.preventDefault(); sendQuestion(); }}>
-      {constraint && <p className="composer-hint" id={hintId}>{constraint}</p>}
+      <div className="composer-hint" id={hintId}>
+        <span>선택 문서 {props.selectedCount}개</span>
+        {props.selectedTitle && <span className="truncate" title={props.selectedTitle}>{props.selectedTitle}</span>}
+        {constraint && <p>{constraint}</p>}
+      </div>
       <div className="composer">
         <textarea ref={input} aria-label="문서에 질문하기" placeholder="문서에 질문하기" rows={1} maxLength={4000}
-          aria-describedby={constraint ? hintId : undefined} value={question} onChange={(event) => setQuestion(event.target.value)}
+          aria-describedby={hintId} value={question} onChange={(event) => setQuestion(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
               event.preventDefault(); sendQuestion();

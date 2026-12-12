@@ -33,6 +33,9 @@ export interface DocumentItem {
   ocr_pages?: number[];
   ocr_unavailable_pages?: number[];
   extraction_notice?: string | null;
+  /** 업로드 때의 파일 이름. 제목을 바꿔도 유지되어 "H5 문서" 같은 지칭에 쓰인다. */
+  original_filename?: string | null;
+  aliases?: string[];
 }
 
 export interface DocumentDetail extends DocumentItem {
@@ -125,10 +128,25 @@ export interface ChecklistBlock { type: 'checklist'; summary: string; items: Che
 export interface ComparisonFormula { display: string; detail: string | null; baseline_note: string | null }
 export interface ComparisonBlock { type: 'comparison'; sentence: AnswerSegment[]; formula: ComparisonFormula | null }
 export type ClaimVerdict = 'supported' | 'contradicted' | 'insufficient' | 'error';
+export type ClaimAtomNote = 'same_document_consistency' | 'single_occurrence_uncorroborated';
+export interface ClaimAtomItem { text: string; verdict: ClaimVerdict; detail: string; cite: number[]; note?: ClaimAtomNote | null }
+export interface ClaimVerdictItem {
+  statement: string;
+  verdict: ClaimVerdict;
+  detail: string;
+  cite: number[];
+  /** 원자 주장별 판정. 둘 이상일 때만 채운다. */
+  atoms?: ClaimAtomItem[];
+  /** 예: "4개 중 3개 확인" */
+  confirmed_label?: string | null;
+  note?: ClaimAtomNote | null;
+}
 export interface ClaimVerdictBlock {
   type: 'claim_verdicts';
-  items: Array<{ statement: string; verdict: ClaimVerdict; detail: string; cite: number[] }>;
+  items: ClaimVerdictItem[];
 }
+export type SummaryForm = 'sentences' | 'bullets' | 'table' | 'outline';
+export interface SummaryPageRow { page: number; status: string; segments: AnswerSegment[] }
 export interface DocumentSummaryBlock {
   type: 'document_summary';
   title: string;
@@ -137,6 +155,17 @@ export interface DocumentSummaryBlock {
   unavailable_pages: number[];
   pending_pages: number[];
   sections: Array<{ heading: string; passages: AnswerSegment[] }>;
+  /** generated: 검증된 생성 문장, extractive: 원문 발췌만, mixed: 둘 다 */
+  mode?: 'generated' | 'extractive' | 'mixed';
+  form?: SummaryForm;
+  view?: 'overview' | 'by_page';
+  /** 검증(N-03)을 통과한 요약 문장. 비어 있으면 sections(원문 발췌)를 본문으로 쓴다. */
+  sentences?: AnswerSegment[];
+  /** 생성 문장이 있을 때 접어 두는 원문 발췌 */
+  excerpts?: Array<{ heading: string; passages: AnswerSegment[] }>;
+  /** by_page 보기의 쪽당 1행 */
+  pages?: SummaryPageRow[];
+  notice?: string | null;
 }
 export type AnswerBlock = ParagraphBlock | ChecklistBlock | ComparisonBlock | ClaimVerdictBlock | DocumentSummaryBlock;
 
@@ -204,6 +233,8 @@ export interface FinalReview {
   answer_text?: string | null;
   evidence_incomplete: boolean;
   evidence_notice?: string | null;
+  /** 질문에 적힌 문서로 범위를 좁혔을 때의 한 줄 안내 */
+  scope_notice?: string | null;
   elapsed_ms: number;
   verified_claims: VerifiedClaim[];
   unconfirmed_items: UnconfirmedItem[];
@@ -224,6 +255,7 @@ export interface QueryRequest {
   request_ref: string;
   session_id?: string;
   previous_job_id?: string;
+  previous_turn_job_id?: string;
   conversation_history?: Array<{ question: string; answer: string; route?: string }>;
   comparison_context?: { turn: number; records: ComparisonMemory[]; choice?: string; baseline_year?: number | null };
 }

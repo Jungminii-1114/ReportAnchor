@@ -1,9 +1,10 @@
 import { greatCircle, identity, sampleArc, tangentBasis, unit } from './sphere';
 import type { Vector } from './sphere';
+import type { Selection } from './Inspector';
 import type { Chunk, Edge, Graph, Point, Relation } from './types';
 
 export type Level = 'cluster' | 'section' | 'chunk';
-export const levels = { cluster: '덩어리', section: '섹션', chunk: '청크' };
+export const levels = { cluster: '묶음', section: '절', chunk: '구간' };
 export const initialView = { rotation: identity, zoom: 1, labelSliceDepth: 0.38 };
 
 export function zoomLevel(zoom: number): Level {
@@ -16,6 +17,11 @@ export function zoomBy(zoom: number, factor: number) {
   return Math.min(9, Math.max(0.8, zoom * factor));
 }
 
+// Reflect between the slider and the z threshold in hundredths to keep boundary labels visible.
+export function reverseDepth(value: number) {
+  return (5 + 80 - Math.round(value * 100)) / 100;
+}
+
 export function labelVisible(z: number, depth: number, { selected, matched }: {
   selected: boolean;
   matched: boolean;
@@ -23,12 +29,23 @@ export function labelVisible(z: number, depth: number, { selected, matched }: {
   return z >= 0 && (z >= depth || selected || matched);
 }
 
-export function filterGraph(graph: Graph, documentId: string, enabled: Relation[]): Graph {
+export function filterGraph(graph: Graph, documentId: string, enabled: Relation[]) {
   const nodes = graph.nodes.filter(node => !documentId || node.doc_id === documentId);
   const ids = new Set(nodes.map(node => node.id));
-  const edges = graph.edges.filter(edge =>
-    enabled.includes(edge.type) && ids.has(edge.source) && ids.has(edge.target));
-  return { nodes, edges, clusters: graph.clusters };
+  const counts: Record<Relation, number> = { related: 0, contrast: 0, influence: 0 };
+  const edges = graph.edges.filter(edge => {
+    if (!ids.has(edge.source) || !ids.has(edge.target)) return false;
+    counts[edge.type]++;
+    return enabled.includes(edge.type);
+  });
+  return { nodes, edges, clusters: graph.clusters, counts };
+}
+
+export function selectionAfterToggle(selection: Selection, enabled: Relation[]): Selection {
+  if (!selection || 'node' in selection) return selection;
+  const edges = selection.edges.filter(edge => enabled.includes(edge.type));
+  if (!edges.length) return null;
+  return edges.length === selection.edges.length ? selection : { edges };
 }
 
 export function matches(node: Chunk, query: string) {
@@ -40,6 +57,49 @@ export interface Vertex extends Vector {
   title: string;
   detail: string;
   members: Chunk[];
+}
+
+export function shortLabel(text: string, limit: number) {
+  return text.length > limit ? text.slice(0, limit - 1) + '…' : text;
+}
+
+export function visibleLabels(vertices: Vertex[]) {
+  const labels = new Map<Vertex, string>();
+  for (const [, group] of groupBy(vertices, vertex => vertex.title.slice(0, 5))) {
+    if (group.length === 1) {
+      labels.set(group[0], shortLabel(group[0].title, 9));
+      continue;
+    }
+    let prefix = group[0].title;
+    for (const vertex of group) {
+      while (!vertex.title.startsWith(prefix)) prefix = prefix.slice(0, -1);
+    }
+    for (const vertex of group) {
+      const suffix = vertex.title.slice(prefix.length).trim();
+      // Keep the differing word intact, including its name for numbered topics.
+      const shared = /[0-9]$/.test(prefix) || /^\d+$/.test(suffix)
+        ? prefix.replace(/\d*$/, '').trimEnd() : prefix;
+      const word = vertex.title.slice(shared.lastIndexOf(' ') + 1);
+      const title = suffix && word.length <= 9 ? word : suffix;
+      labels.set(vertex, shortLabel(title, 9));
+    }
+  }
+  for (const [title, group] of groupBy(vertices, vertex => labels.get(vertex)!)) {
+    if (title && group.length === 1) continue;
+    for (const [page, matches] of groupBy(group, vertex => 'p.' + vertex.members[0].page)) {
+      for (const vertex of matches) labels.set(vertex, page);
+    }
+  }
+  // 대체 라벨끼리 다시 겹칠 수 있으므로 보이는 전체 라벨에서 한 번 더 유일하게 만든다.
+  const used = new Set<string>();
+  for (const vertex of vertices) {
+    const base = labels.get(vertex)!;
+    let label = base;
+    for (let n = 2; used.has(label); n += 1) label = base + ' · ' + n;
+    used.add(label);
+    labels.set(vertex, label);
+  }
+  return labels;
 }
 
 export interface Link {
@@ -63,8 +123,8 @@ function diskOffset(index: number, count: number, radius: number): Point {
   return { x: distance * Math.cos(index * goldenAngle), y: distance * Math.sin(index * goldenAngle) };
 }
 
-function groupNodes(nodes: Chunk[], key: (node: Chunk) => string) {
-  const groups = new Map<string, Chunk[]>();
+function groupBy<T>(nodes: T[], key: (node: T) => string) {
+  const groups = new Map<string, T[]>();
   for (const node of nodes) {
     const id = key(node);
     const group = groups.get(id) ?? [];
@@ -76,12 +136,12 @@ function groupNodes(nodes: Chunk[], key: (node: Chunk) => string) {
 
 function placeVertices(graph: Graph, level: Level) {
   const topics = new Map(graph.clusters.map(topic => [topic.id, topic]));
-  const clusters = groupNodes(graph.nodes, node => node.cluster_id);
+  const clusters = groupBy(graph.nodes, node => node.cluster_id);
   const vertices: Vertex[] = [];
   clusters.forEach(([id, members], index) => {
     const center = fibonacciSphere(index, clusters.length);
     if (level === 'cluster') {
-      vertices.push({ ...center, id, members, title: topics.get(id)!.label, detail: '청크 ' + members.length + '개' });
+      vertices.push({ ...center, id, members, title: topics.get(id)!.label, detail: '구간 ' + members.length + '개' });
       return;
     }
 
@@ -92,7 +152,7 @@ function placeVertices(graph: Graph, level: Level) {
       z: center.z + right.z * x + down.z * y,
     });
     const spread = Math.min(0.52, 1.45 / Math.sqrt(clusters.length));
-    const sections = groupNodes(members, node => JSON.stringify([id, node.doc_id, node.section]));
+    const sections = groupBy(members, node => JSON.stringify([id, node.doc_id, node.section]));
     sections.forEach(([sectionId, chunks], sectionIndex) => {
       const offset = diskOffset(sectionIndex, sections.length, spread);
       if (level === 'section') {

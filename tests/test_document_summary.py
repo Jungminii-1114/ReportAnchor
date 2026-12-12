@@ -28,7 +28,9 @@ class DocumentSummaryTests(unittest.TestCase):
         self.assertEqual(summary.pages[1].pending_spans, 0)
         self.assertEqual(summary.pages[2].status, "no_extracted_text")
         quotes = {p.ref:p for page in summary.pages for p in page.passages}
-        self.assertTrue(any("125백만원" in quotes[ref].text for ref in summary.themes[1]["passage_refs"]))
+        self.assertEqual(summary.themes, [])
+        self.assertTrue(any("125백만원" in quotes[ref].text
+                            for section in summary.sections for ref in section["passage_refs"]))
         for p in quotes.values():
             ref = p.source_ref
             self.assertEqual(p.text, blocks[ref["block_id"]]["text"][ref["start_offset"]:ref["end_offset"]])

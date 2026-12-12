@@ -54,6 +54,7 @@ from urllib.parse import urlsplit
 
 from dataclasses import asdict, replace
 from pathlib import Path
+from rag.nodes._claim_guards import evidence_location
 from rag.nodes._table_evidence import direct_table_values, direct_total_lookups, table_year_rows
 from rag.contracts import (
     EvidenceBundle, EvidenceItem, DraftClaim, ReviewDraft, RevisionTarget, NodeResult, StepDiagnostic,
@@ -79,6 +80,8 @@ class DraftAnswerNode:
             api_key:str | None = None,
             timeout: float=120.0,
             client=None,
+            *,
+            document_names: dict[str, list[str]] | None = None,
         ):
         """
         모델/서버 주소/시간 제한 설정. `client`를 주면 같은 `chat` 계약의 외부 클라이언트를 그대로 쓴다.
@@ -88,6 +91,7 @@ class DraftAnswerNode:
         self.timeout = timeout
         self.provider = provider
         self.api_key = api_key
+        self.document_names = document_names
 
         self.client = client if client is not None else OllamaClient(
             model = model,
@@ -281,6 +285,8 @@ class DraftAnswerNode:
             entry = dict(chunk_id=item.chunk_id, document_id=item.document_id,
                          document_version=item.document_version, context_text=item.context_text,
                          context_truncated=item.context_truncated)
+            if self.document_names is not None:
+                entry.update(evidence_location(item, self.document_names))
             if rows := table_year_rows(item):
                 entry["table_year_rows"] = rows
             if item.review_required:

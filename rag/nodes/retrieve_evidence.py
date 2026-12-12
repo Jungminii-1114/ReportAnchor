@@ -40,6 +40,7 @@ def retrieve_evidence(
     *,
     index_ref: str | None = None,
     top_k: int = 5,
+    index_cache: dict | None = None,
 ) -> NodeResult[RetrievalCandidates]:
     def failed(step, code, reason):
         return NodeResult('error', None, {
@@ -73,6 +74,9 @@ def retrieve_evidence(
             raise ValueError('잘못된 색인 참조입니다.')
         retriever_index_refs = getattr(retriever, 'index_refs', None)
         is_bm25 = retriever_index_refs is None
+        if is_bm25 and index_ref is None and index_cache is not None:
+            cache_key = (id(retriever), id(retriever.chunks), frozenset(known_pairs))
+            index_ref = index_cache.get(cache_key)
         if is_bm25 and index_ref is None:
             snapshot = dict(chunks=retriever.chunks, tokenizer=retriever.tokenizer_version,
                             k1=getattr(retriever.index, "k1", None), b=getattr(retriever.index, "b", None),
@@ -82,6 +86,8 @@ def retrieve_evidence(
             digest = hashlib.sha256(json.dumps(snapshot, ensure_ascii=False, sort_keys=True,
                                                allow_nan=False).encode()).hexdigest()
             index_ref = 'bm25-runtime-sha256:' + digest
+            if index_cache is not None:
+                index_cache[cache_key] = index_ref
         if is_bm25:
             index_refs = _checked_index_refs({'bm25': index_ref})
     except (ValueError, TypeError, KeyError, AttributeError):

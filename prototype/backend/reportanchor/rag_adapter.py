@@ -24,7 +24,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable
 
-from . import router
+from . import followup, router
 from .config import Settings, is_cloud_model
 from .llm import ModelConfig, ModelError, ModelManager
 from .model_bridge import ManagedChatClient
@@ -36,13 +36,15 @@ from rag.web.compaction import (build_active_context, compact_before, compact_se
                                 maybe_auto_compact)
 from rag.web.comparison_context import followup_request, load_history
 from rag.web.conversation import audit_evidence, evidence_question, is_followup, replace_question_year, year_followup
-from rag.web.query_router import claim_request, is_plain_question, quoted_statement, route_question
+from rag.web.query_router import (claim_request, is_plain_question, quoted_statement, route_question,
+                                   yes_no_question)
+from rag.web.document_scope import ScopeDocument, document_names, match_document_names, resolve_document_scope
 from rag.web.workspace import Workspace
 from scripts.run_rag_demo import Demo, SEARCH_ONLY_LABEL
 
 from . import decision_support
 from .public_view import (
-    CHAT_STATUS_LABEL, PublicAnswer, build_review, comparison_choices, compose_text, merge_reviews, project_evidence_audit,
+    CHAT_STATUS_LABEL, AnswerSegment, AnswerView, Citation, ParagraphBlock, PublicAnswer, build_review, comparison_choices, compose_text, merge_reviews, project_evidence_audit,
     project_search, project_t01, project_t02, project_t03, project_t04, project_t05,
 )
 
@@ -63,6 +65,20 @@ QUERY_SAVE_FAILED = "답변을 만들었지만 대화 기록에 저장하지 못
 FOLLOWUP_CLARIFY = "어떤 항목을 이어서 확인할까요? 확인할 대상과 연도를 함께 적어 주세요."
 HANDOFF_CHAT_NOTICE = "문서의 수치와 사실은 문서 질문을 통해 확인해 주세요."
 WINDOW_FOLD_ATTEMPTS = 4
+# 질의 하나의 마감시간(초). T-04·T-05 엔진은 이 시각과 자기 예산 중 이른 쪽에서 멈추고 부분 결과를 낸다.
+REQUEST_DEADLINE_SECONDS = 240.0
+ENGINE_WAIT_GRACE_SECONDS = 180.0  # 모델 잠금 대기 포함
+SUMMARY_WAIT_SLOTS = 2
+_CLAIM_EXTRACTION_RE = re.compile(r"주장(?:을|들을)?\s*(?:뽑|추출)")
+_PAGE_RANGE_RE = re.compile(r"(\d{1,4})\s*(?:-\s*(\d{1,4})\s*)?(?:쪽|페이지|p\b)", re.IGNORECASE)
+_IDENTIFIER_PREFIX = re.compile(r"^[^\W\d_]+")
+# 쪽 하나의 내용을 묻는 질문 판정("62쪽 내용이 뭐야?", "p.2 보여줘"). 숫자 경계를 지킨다.
+_SINGLE_PAGE_RE = re.compile(r"(?<![\d.,])(\d{1,4})\s*(?:쪽|페이지)|(?<![A-Za-z])p\.?\s*(\d{1,4})(?!\d)", re.IGNORECASE)
+_PAGE_SPAN_WORDS = re.compile(r"\d\s*[-\x7e–]\s*\d|부터|까지|제외|빼고|말고|아니고|이후|이전|사이")
+_PAGE_CONTENT_ASK = re.compile(r"내용|뭐|무엇|무슨|보여|알려|요약|정리|설명|적혀|나와|있어")
+# 부정한 앞부분에서 문서 식별자·문서 명사·조사를 뺀 나머지(비면 그 부분은 문서 지칭뿐이다).
+_NEGATED_DOCUMENT_REST = re.compile(
+    r"(?<![A-Za-z0-9])[A-Za-z]{1,3}\d{1,3}(?![A-Za-z0-9])|문서|자료|보고서|파일|꺼|거|쪽|에서|의|은|는|이|가|을|를|[\s,.]")
 DENSE_FALLBACK_NOTICE = "로컬 임베딩을 사용할 수 없어 단어 검색(BM25)으로 조회했습니다."
 _QUERY_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
 _VERDICT_LABELS = {"met": "충족", "not_met": "미충족", "undetermined": "미확정", "supported": "지지",
@@ -228,11 +244,85 @@ def chunk_detail(demo: Any, chunk: dict[str, Any], document_id: str) -> dict[str
     return detail
 
 
+def _bbox(block: dict[str, Any]) -> tuple[float, float, float, float] | None:
+    box = (block.get("source_locator") or {}).get("bbox")
+    if isinstance(box, (list, tuple)) and len(box) == 4 and all(isinstance(v, (int, float)) for v in box) \
+            and box[2] > box[0] and box[3] >= box[1]:
+        return tuple(float(v) for v in box)  # type: ignore[return-value]
+    return None
+
+
+def reading_order(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """두 단(또는 두 면을 한 장에 인쇄한) 쪽이면 왼쪽 단 위에서 아래, 이어서 오른쪽 단 순서로 블록을 놓는다.
+
+    가운데 세로 틈을 가로지르는 블록이 없고 양쪽에 글이 충분할 때만 두 단으로 본다. 틈 위의 제목·아래 쪽번호처럼
+    폭 전체를 쓰는 블록은 앞뒤에 둔다. 판단할 수 없으면 원래 순서를 그대로 둔다.
+    """
+    placed = [(block, box) for block in blocks if (box := _bbox(block)) is not None]
+    if len(placed) < 6:
+        return blocks
+    left_edge = min(box[0] for _, box in placed)
+    right_edge = max(box[2] for _, box in placed)
+    width = right_edge - left_edge
+    if width <= 0:
+        return blocks
+    best = None
+    for split in sorted({box[2] + 1 for _, box in placed} | {box[0] - 1 for _, box in placed}):
+        if not left_edge + width * 0.3 <= split <= left_edge + width * 0.7:
+            continue
+        crossing = [(b, box) for b, box in placed if box[0] < split < box[2]]
+        left = [(b, box) for b, box in placed if box[2] <= split]
+        right = [(b, box) for b, box in placed if box[0] >= split]
+        if len(left) < 3 or len(right) < 3:
+            continue
+        top = min(min(box[1] for _, box in left), min(box[1] for _, box in right))
+        bottom = max(max(box[3] for _, box in left), max(box[3] for _, box in right))
+        # 가로지르는 블록은 두 단 전체의 위(제목)나 아래(쪽번호)에 있을 때만 허용한다.
+        if any(not (box[3] <= top + 2 or box[1] >= bottom - 2) for _, box in crossing):
+            continue
+        chars = [sum(len(b.get("text") or "") for b, _ in side) for side in (left, right)]
+        if min(chars) < 0.15 * sum(chars):
+            continue
+        # 항목·값 표(왼쪽 "서울시", 오른쪽 "100명"이 같은 높이로 줄지어 있음)는 두 단이 아니다.
+        aligned = sum(any(abs(box[1] - other[1]) <= 3 for _, other in right) for _, box in left)
+        short_values = sorted(len((b.get("text") or "").strip()) for b, _ in right)[len(right) // 2] <= 12
+        if aligned >= 0.6 * len(left) and short_values:
+            continue
+        # 두 단의 세로 범위가 충분히 겹쳐야 한다(위아래로 쌓인 블록을 두 단으로 오인하지 않음).
+        overlap = min(max(box[3] for _, box in left), max(box[3] for _, box in right)) - \
+            max(min(box[1] for _, box in left), min(box[1] for _, box in right))
+        if overlap < 0.3 * (bottom - top):
+            continue
+        score = abs(split - (left_edge + width / 2))
+        if best is None or score < best[0]:
+            best = (score, crossing, left, right, top, split)
+    if best is None:
+        return blocks
+    _, crossing, left, right, top, split = best
+    # 가운데 틈에 놓인 짧은 줄(가운데 쪽번호 등)이 두 단 전체의 맨 위나 맨 아래에 있으면 단에 넣지 않는다.
+    columns = left + right
+    for row in list(columns):
+        others = [box for b, box in columns if b is not row[0]]
+        box = row[1]
+        near_gutter = abs((box[0] + box[2]) / 2 - split) <= width * 0.12
+        outside = box[1] >= max(other[3] for other in others) - 2 or box[3] <= min(other[1] for other in others) + 2
+        if near_gutter and outside and len((row[0].get("text") or "").strip()) <= 20:
+            crossing.append(row)
+            (left if row in left else right).remove(row)
+    top = min(box[1] for _, box in left + right)
+    by_y = lambda rows: [b for b, _ in sorted(rows, key=lambda row: (row[1][1], row[1][0]))]  # noqa: E731
+    header = [row for row in crossing if row[1][3] <= top + 2]
+    footer = [row for row in crossing if row not in header]
+    ordered = by_y(header) + by_y(left) + by_y(right) + by_y(footer)
+    unplaced = [block for block in blocks if _bbox(block) is None]  # 위치 없는 블록(표·그림 층)은 뒤에 둔다
+    return ordered + unplaced
+
+
 def page_text(demo: Any, page: int) -> str:
     from rag.workflows.document_summary import include_table_figure_block
 
-    blocks = [block for block in demo.page_blocks.get((demo.doc_id, demo.version, page), [])
-              if not is_search_only(block)]
+    blocks = reading_order([block for block in demo.page_blocks.get((demo.doc_id, demo.version, page), [])
+                            if not is_search_only(block)])
     has_native_text = any(block["text"].strip() and not block.get("review_required")
                           for block in blocks if not is_table_figure_layer(block))
     return "\n\n".join(block["text"] for block in blocks
@@ -248,6 +338,7 @@ def document_item(row: dict[str, Any]) -> dict[str, Any]:
             "extractor": row.get("extractor") or "pymupdf", "ocr_pages": row.get("ocr_pages") or [],
             "ocr_unavailable_pages": row.get("ocr_unavailable_pages") or [],
             "extraction_notice": row.get("extraction_notice"),
+            "original_filename": row.get("original_filename"), "aliases": list(row.get("aliases") or []),
             **{field: row[field] for field in ("table_count", "figure_count", "vlm") if field in row}}
 
 
@@ -278,14 +369,50 @@ def _answer_text(review: dict[str, Any]) -> str:
             lines = [block["summary"]] if block_type == "checklist" else []
             label_key = "label" if block_type == "checklist" else "statement"
             for item in block["items"]:
-                lines.extend((f'{item[label_key]} ({_VERDICT_LABELS[item["verdict"]]})', item["detail"]))
-        else:  # document_summary
+                label = _VERDICT_LABELS[item["verdict"]]
+                if item["verdict"] == "insufficient" and item.get("note") == "single_occurrence_uncorroborated":
+                    label = "원문 기재 확인"  # 화면 배지와 같은 판정 문구로 저장한다
+                lines.extend((f'{item[label_key]} ({label})', item["detail"]))
+        else:  # document_summary: 검증된 요약 문장, 쪽별 행, 절별 원문 순으로 저장한다
             lines = [block["title"]]
-            for section in block["sections"]:
-                lines.extend([section["heading"], *(passage["text"] for passage in section["passages"])])
+            if block.get("notice"):
+                lines.append(block["notice"])
+            lines.extend(segment["text"] for segment in block.get("sentences") or [])
+            for row in block.get("pages") or []:
+                text = " ".join(segment["text"].strip() for segment in row.get("segments") or [])
+                lines.append(f'{row["page"]}쪽: {text}' if text else f'{row["page"]}쪽: 확인한 원문 없음')
+            if not block.get("sentences"):
+                for section in block["sections"]:
+                    lines.extend([section["heading"], *(passage["text"] for passage in section["passages"])])
         if text := "\n".join(line for line in lines if line and line.strip()):
             blocks.append(text)
     return "\n\n".join(blocks) or review["summary_text"]
+
+
+def _first_cited_segment(answer: dict[str, Any], allowed: Callable[[dict[str, Any]], bool] = lambda _: True
+                         ) -> tuple[str, dict[str, Any]] | None:
+    """직전 공개 답변에서 각주가 달린 첫 문장과 그 각주. 쉬운 재설명에 근거 하나를 그대로 다시 쓴다."""
+    citations = {c.get("n"): c for c in answer.get("citations") or [] if isinstance(c, dict)}
+
+    def segments(block):
+        for key in ("segments", "sentences"):
+            yield from block.get(key) or []
+        for row in block.get("pages") or []:
+            yield from row.get("segments") or []
+        for section in block.get("sections") or []:
+            yield from section.get("passages") or []
+        for item in block.get("items") or []:
+            if isinstance(item, dict) and item.get("verdict") == "supported":
+                yield {"text": item.get("statement", ""), "cite": item.get("cite") or []}
+
+    for block in answer.get("blocks") or []:
+        for segment in segments(block if isinstance(block, dict) else {}):
+            text = (segment.get("text") or "").strip()
+            cite = segment.get("cite") or []
+            # 각주 하나로 온전히 뒷받침되는 문장만 다시 쓴다. 여러 근거가 필요한 문장은 건너뛴다.
+            if text and len(cite) == 1 and cite[0] in citations and allowed(citations[cite[0]]) and len(text) <= 300:
+                return text, citations[cite[0]]
+    return None
 
 
 class RagAdapter:
@@ -324,7 +451,10 @@ class RagAdapter:
                                    retrieval_mode=retrieval_mode, embedder=embedder, reranker=reranker,
                                    job_listener=self._engine_job_updated,
                                    vector_db_path=settings.vector_db_path)
-        self.pool = ThreadPoolExecutor(max_workers=settings.query_workers, thread_name_prefix="query")
+        # 긴 T-05 요약은 엔진 완료를 기다리는 동안 질의 스레드를 잡고 있다. 요약 두 건이 접수돼도 짧은 질문이
+        # 질의 스레드를 얻도록 여유 자리(SUMMARY_WAIT_SLOTS)를 둔다.
+        self.pool = ThreadPoolExecutor(max_workers=settings.query_workers + SUMMARY_WAIT_SLOTS, thread_name_prefix="query")
+        self._consumed_intents: set[str] = set()
         self.lock = threading.Lock()
         self.submission_lock = threading.Lock()  # 질의 접수와 모델 변경(409)을 직렬화한다
         self.jobs: OrderedDict[str, dict[str, Any]] = OrderedDict()
@@ -452,16 +582,29 @@ class RagAdapter:
             return self._public_job(job) if job else None
 
     def _checkpoint(self, job_id: str, stage: str, status: str, **state: Any) -> None:
+        self._checkpoints(job_id, [(stage, status, state)])
+
+    def _checkpoints(self, job_id: str, entries: list[tuple[str, str, dict[str, Any]]]) -> None:
+        """체크포인트 여러 개를 순서대로 번호 매겨 한 번에 저장한다."""
+        if not entries:
+            return
         with self.lock:
             context = self.jobs[job_id].get("_session")
             if context is None:
                 return
-            context["step_index"] += 1
-            session_id, request_ref, step_index = context["session_id"], context["request_ref"], context["step_index"]
+            rows = []
+            for stage, status, state in entries:
+                context["step_index"] += 1
+                rows.append(dict(job_id=job_id, session_id=context["session_id"], request_ref=context["request_ref"],
+                                 workflow_name="query", step_name=stage, step_index=context["step_index"],
+                                 status=status, state=dict(stage=stage, status=status, **state)))
         try:
-            self.sessions.add_checkpoint(job_id=job_id, session_id=session_id,
-                request_ref=request_ref, workflow_name="query", step_name=stage,
-                step_index=step_index, status=status, state=dict(stage=stage, status=status, **state))
+            batch = getattr(self.sessions, "add_checkpoints", None)
+            if callable(batch) and len(rows) > 1:
+                batch(rows)
+            else:
+                for row in rows:
+                    self.sessions.add_checkpoint(**row)
         except Exception:  # 체크포인트 저장 실패로 질의를 중단하지 않는다.
             logger.warning("Unable to save query checkpoint for job %s", job_id)
 
@@ -488,12 +631,14 @@ class RagAdapter:
             job_id, terminal_checkpoint = waiter
             stage_changed = bool(fields.keys() & {"stage", "status", "kind"})
             try:
+                entries = []
                 for node, state in fields.get("node_steps", {}).items():
                     outcomes = state["status_counts"]
                     node_status = next(iter(outcomes)) if len(outcomes) == 1 else "partial"
-                    self._checkpoint(job_id, node, node_status, engine_job_id=engine_id, engine_kind=kind, **state)
+                    entries.append((node, node_status, dict(engine_job_id=engine_id, engine_kind=kind, **state)))
                 if stage_changed:
-                    self._checkpoint(job_id, stage, status, engine_job_id=engine_id, engine_kind=kind, engine_status=status)
+                    entries.append((stage, status, dict(engine_job_id=engine_id, engine_kind=kind, engine_status=status)))
+                self._checkpoints(job_id, entries)  # 노드 보고와 단계 변화를 한 트랜잭션으로 쓴다
             finally:
                 if stage_changed and status in ("completed", "error"):
                     terminal_checkpoint.set()
@@ -586,6 +731,8 @@ class RagAdapter:
         with self.lock:
             job = self.jobs[job_id]
             snapshot = {**self._public_job({**job, **fields}), "_scope": job.get("_scope"), "_session_id": session_id}
+            if job.get("_turn") is not None:  # 다음 턴의 후속 맥락(범위 정정·형식 변경·1회성 제안)
+                snapshot["_turn"] = job["_turn"]
         if turn_id := payload.get("turn_id"):
             for attempt in (1, 2):
                 try:
@@ -643,7 +790,7 @@ class RagAdapter:
 
     def _run(self, job_id: str, payload: dict[str, Any]) -> None:
         started = time.monotonic()
-        self._update(job_id, status="running", stage="질문 확인 중")
+        self._update(job_id, status="running", stage="질문 확인 중", _deadline=started + REQUEST_DEADLINE_SECONDS)
         cfg = self.models.get()
         nodes: list[dict[str, Any]] = []
         art: dict[str, Any] = {
@@ -676,6 +823,32 @@ class RagAdapter:
 
     def _execute(self, job_id: str, payload: dict[str, Any], cfg: Any, nodes: list[dict[str, Any]],
                  art: dict[str, Any]) -> dict[str, Any]:
+        """질의 하나를 실행하고, 다음 턴이 참고할 상태(_turn)와 범위 안내를 붙인다."""
+        turn: dict[str, Any] = {"requested": list(payload["document_ids"])}
+        review = self._execute_turn(job_id, payload, cfg, nodes, art, turn_state=turn)
+        notice = turn.get("scope_notice")
+        if notice and review.get("route") not in (None, "general_chat") and \
+                review["thread_status"] not in ("clarification", "unsupported", "error"):
+            review = {**review, "scope_notice": notice}
+        n10 = art.get("n10") or {}
+        route = review.get("route")
+        answered = route in router.TOOL_LABELS and review["thread_status"] in ("complete", "partial", "insufficient")
+        citations = ((review.get("answer") or {}).get("citations") if isinstance(review.get("answer"), dict)
+                     else getattr(review.get("answer"), "citations", None)) or []
+        cited = [c["document_id"] if isinstance(c, dict) else c.document_id for c in citations]
+        turn.update(route=route, status=review["thread_status"],
+                    message=review.get("summary_text") if review["thread_status"] == "clarification" else None,
+                    tool=(turn.get("tool") or n10.get("executed_tool")) if answered else None,
+                    view=turn.get("view") or n10.get("summary_view") or "overview",
+                    output_format=turn.get("output_format", n10.get("output_format")),
+                    cited=list(dict.fromkeys(cited)))
+        turn.setdefault("executed", turn["requested"])
+        turn.setdefault("pending_intent", None)
+        self._update(job_id, record_checkpoint=False, _turn=self._redact_credentials(jsonable(turn)))
+        return review
+
+    def _execute_turn(self, job_id: str, payload: dict[str, Any], cfg: Any, nodes: list[dict[str, Any]],
+                      art: dict[str, Any], turn_state: dict[str, Any]) -> dict[str, Any]:
         ref, mode, question = payload["request_ref"], payload["mode"], payload["question"]
         ids = payload["document_ids"]
         top_k = min(payload["top_k"], MAX_ENGINE_TOP_K)
@@ -685,12 +858,70 @@ class RagAdapter:
                                 answer=compose_text(UNAVAILABLE_DOCUMENT), error_message=UNAVAILABLE_DOCUMENT)
         scope = [[key, docs[key]["document_version"]] for key in sorted(ids)]
         self._update(job_id, _scope=scope)
+        scope_question = question
+        if parts := followup.negation_parts(question):
+            # "H5가 아니라 H1"은 바로잡은 H1만 범위로 본다. 부정한 쪽과 바로잡은 쪽이 모두 문서를 가리키고
+            # 같은 방식(이름끼리, 또는 내용끼리)일 때만이다. "H1 문서에서 성인 말고 청소년"은 H1 질문이다.
+            before, after = (self._resolve_scope(part, ids, docs) for part in parts)
+            # 부정한 앞부분이 문서 지칭뿐이면("H4 말고 의료기기쪽 ...") 매칭 방식이 달라도 뒤쪽 문서로 바꾼다.
+            document_only = before["matched_by"] == "name" and not _NEGATED_DOCUMENT_REST.sub("", parts[0]).strip()
+            if (after["mentioned"] and before["mentioned"] and set(after["mentioned"]) != set(before["mentioned"])
+                    and (before["matched_by"] == after["matched_by"] or document_only)):
+                scope_question = parts[1]
+        resolved = self._resolve_scope(scope_question, ids, docs)
         if mode == "search":
-            return self._search_review(job_id, ref, mode, question, top_k, ids, docs, nodes)
+            if resolved.get("message"):
+                return build_review(ref, mode, "clarification", summary=resolved["message"],
+                                    answer=compose_text(resolved["message"]), route="needs_clarification")
+            turn_state.update(executed=list(resolved["ids"]), scope_notice=resolved["notice"])
+            review = self._search_review(job_id, ref, mode, question, top_k, resolved["ids"], docs, nodes)
+            return {**review, "scope_notice": resolved["notice"]} if resolved["notice"] else review
 
         if (pages := evidence_question(question)) is not None and claim_request(question) is None:
             return self._evidence_review(ref, mode, payload.get("previous_job_id"), payload.get("session_id"),
                                          scope, pages[:20], nodes)
+
+        track_checkpoints = bool(payload.get("session_id"))
+        previous = self._previous_turn(payload)
+        # 질문에 적힌 문서 이름으로 실행 범위를 좁힌다. 대화 이력 조회는 선택 범위를 그대로 쓴다(_session_history).
+        art["document_scope"] = {key: value for key, value in resolved.items() if key != "message"}
+        if resolved.get("message"):
+            message = resolved["message"]
+            return build_review(ref, mode, "clarification", summary=message, answer=compose_text(message),
+                                route="needs_clarification")
+        if resolved["ids"] != ids:
+            ids = resolved["ids"]
+        turn_state.update(executed=list(ids), mentioned=resolved["mentioned"], scope_notice=resolved["notice"])
+        explicit_claim = claim_request(question) is not None
+        kind = "none" if explicit_claim else followup.classify_followup(question, has_previous=previous is not None)
+        if (previous and kind == "none" and not explicit_claim and scope_question is not question
+                and resolved["mentioned"] and resolved.get("matched_by") == "name"
+                and not followup.has_new_question(scope_question)):
+            kind = "scope_correction"  # 문서 이름을 부정하고 바로잡은 경우만 범위 정정이다
+        if kind == "scope_correction" and resolved["mentioned"] and resolved.get("matched_by") == "content":
+            kind = "none"  # 내용으로 짚은 문서는 범위 정정이 아니라 그 문서에 대한 새 질문이다
+        art["followup_kind"] = kind
+        if previous and previous.get("pending_intent") and followup.affirmative(question):
+            with self.lock:
+                intent_job = payload.get("previous_turn_job_id") or payload.get("previous_job_id")
+                consumed = intent_job in self._consumed_intents
+                self._consumed_intents.add(intent_job)
+            if not consumed:  # 같은 제안은 한 번만 실행한다(같은 잡 ID로 "응"을 다시 보내도 재실행하지 않음)
+                return self._run_intent(job_id, ref, mode, top_k, docs, previous["pending_intent"], nodes, art,
+                                        turn_state, track_checkpoints=track_checkpoints)
+            message = "그 작업은 이미 실행했어요. 다른 작업이 필요하면 질문을 새로 적어 주세요."
+            return build_review(ref, mode, "clarification", summary=message, answer=compose_text(message),
+                                route="needs_clarification")
+        if previous and kind != "none":
+            review = self._followup_review(job_id, ref, mode, question, top_k, docs, kind, None, previous,
+                                           nodes, art, turn_state, track_checkpoints=track_checkpoints)
+            if review is not None:
+                return review
+
+        if message := self._unreadable_pages_notice(question, ids, docs):
+            # "62쪽 내용이 뭐야?"인데 그 쪽에 읽을 글자가 없다: 모델을 부르지 않고 이유를 바로 알린다.
+            return build_review(ref, mode, "insufficient", summary=message, answer=compose_text(message),
+                                route="T-01")
 
         context = payload.get("comparison_context")
         comparison_reference = False
@@ -715,16 +946,35 @@ class RagAdapter:
         handoff = payload.get("handoff")
         routed_question = t01_question(question, history, None) if year_followup(question) and (ids or not handoff) else None
         decision = self._route(job_id, routed_question or question, [docs[key]["title"] for key in ids], cfg, nodes, history,
-                               comparison_reference=comparison_reference, handoff=handoff)
+                               comparison_reference=comparison_reference, handoff=handoff,
+                               has_previous=previous is not None)
         art["n10"] = decision.to_artifact() if isinstance(decision, router.RouteDecision) else None
         if isinstance(decision, ModelError):
             self._checkpoint(job_id, "N-10", "error", error_code=decision.code)
             return build_review(ref, mode, "error", summary="답변을 생성하지 못했습니다.",
                                 answer=compose_text(decision.message), error_message=decision.message)
+        if (isinstance(decision, router.RouteDecision) and decision.route == "needs_clarification" and ids
+                and yes_no_question(question) and claim_request(question) is None):
+            # 숫자 없는 확인 질문은 되묻지 않고 선택 문서의 근거로 바로 답한다.
+            decision = replace(decision, route="T-01", target_tool="T-01", executed_tool="T-01",
+                               guard="yes_no_question", message=None)
+            art["n10"] = decision.to_artifact()
+        # 10. 첫 요청의 "3줄로 요약"도 줄 수를 지킨다.
+        if (isinstance(decision, router.RouteDecision) and decision.executed_tool == "T-05"
+                and decision.output_format is None and (fmt := followup.output_format(question))
+                and fmt.get("max_sentences")):
+            decision = replace(decision, output_format=fmt, summary_view="overview")
+            art["n10"] = decision.to_artifact()
         route = decision.route
         self._checkpoint(job_id, "N-10", "completed", route=route, ai_route=decision.ai_route,
                          executed_tool=decision.executed_tool, guard=decision.guard)
-        track_checkpoints = bool(payload.get("session_id"))
+        if previous and kind == "none" and decision.followup_kind != "none":
+            # 코드가 놓친 짧은 후속 요청은 N-10 판단을 코드 가드(accept_model_followup)로 거른 뒤 처리한다.
+            review = self._followup_review(job_id, ref, mode, question, top_k, docs, decision.followup_kind,
+                                           decision.output_format, previous, nodes, art, turn_state,
+                                           track_checkpoints=track_checkpoints)
+            if review is not None:
+                return review
         if route == "general_chat":
             reply = decision.chat_reply or ""
             if handoff:
@@ -734,6 +984,8 @@ class RagAdapter:
         if route in ("needs_clarification", "unsupported_request"):
             status = "clarification" if route == "needs_clarification" else "unsupported"
             message = decision.message or ""
+            if status == "clarification":
+                message = self._fresh_clarification(message, previous, ids, docs)
             return build_review(ref, mode, status, summary=message, answer=compose_text(message), route=route)
         if route == router.DECISION_ROUTE:
             return self._run_decision(job_id, ref, mode, question, top_k, ids, docs, nodes,
@@ -750,14 +1002,34 @@ class RagAdapter:
         if decision.guard == "sequential_tools":
             return self._run_sequence(job_id, ref, mode, question, top_k, ids, docs, decision, context, nodes, history,
                                       track_checkpoints=track_checkpoints)
+        if ids and _CLAIM_EXTRACTION_RE.search(question) and not quoted_statement(question) \
+                and decision.route not in ("general_chat", router.DECISION_ROUTE):
+            # "H5 문서 3쪽의 주장을 뽑아 검증해 줘": 문서에서 주장을 뽑아 검증한다(document_claims).
+            if len(ids) != 1:
+                message = f"주장을 뽑을 문서 하나를 질문에 적어 주세요. 선택한 문서: {self._titles(ids, docs)}"
+                return build_review(ref, mode, "clarification", summary=message, answer=compose_text(message),
+                                    route="needs_clarification")
+            pages = sorted({page for start, end in _PAGE_RANGE_RE.findall(question)
+                            for page in range(int(start), int(end or start) + 1) if 0 < int(start) <= int(end or start)
+                            and int(end or start) - int(start) < 50})
+            decision = replace(decision, route="T-04", target_tool="T-04", executed_tool="T-04",
+                               guard="document_claims")
+            art["n10"] = decision.to_artifact()
+            turn_state.update(question=question, tool="T-04")
+            return self._run_tool(job_id, ref, mode, question, top_k, ids, docs, decision, context, nodes,
+                                  track_checkpoints=track_checkpoints, claim_pages=pages)
         if decision.executed_tool == "T-04":
             statement = claim_request(question) or quoted_statement(question)
             if statement:
                 question = statement
             elif is_plain_question(question):
                 decision = self._answer_instead(job_id, decision, art, "no_statement")
+            elif yes_no_question(question):
+                # "모든 소프트웨어는 무조건 C등급이 맞아?"처럼 숫자 없는 확인 질문은 원문 근거로 바로 결론을 답한다.
+                decision = self._answer_instead(job_id, decision, art, "yes_no_question")
             else:
-                message = "검증할 문장을 알려 주세요. 예를 들어 ‘검증: 2025년 경상운영비는 5,000백만원이다.’처럼 입력하세요."
+                message = ("확인할 내용을 한 문장으로 적어 주세요. 예: ‘이 사업의 기간은 2년이 맞아?’ 또는 "
+                           "‘검증: 사업 기간은 2년이다.’")
                 return build_review(ref, mode, "clarification", summary=message, answer=compose_text(message), route=route)
         if decision.executed_tool == "T-02" and is_plain_question(question):
             review = self._run_tool(job_id, ref, mode, question, top_k, ids, docs, decision, context, nodes,
@@ -771,14 +1043,290 @@ class RagAdapter:
                 # 최종 경로가 되묻기로 바뀌므로 N-10 체크포인트도 저장될 턴의 경로와 맞춘다.
                 self._checkpoint(job_id, "N-10", "completed", route="needs_clarification",
                                  ai_route=decision.ai_route, executed_tool=None, guard="unresolved_followup")
-                return build_review(ref, mode, "clarification", summary=FOLLOWUP_CLARIFY,
-                                    route="needs_clarification", answer=compose_text(FOLLOWUP_CLARIFY))
+                message = self._fresh_clarification(FOLLOWUP_CLARIFY, previous, ids, docs)
+                return build_review(ref, mode, "clarification", summary=message,
+                                    route="needs_clarification", answer=compose_text(message))
             if effective_question != question:
                 art["effective_question"] = effective_question
             question = effective_question
+        turn_state["question"] = question
         return self._run_tool(job_id, ref, mode, question, top_k, ids, docs, decision, context, nodes,
                               engine_ref=f"q{job_id}a" if decision.guard == "no_criterion" else None,
                               track_checkpoints=track_checkpoints)
+
+    def _unreadable_pages_notice(self, question: str, ids: list[str], docs: dict) -> str | None:
+        """특정 쪽의 내용을 묻는데 그 쪽이 범위 안 모든 문서에서 추출된 글자가 전혀 없는 쪽이면 그 안내 문장.
+
+        쪽 범위("1-2쪽"), 제외("2쪽 빼고"), 여러 쪽 혼합은 판단하지 않는다(평소처럼 찾아 답한다).
+        """
+        if not ids or _PAGE_SPAN_WORDS.search(question) or not _PAGE_CONTENT_ASK.search(question):
+            return None
+        pages = {int(number) for pair in _SINGLE_PAGE_RE.findall(question) for number in pair if number}
+        if len(pages) != 1:
+            return None
+        page = pages.pop()
+        owners = [key for key in ids if key in docs and 0 < page <= (docs[key].get("page_count") or 0)]
+        if not owners:
+            return None
+        for key in owners:
+            try:
+                demo = self.workspace.demo(key)
+                blocks = demo.page_blocks.get((demo.doc_id, demo.version, page), [])
+            except (AttributeError, KeyError, TypeError, ValueError):
+                return None
+            if not isinstance(blocks, list) or any(isinstance(block, dict) and str(block.get("text") or "").strip()
+                                                   for block in blocks):
+                return None  # 본문·표·OCR 등 추출된 글자가 조금이라도 있으면 평소처럼 찾아 답한다
+        names = ", ".join(self._display_name(key, docs) for key in owners)
+        return f"{names} {page}쪽은 텍스트를 읽을 수 없는 이미지/표지 쪽입니다. 내용은 PDF 화면에서 직접 확인해 주세요."
+
+    # ---- 문서 범위·후속 맥락(설계 초안 5절) ----
+
+    def _scope_document(self, key: str, row: dict[str, Any], *, profile: bool = True) -> ScopeDocument:
+        # 파일 이름이 영문이어도 "청소년 건강조사 문서"처럼 표지 제목으로 지칭할 수 있게 표지 정보를 함께 넘긴다.
+        profile = self._profile(key) if profile else {}  # 선택하지 않은 문서는 이름만 본다(표지를 읽지 않음)
+        return ScopeDocument(key, row["title"], row.get("original_filename"), tuple(row.get("aliases") or ()), key,
+                             content_title=profile.get("content_title"),
+                             topic_terms=tuple(profile.get("topic_terms") or ()))
+
+    @staticmethod
+    def _titles(keys: list[str], docs: dict) -> str:
+        return ", ".join(docs[key]["title"] for key in keys if key in docs)
+
+    def _resolve_scope(self, question: str, ids: list[str], docs: dict) -> dict[str, Any]:
+        """질문에 적힌 문서 이름으로 실행 범위를 정한다. 되물어야 하면 message를 채운다."""
+        unchanged = {"ids": list(ids), "notice": None, "mentioned": [], "reason": "no_mention", "message": None,
+                     "matched_by": "name"}
+        if len(ids) < 1:
+            return unchanged
+        selected = [self._scope_document(key, docs[key]) for key in ids]
+        known = [self._scope_document(key, row, profile=False) for key, row in docs.items()
+                 if key not in ids and row.get("active")]
+        result = resolve_document_scope(question, selected, known=known)
+        base = {**unchanged, "mentioned": list(result.mentioned), "reason": result.reason,
+                "matched_by": getattr(result, "matched_by", "name")}
+        if result.reason == "narrowed":
+            return {**base, "ids": list(result.executed), "notice": result.notice}
+        if result.reason == "ambiguous":
+            spelling = result.ambiguous_mentions[0]
+            return {**base, "message": f"질문의 '{spelling}'에 해당하는 문서가 여러 개입니다. "
+                                       f"다음 중 하나의 이름을 적어 주세요: {self._titles(ids, docs)}"}
+        if result.reason != "unmatched":
+            return base
+        # 처음 해석과 같은 규칙(긴 이름 우선)으로 겹침을 없앤 뒤, 선택하지 않은 문서에만 맞는 표기를 찾는다.
+        names = {doc.key: document_names(doc) for doc in (*known, *selected)}
+        outside = [(spelling, keys) for spelling, keys in match_document_names(question, names)
+                   if keys and not keys.intersection(ids)]
+        if outside:
+            spelling, keys = outside[0]
+            return {**base, "message": f"질문에 적힌 '{spelling}' 문서({self._titles(sorted(keys), docs)})는 "
+                                       "선택되어 있지 않습니다. 왼쪽 문서 목록에서 선택한 뒤 다시 질문해 주세요."}
+        # 선택 문서의 식별자(H1, H5 등)와 같은 접두어인 낯선 식별자만 문서 지칭으로 본다("Q3 실적" 등은 무시).
+        prefixes = {match.group(0).casefold() for doc in selected for name in document_names(doc)
+                    if (match := _IDENTIFIER_PREFIX.match(name)) and re.fullmatch(r"[^\W\d_]{1,3}\d{1,3}", name)}
+        unknown = [spelling for spelling in result.unmatched_mentions
+                   if (match := _IDENTIFIER_PREFIX.match(spelling)) and match.group(0).casefold() in prefixes]
+        if unknown:
+            return {**base, "message": f"질문에 적힌 '{unknown[0]}' 문서를 선택한 문서에서 찾지 못했습니다. "
+                                       f"선택한 문서: {self._titles(ids, docs)}"}
+        if result.mentioned and result.mentioned != list(ids):
+            names = {doc.key: document_names(doc) for doc in selected if doc.key in result.mentioned}
+            spellings = list(dict.fromkeys(spelling for spelling, keys in match_document_names(question, names) if keys))
+            return {**base, "ids": list(result.mentioned),
+                    "notice": f"질문에 적힌 {', '.join(spellings)} 문서만 대상으로 했습니다."}
+        return base
+
+    def _previous_turn(self, payload: dict[str, Any]) -> dict[str, Any] | None:
+        """같은 대화(또는 대화 없는 같은 화면)의 직전 완료 턴 상태. 다른 세션의 잡은 쓰지 않는다."""
+        previous_job_id = payload.get("previous_turn_job_id") or payload.get("previous_job_id")
+        session_id = payload.get("session_id")
+        if not previous_job_id:
+            return None
+        with self.lock:
+            job = self.jobs.get(previous_job_id)
+            if job is not None:
+                if job.get("status") != "completed" or (job.get("_session") or {}).get("session_id") != session_id:
+                    return None
+                turn, result = job.get("_turn"), job.get("result")
+        if job is None:
+            try:
+                snapshot = self.sessions.get_job_snapshot(previous_job_id)
+            except Exception:  # noqa: BLE001 - 이력 조회 실패는 후속 맥락 없이 진행한다
+                return None
+            if not snapshot or snapshot.get("status") != "completed" or snapshot.get("_session_id") != session_id:
+                return None
+            turn, result = snapshot.get("_turn"), snapshot.get("result")
+        if not isinstance(turn, dict) or not isinstance(result, dict):
+            return None
+        return {**turn, "result": result}
+
+    def _followup_decision(self, job_id: str, tool: str, guard: str, nodes: list[dict[str, Any]],
+                           art: dict[str, Any], *, view: str = "overview",
+                           output_format: dict[str, str] | None = None, kind: str = "none") -> router.RouteDecision:
+        decision = router.RouteDecision(tool, None, tool, tool, guard=guard, followup_kind=kind,
+                                        output_format=output_format, summary_view=view)
+        art["n10"] = decision.to_artifact()
+        nodes.append({"node_id": "N-10", "status": "success", "llm_called": False, "output": art["n10"]})
+        self._checkpoint(job_id, "N-10", "completed", route=tool, ai_route=None, executed_tool=tool, guard=guard)
+        return decision
+
+    def _rerun(self, job_id: str, ref: str, mode: str, top_k: int, docs: dict, plan: dict[str, Any],
+               nodes: list[dict[str, Any]], art: dict[str, Any], turn: dict[str, Any], *, guard: str, kind: str,
+               track_checkpoints: bool) -> dict[str, Any] | None:
+        """직전 작업(plan: tool·ids·view·output_format·question)을 다른 범위나 형식으로 다시 실행한다."""
+        # 지금 선택한 문서 안에서만 다시 실행한다(그사이 선택을 해제한 문서는 쓰지 않는다).
+        allowed = set(turn.get("requested") or ())
+        target = [key for key in plan.get("ids") or [] if key in allowed and key in docs and docs[key]["active"]]
+        tool = plan.get("tool")
+        if not target or tool not in ("T-01", "T-02", "T-04", "T-05") or (tool != "T-05" and not plan.get("question")):
+            return None
+        decision = self._followup_decision(job_id, tool, guard, nodes, art, view=plan.get("view") or "overview",
+                                           output_format=plan.get("output_format"), kind=kind)
+        question = plan.get("question") or "문서 전체 요약"
+        turn.update(executed=target, tool=tool, view=decision.summary_view, output_format=decision.output_format,
+                    question=question)
+        return self._run_tool(job_id, ref, mode, question, top_k, target, docs, decision, None, nodes,
+                              track_checkpoints=track_checkpoints)
+
+    def _run_intent(self, job_id, ref, mode, top_k, docs, intent, nodes, art, turn, *, track_checkpoints):
+        """직전 되묻기에서 제안한 작업을 사용자가 수락했다. 한 번만 실행한다."""
+        review = self._rerun(job_id, ref, mode, top_k, docs, intent, nodes, art, turn, guard="pending_intent",
+                             kind="none", track_checkpoints=track_checkpoints)
+        if review is not None:
+            turn["scope_notice"] = f"앞에서 확인한 {self._titles(intent['ids'], docs)} 문서만 대상으로 했습니다."
+            return review
+        message = "제안했던 작업의 문서를 지금은 사용할 수 없어요. 문서를 다시 선택한 뒤 질문해 주세요."
+        return build_review(ref, mode, "clarification", summary=message, answer=compose_text(message),
+                            route="needs_clarification")
+
+    @staticmethod
+    def _task_label(plan: dict[str, Any]) -> str:
+        if plan.get("tool") == "T-05" and plan.get("view") == "by_page":
+            return "각 쪽 내용 보기"
+        return router.TOOL_LABELS.get(plan.get("tool") or "", "같은 질문")
+
+    def _followup_review(self, job_id, ref, mode, question, top_k, docs, kind, output_format, previous, nodes, art,
+                         turn, *, track_checkpoints) -> dict[str, Any] | None:
+        """후속 종류별 처리. None이면 일반 경로(N-10과 도구 실행)로 진행한다."""
+        def clarify(message, intent=None):
+            turn["pending_intent"] = intent
+            return build_review(ref, mode, "clarification", summary=message, answer=compose_text(message),
+                                route="needs_clarification")
+
+        prior = {"tool": previous.get("tool"), "ids": previous.get("executed") or [], "view": previous.get("view"),
+                 "output_format": previous.get("output_format"), "question": previous.get("question")}
+        if kind == "format_change":
+            fmt = followup.output_format(question) or output_format
+            if prior["tool"] != "T-05" or fmt is None:
+                return None
+            mentioned = list(turn.get("mentioned") or [])
+            plan = {**prior, "output_format": fmt, "ids": mentioned or prior["ids"]}
+            if fmt.get("max_sentences"):
+                plan["view"] = "overview"  # "3줄로"는 쪽별 나열이 아니라 문서 전체 요약을 줄이는 요청이다
+            review = self._rerun(job_id, ref, mode, top_k, docs, plan, nodes, art, turn,
+                                 guard="format_change", kind=kind, track_checkpoints=track_checkpoints)
+            if review is not None and not mentioned:
+                turn["scope_notice"] = previous.get("scope_notice")
+            return review
+        if kind == "scope_correction":
+            if not prior["tool"]:
+                return None
+            cited = [key for key in previous.get("cited") or [] if key in docs]
+            basis = self._titles(cited or prior["ids"], docs)
+            target = list(turn.get("mentioned") or [])
+            if not target:
+                return clarify(f"직전 답변은 {basis} 문서를 근거로 했습니다. 어느 문서를 기준으로 다시 볼지 "
+                               f"문서 이름을 적어 주세요. 선택한 문서: {self._titles(turn['requested'], docs)}")
+            if set(target) <= set(prior["ids"]) and set(cited) - set(target):
+                # 직전 답변이 여러 문서를 섞어 인용했다: 정정한 문서만으로 같은 작업을 다시 한다.
+                review = self._rerun(job_id, ref, mode, top_k, docs, {**prior, "ids": target}, nodes, art, turn,
+                                     guard="scope_correction", kind=kind, track_checkpoints=track_checkpoints)
+                if review is not None:
+                    return review
+            if cited and set(cited) <= set(target):
+                return clarify(f"직전 답변은 이미 {self._titles(target, docs)} 문서만 근거로 했습니다. "
+                               "다른 문서를 보려면 문서 이름을 적어 주세요.")
+            intent = {**prior, "ids": target}
+            return clarify(f"직전 답변은 {basis} 문서만 근거로 했습니다. {self._titles(target, docs)} 문서로 "
+                           f"같은 작업({self._task_label(prior)})을 다시 할까요? 맞으면 '응'이라고 답해 주세요.", intent)
+        if kind not in ("confusion", "complaint"):
+            return None
+        if previous.get("status") == "clarification":
+            # 직전 턴이 되묻기였다: 같은 문구를 되풀이하지 않고 빠진 한 가지만 다시 묻는다.
+            intent = previous.get("pending_intent")
+            if intent:
+                titles, label = self._titles(intent.get("ids") or [], docs), self._task_label(intent)
+                options = [f"앞에서 {titles} 문서로 {label}를 다시 할지 여쭤봤어요. 다시 하려면 '응'이라고 답해 주세요.",
+                           f"{titles} 문서로 {label}를 할까요? 하려면 '응', 아니면 원하는 작업을 적어 주세요."]
+                return clarify(next(option for option in options if option != previous.get("message")), intent)
+            return clarify(self._fresh_clarification(previous.get("message") or router.CLARIFY_VAGUE, previous,
+                                                     turn["requested"], docs, force=True))
+        answer = (previous.get("result") or {}).get("answer") or {}
+        requested = set(turn.get("executed") or turn["requested"])
+
+        def current(citation):  # 지금 선택·활성 상태이고 같은 버전인 문서의 각주만 다시 쓴다
+            key = citation.get("document_id")
+            return (key in requested and key in docs and docs[key]["active"]
+                    and docs[key]["document_version"] == citation.get("document_version"))
+
+        segment = _first_cited_segment(answer, current)
+        if segment is None:
+            return clarify("직전 답변에는 인용한 원문이 없었어요. 확인할 문서와 항목을 하나만 적어 주세요.")
+        text, citation = segment
+        lead = "더 구체적으로 한 가지만 짚으면" if kind == "complaint" else "직전 답변을 쉽게 한 가지로 줄이면"
+        body = f"{lead}, {text}"
+        nodes.append({"node_id": "followup", "status": "success", "llm_called": False, "kind": kind})
+        view = AnswerView(blocks=[ParagraphBlock(segments=[AnswerSegment(text=body, cite=[1])])],
+                          citations=[Citation.model_validate({**citation, "n": 1})], notices=[])
+        sources = [source for source in (previous.get("result") or {}).get("sources") or []
+                   if source.get("chunk_id") == citation.get("chunk_id")]
+        turn.update(executed=prior["ids"], tool=prior["tool"], view=prior["view"],
+                    output_format=prior["output_format"], question=prior["question"],
+                    scope_notice=previous.get("scope_notice"))
+        art["n10"] = {**(art.get("n10") or {}), "executed_tool": prior["tool"], "summary_view": prior["view"]}
+        return build_review(ref, mode, "complete", summary=body, answer=view, sources=sources,
+                            route=previous.get("route"))
+
+    def _profile(self, key: str) -> dict[str, Any]:
+        """자료함의 표지 제목·주제어. 읽지 못하거나 형식이 다르면 빈 값이다."""
+        getter = getattr(self.workspace, "document_profile", None)
+        try:
+            raw = getter(key) if callable(getter) else None
+        except Exception:
+            raw = None
+        if not isinstance(raw, dict):
+            return {}
+        title = raw.get("content_title")
+        terms = raw.get("topic_terms")
+        return {"content_title": title if isinstance(title, str) and title.strip() else None,
+                "topic_terms": tuple(t for t in terms if isinstance(t, str)) if isinstance(terms, (list, tuple)) else ()}
+
+    def _display_name(self, key: str, docs: dict) -> str:
+        """처음 쓰는 사람도 알아볼 문서 이름: 표지 제목이 있으면 그것을, 없으면 확장자를 뺀 파일 이름."""
+        title = self._profile(key).get("content_title")
+        name = title or re.sub(r"\.pdf$", "", docs[key]["title"], flags=re.IGNORECASE)
+        return name if len(name) <= 28 else name[:27].rstrip() + "…"
+
+    def _fresh_clarification(self, message: str, previous: dict[str, Any] | None, ids: list[str], docs: dict, *,
+                             force: bool = False) -> str:
+        """직전 턴과 같은 되묻기 문구를 되풀이하지 않는다. 짧게 설명하고 바로 고를 수 있는 질문 예를 준다."""
+        repeated = previous is not None and previous.get("status") == "clarification" and \
+            previous.get("message") in (message, router.CLARIFY_VAGUE, FOLLOWUP_CLARIFY)
+        if not (force or repeated):
+            return message
+        names = [self._display_name(key, docs) for key in ids if key in docs]
+        if not names:
+            return "먼저 왼쪽 목록에서 질문할 문서를 선택해 주세요. 선택한 뒤 궁금한 내용을 그대로 적으면 돼요."
+        previous_message = (previous or {}).get("message")
+        examples = f"‘{names[0]} 핵심 내용 3줄로 알려줘’" + (
+            f", ‘{names[1]} 각 페이지 내용 보여줘’" if len(names) > 1 else f", ‘{names[0]} 각 페이지 내용 보여줘’")
+        if previous_message == router.CLARIFY_NO_DOCUMENT:
+            # 앞 안내는 선택한 문서가 없어서 나온 말이었다. 지금 선택 상태를 알려 주고 바로 물을 수 있게 한다.
+            return (f"앞의 안내는 질문할 문서가 하나도 선택되지 않아서 나온 말이에요. 지금은 문서 {len(names)}개가 "
+                    f"선택돼 있으니 궁금한 내용을 그대로 물어보시면 돼요. 예: {examples}")
+        options = [f"어느 문서의 무엇이 궁금한지 한 가지만 알려 주시면 바로 찾아볼게요. 예: {examples}",
+                   f"이렇게 물어보셔도 돼요. {examples}. 문서 이름 대신 주제(예: ‘{names[-1]}’)로 적어도 됩니다."]
+        return next(option for option in options if option != previous_message)
 
     def _answer_instead(self, job_id: str, decision: router.RouteDecision, art: dict[str, Any],
                         guard: str) -> router.RouteDecision:
@@ -847,7 +1395,7 @@ class RagAdapter:
 
     def _route(self, job_id: str, question: str, titles: list[str], cfg: Any, nodes: list[dict[str, Any]],
                history: list[dict[str, str]], *, comparison_reference: bool,
-               handoff: str | None = None) -> router.RouteDecision | ModelError:
+               handoff: str | None = None, has_previous: bool = False) -> router.RouteDecision | ModelError:
         """N-10. 사전 검증 → (모델 설정 시) AI 1회 분류 → Fail-closed 후처리."""
         t = time.monotonic()
         decision = router.precheck(question, has_handoff=bool(handoff), doc_count=len(titles))
@@ -862,9 +1410,13 @@ class RagAdapter:
                                 message=router.CLARIFY_NO_DOCUMENT, guard="tool_without_document"))
         if decision is None and not self.models.enabled(cfg):
             # 이슈 #58-5: 전체 요약은 모델 없이 동작하므로, 모델이 없어도 요약 요청이 분명하면 T-05로 보낸다.
-            decision = (router.RouteDecision("T-05", None, "T-05", "T-05", guard="model_disabled_summary")
-                        if titles and _whole_summary_request(question)
-                        else router.RouteDecision("T-01", None, "T-01", "T-01", guard="model_disabled"))
+            if titles and followup.by_page_request(question):
+                decision = router.RouteDecision("T-05", None, "T-05", "T-05", guard="model_disabled_by_page",
+                                                summary_view="by_page")
+            elif titles and (_whole_summary_request(question) or followup.document_overview_request(question)):
+                decision = router.RouteDecision("T-05", None, "T-05", "T-05", guard="model_disabled_summary")
+            else:
+                decision = router.RouteDecision("T-01", None, "T-01", "T-01", guard="model_disabled")
         if decision is not None:
             nodes.append({"node_id": "N-10", "status": "success", "llm_called": False,
                           "elapsed_ms": int((time.monotonic() - t) * 1000), "output": decision.to_artifact()})
@@ -874,7 +1426,8 @@ class RagAdapter:
         messages = router.build_n10_messages(question, titles, history, decision_support=enabled, handoff=handoff)
         try:
             decision = router.interpret(self.models.chat_json(messages, cfg=cfg), question, len(titles),
-                                        decision_support=enabled, has_handoff=bool(handoff))
+                                        decision_support=enabled, has_handoff=bool(handoff),
+                                        has_previous=has_previous)
         except ModelError as exc:
             nodes.append({"node_id": "N-10", "status": "error", "llm_called": True, "error_code": exc.code,
                           "elapsed_ms": int((time.monotonic() - t) * 1000), "prompt_hash": _hash_messages(messages)})
@@ -964,7 +1517,15 @@ class RagAdapter:
         parts = []
         for index, tool in enumerate(decision.requested_tools, 1):
             step = replace(decision, route=tool, target_tool=tool, executed_tool=tool,
-                           lookup_question=decision.lookup_question if tool == "T-01" else None)
+                           lookup_question=decision.lookup_question if tool == "T-01" else None,
+                           summary_view="by_page" if tool == "T-05" and followup.by_page_request(question)
+                           else "overview",
+                           # 차례 실행의 T-05도 원 질문의 "3줄로" 같은 줄 수를 지킨다(검색어 보조는 T-01만).
+                           output_format=(fmt if tool == "T-05" and (fmt := followup.output_format(question))
+                                          and fmt.get("max_sentences") else None),
+                           search_query=decision.search_query if tool == "T-01" else None)
+            if step.output_format:
+                step = replace(step, summary_view="overview")
             step_question = (t01_question(question, history, step.lookup_question) or question
                              if tool == "T-01" else question)
             review = self._run_tool(job_id, ref, mode, step_question, top_k, ids, docs, step, context, nodes,
@@ -975,7 +1536,7 @@ class RagAdapter:
     def _run_tool(self, job_id: str, ref: str, mode: str, question: str, top_k: int, ids: list[str], docs: dict,
                   decision: router.RouteDecision, context: dict[str, Any] | None,
                   nodes: list[dict[str, Any]], *, engine_ref: str | None = None,
-                  track_checkpoints: bool = False) -> dict[str, Any]:
+                  track_checkpoints: bool = False, claim_pages: list[int] | None = None) -> dict[str, Any]:
         tool = decision.executed_tool
         # 엔진 request_ref는 질의 잡마다 새로 만든다: 같은 브라우저 ref로 재시도해도 엔진이 이전 잡을 재사용하지 않고,
         # 검증 직전 원본(private_sink)이 항상 이 잡의 것으로 짝지어진다. 여러 작업을 차례로 돌리면 작업마다 다르다.
@@ -983,11 +1544,28 @@ class RagAdapter:
         history = None
         if tool == "T-03" and context is not None:
             history = {"turn": context["turn"], "records": context.get("records") or []}
+        options: dict[str, Any] = {}
+        if tool == "T-01" and decision.search_query:
+            options["search_hint"] = decision.search_query  # 구어체 질문의 검색 보조어(검색에만 쓴다)
+        if tool in ("T-04", "T-05"):
+            with self.lock:
+                deadline = (getattr(self, "jobs", {}).get(job_id) or {}).get("_deadline")
+            options["deadline"] = deadline
+            if tool == "T-04" and claim_pages is not None:
+                options.update(claim_mode="document_claims", claim_pages=claim_pages)
+            if tool == "T-05":
+                options.update(view=decision.summary_view, output_format=decision.output_format)
+        # 기다리는 동안 무엇을 어느 문서에서 하는지 보이게 한다(이후 단계는 엔진이 이어서 바꾼다).
+        names = [self._display_name(key, docs) for key in ids if key in docs]
+        target = names[0] if len(names) == 1 else f"문서 {len(names)}개" if names else "선택한 문서"
+        if job_id in getattr(self, "jobs", {}):
+            self._update(job_id, record_checkpoint=False,
+                         stage=f"{target}에서 {router.TOOL_LABELS.get(tool, '답변')} 준비 중")
         try:
             routed, job = self._submit_engine(job_id, engine_ref,
                 lambda: self.workspace.submit_task(tool, question, top_k, ids, engine_ref, history=history,
                     choice=(context or {}).get("choice") if tool == "T-03" else None,
-                    baseline_year=(context or {}).get("baseline_year") if tool == "T-03" else None),
+                    baseline_year=(context or {}).get("baseline_year") if tool == "T-03" else None, **options),
                 track_checkpoints=track_checkpoints)
         except ValueError as exc:  # 엔진 입력 검사 문장은 고정 문구다
             message = str(exc)[:300]
@@ -1063,9 +1641,19 @@ class RagAdapter:
     def _wait_engine(self, job_id: str, engine_id: str) -> dict[str, Any] | None:
         with self.lock:
             waiter = self.engine_waiters.get(engine_id)
+            deadline = (self.jobs.get(job_id) or {}).get("_deadline")
         terminal_checkpoint = waiter[1] if waiter else None
         stage = None
+        # T-04·T-05 엔진은 마감시간에 스스로 멈춘다. 그래도 끝나지 않으면 여유 시간 뒤 대기를 끝낸다.
+        try:
+            kind = self.workspace.job(engine_id).get("kind") if deadline is not None else None
+        except ValueError:
+            kind = None
+        bounded = kind in ("summary", "claim_verification")
+        give_up = deadline + ENGINE_WAIT_GRACE_SECONDS if bounded else None
         while not self.stopping.is_set():
+            if give_up is not None and time.monotonic() > give_up:
+                return None
             try:
                 job = self.workspace.job(engine_id)
             except ValueError:

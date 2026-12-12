@@ -4,6 +4,7 @@ from dataclasses import replace
 import json
 import re
 import sqlite3
+from unittest.mock import ANY
 from threading import Event
 
 import httpx
@@ -15,6 +16,7 @@ from rag.workflows import claim_verification, criteria_review
 from rag.web.compaction import GROUNDING_NOTICE, HANDOFF_KEYS, estimate_tokens
 from reportanchor.app import create_app
 from reportanchor.config import Settings
+from reportanchor.rag_adapter import SUMMARY_WAIT_SLOTS
 
 
 CHAT_REPLY = "함께 이야기해요."
@@ -507,7 +509,7 @@ def test_terminal_snapshot_is_committed_by_finish_turn(settings, monkeypatch):
     with TestClient(app, base_url=BASE) as client:
         session_id = session(client)["session_id"]
         _, job = query(client, FIRST_QUESTION, session_id=session_id)
-        snapshot = {**job, "_scope": [], "_session_id": session_id}
+        snapshot = {**job, "_scope": [], "_session_id": session_id, "_turn": ANY}
         assert written == [(snapshot, snapshot)]
 
 
@@ -531,7 +533,7 @@ def test_terminal_snapshot_retries_finish_turn_and_recovers_after_restart(settin
         _, job = query(client, FIRST_QUESTION, session_id=session_id)
         # 완료된 대화 잡은 저장 경로와 관계없이 저장되는 답변 원문을 공개 잡에도 싣는다.
         assert job["answer_text"] == CHAT_REPLY
-        snapshot = {**job, "_scope": [], "_session_id": session_id}
+        snapshot = {**job, "_scope": [], "_session_id": session_id, "_turn": ANY}
         assert attempts == [snapshot, snapshot]
         assert store.get_job_snapshot(job["job_id"]) == snapshot
         turn, = detail(client, session_id)["turns"]
@@ -642,6 +644,9 @@ def test_cancelled_queued_session_query_persists_an_error_instead_of_an_unfinish
         try:
             first = client.post("/api/queries", json={"question": FIRST_QUESTION, "session_id": session_id})
             assert first.status_code == 202 and started.wait(timeout=10)
+            # 질의 풀에는 긴 요약 대기용 여유 자리가 있다. 그 자리를 대화 밖 질의로 채워 다음 질의가 대기열에 남게 한다.
+            for _ in range(SUMMARY_WAIT_SLOTS):
+                assert client.post("/api/queries", json={"question": FIRST_QUESTION}).status_code == 202
             second = client.post("/api/queries", json={"question": "그다음 이야기", "session_id": session_id})
             assert second.status_code == 202
             app.state.ra.rag.pool.shutdown(wait=False, cancel_futures=True)

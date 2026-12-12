@@ -1,4 +1,7 @@
 dialog.dialog-wide:has(.cg-root) {
+  position: fixed;
+  isolation: isolate;
+  z-index: 100;
   width: min(1600px, calc(100vw - 48px));
   max-width: none;
   max-height: calc(100dvh - 32px);
@@ -81,6 +84,19 @@ dialog.dialog-wide:has(.cg-root) {
   cursor: grab;
 }
 .cg-canvas > svg:active { cursor: grabbing; }
+.cg-canvas:has(.cg-empty) { grid-template-rows: auto minmax(0, 1fr) auto; }
+.cg-empty {
+  margin-top: 8px;
+  justify-self: center;
+  max-width: calc(100% - 16px);
+  padding: 6px 14px;
+  border-radius: var(--radius-medium);
+  background: var(--surface);
+  color: var(--on-surface-variant);
+  font-size: 13px;
+  text-align: center;
+  pointer-events: none;
+}
 .cg-toolbar, .cg-depth, .cg-depth label {
   display: flex;
   align-items: center;
@@ -117,15 +133,14 @@ dialog.dialog-wide:has(.cg-root) {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.cg-empty {
-  position: absolute;
-  top: 12px;
-  left: 16px;
-  right: 16px;
-  text-align: center;
+.cg-intro {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  padding: 0 16px 10px;
+  background: var(--surface);
   font-size: 13px;
   color: var(--on-surface-variant);
-  pointer-events: none;
 }
 .cg-message {
   display: flex;
@@ -192,6 +207,7 @@ dialog.dialog-wide:has(.cg-root) {
 .cg-back { margin-bottom: 12px; padding-right: 12px; }
 .cg-jump { justify-content: center; padding: 8px; background: var(--primary-container); }
 .cg-source { display: flex; flex-direction: column; min-width: 0; gap: 8px; margin-bottom: 20px; }
+.cg-source > header { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr); }
 .cg-source h3 { margin: 0; }
 .cg-source blockquote {
   font: 14px/1.8 var(--font-document);
@@ -200,6 +216,20 @@ dialog.dialog-wide:has(.cg-root) {
   background: var(--surface-container);
   border-radius: var(--radius-small);
 }
+.cg-source .cg-rows {
+  overflow-x: auto;
+  white-space: pre;
+  overflow-wrap: normal;
+  font-variant-numeric: tabular-nums;
+}
+.cg-rows table { width: 100%; border-collapse: collapse; }
+.cg-rows :is(th, td) {
+  padding: 4px 8px;
+  text-align: right;
+  border-bottom: 1px solid var(--surface-container-highest);
+}
+.cg-rows :is(th, td):first-child { text-align: left; }
+.cg-rows th { background: var(--surface-container-high); }
 .cg-source mark {
   background: var(--tertiary-container);
   color: var(--on-tertiary-container);
@@ -207,10 +237,29 @@ dialog.dialog-wide:has(.cg-root) {
   text-decoration: underline var(--tertiary) 2px;
   text-underline-offset: 3px;
 }
-.cg-source img { width: 100%; max-height: 300px; object-fit: contain; }
-.cg-source .cg-jump { margin-top: auto; }
+.cg-preview { cursor: zoom-in; }
+.cg-preview img { display: block; width: 100%; max-height: 300px; object-fit: contain; }
+.cg-source > .cg-jump { margin-top: auto; }
 .cg-sources, .cg-comparison { margin-top: 16px; }
 .cg-comparison { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+
+@media (max-width: 960px) {
+  dialog.dialog-wide:has(.cg-root)::backdrop { background: var(--surface-container-highest); }
+  .cg-toolbar {
+    flex-wrap: nowrap;
+    justify-content: safe center;
+    overflow-x: auto;
+    white-space: nowrap;
+    margin: 0 4px 6px;
+    gap: 6px;
+    padding: 4px;
+  }
+  .cg-zoom { flex: none; }
+  .cg-depth, .cg-depth label { gap: 6px; }
+  .cg-depth { padding: 0 6px 0 10px; }
+  .cg-depth input { width: clamp(64px, calc(100vw - 845px), 96px); }
+  .cg-depth span { padding-inline: 6px; }
+}
 
 @media (max-width: 900px) {
   dialog.dialog-wide:has(.cg-root) { width: calc(100vw - 24px); }
@@ -223,10 +272,9 @@ dialog.dialog-wide:has(.cg-root) {
 @media (max-width: 640px) {
   .cg-search { flex-basis: 45%; }
   .cg-tools select { flex-basis: 40%; }
-  .cg-filters { width: 100%; justify-content: center; }
-  .cg-toolbar { margin: 0 4px 6px; }
-  .cg-depth, .cg-depth label { gap: 6px; }
-  .cg-depth { padding: 0 6px 0 10px; }
+  .cg-filters { width: 100%; justify-content: safe center; gap: 4px; overflow-x: auto; }
+  .cg-filters button { padding: 0 6px; gap: 4px; white-space: nowrap; font-size: 13px; }
+  .cg-filters svg { width: 16px; }
   .cg-jump { gap: 2px; font-size: 12px; }
   .cg-comparison { gap: 8px; }
   .cg-source blockquote { padding: 8px; }

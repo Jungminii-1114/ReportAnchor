@@ -31,6 +31,7 @@ interface ReaderProps {
 }
 
 type ReaderDialog = 'text' | 'info' | 'zoom';
+const pageZoomTitle = '현재 쪽을 큰 창에서 보기';
 
 /** 값이 잠시 멈춘 뒤에만 따라간다. 휠을 돌리는 동안 지면을 매번 다시 요청하지 않기 위해 쓴다. */
 function useSettled<T>(value: T, delay: number): T {
@@ -234,11 +235,12 @@ export function Reader({ document: item, location, highlight, uploading, pdfWide
       {item && <div className="document-tab" title={item.title}><span>{item.title}</span></div>}
       <div className="reader-actions">
         <button type="button" className="text-button pdf-wide-toggle" aria-pressed={pdfWide} aria-controls="review-panel"
+          title={pdfWide ? '대화창을 다시 펼치기' : '대화창을 접고 PDF를 넓게 보기'}
           onClick={onTogglePdfWide}>PDF 넓게 보기</button>
         {viewer && <Popup label="문서 메뉴">{(close) => <>
           <button onClick={() => { close(); setDialog('text'); }}><FileText size={17} />원문 텍스트 보기</button>
           <button onClick={() => { close(); onHighlight(); }}><Focus size={17} />근거 하이라이트 {highlight ? '끄기' : '켜기'}</button>
-          <button onClick={() => { close(); setDialog('zoom'); }}><Maximize2 size={17} />크게 보기</button>
+          <button title={pageZoomTitle} onClick={() => { close(); setDialog('zoom'); }}><Maximize2 size={17} />크게 보기</button>
           <button onClick={() => { close(); setDialog('info'); }}><Info size={17} />문서 정보</button>
         </>}</Popup>}
       </div>
@@ -259,7 +261,7 @@ export function Reader({ document: item, location, highlight, uploading, pdfWide
         <ChevronRight size={18} />
       </IconButton>
       <ZoomControls zoom={zoom} onZoom={setZoom} />
-      <IconButton className="reader-zoom" label="페이지 크게 보기" onClick={() => setDialog('zoom')}>
+      <IconButton className="reader-zoom" label="페이지 크게 보기" title={pageZoomTitle} onClick={() => setDialog('zoom')}>
         <Maximize2 size={17} />
       </IconButton>
     </div>}

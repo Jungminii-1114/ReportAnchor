@@ -117,8 +117,10 @@ export function Explorer(props: ExplorerProps) {
       {props.onOpenGraph && (collapsed ?
         <IconButton label="관계 지도" onClick={props.onOpenGraph}><Network size={18} /></IconButton> :
         <button className="text-button" onClick={props.onOpenGraph}><Network size={17} />관계 지도</button>)}
-      {collapsed ? <IconButton label="설정" onClick={props.onSettings}><Settings size={18} /></IconButton> :
-        <button className="text-button" onClick={props.onSettings}><Settings size={17} />설정</button>}
+      {collapsed ? <IconButton label="AI 모델 설정" onClick={props.onSettings}><Settings size={18} /></IconButton> :
+        <button className="text-button" aria-label="AI 모델 설정" title="AI 모델 설정" onClick={props.onSettings}>
+          <Settings size={17} />AI 모델 설정
+        </button>}
     </footer>
   </aside>;
 }

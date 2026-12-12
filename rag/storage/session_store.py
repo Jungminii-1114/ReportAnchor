@@ -503,6 +503,21 @@ class SessionStore:
             ).fetchone()
             return _record(row)
 
+    def add_checkpoints(self, rows: list[dict]) -> int:
+        """여러 체크포인트를 한 트랜잭션으로 저장한다(노드 보고가 몰릴 때 SQLite 쓰기 경합을 줄인다)."""
+        if not rows:
+            return 0
+        now = _now()
+        values = [(f"cp_{uuid4().hex[:24]}", row["job_id"], row.get("session_id"), row.get("request_ref"),
+                   row["workflow_name"], row["step_name"], row["step_index"], row["status"], _json(row["state"]), now)
+                  for row in rows]
+        with self._write() as conn:
+            conn.executemany(
+                """INSERT INTO workflow_checkpoints(checkpoint_id, job_id, session_id, request_ref,
+                       workflow_name, step_name, step_index, status, state_json, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", values)
+        return len(values)
+
     def list_checkpoints(self, *, job_id=None, session_id=None, limit=50) -> list[dict]:
         clauses = []
         parameters = []

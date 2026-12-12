@@ -27,9 +27,25 @@ type WorkspaceDialog = { kind: 'settings' | 'restore' } | { kind: 'rename'; item
   { kind: 'compaction'; content: CompactionDialogContent };
 
 const pdfWideStorageKey = 'reportanchor.pdfWide';
+const readerLocationKey = 'reportanchor.readerLocation';
 const evidenceAuditStorageKey = 'reportanchor.showEvidenceAudit';
 const stoppedNotice = '답변 대기를 중단했습니다. 질문을 다시 보내 이어갈 수 있습니다.';
 const scopeChangedNotice = '문서 선택이 바뀌어 이전 질문의 답변을 표시하지 않았습니다. 다시 질문해 주세요.';
+
+export function initialReaderLocation(documents: DocumentItem[]): ReaderLocation | null {
+  try {
+    const stored = sessionStorage.getItem(readerLocationKey);
+    if (stored) {
+      const { documentId, page } = JSON.parse(stored);
+      const item = documents.find((doc) => doc.active && doc.document_id === documentId);
+      if (item && Number.isInteger(page) && page >= 1 && page <= item.page_count) {
+        return { documentId, page };
+      }
+    }
+  } catch { /* 저장된 위치를 읽을 수 없으면 기본 문서를 연다. */ }
+  const first = documents.find((doc) => doc.active);
+  return first ? { documentId: first.document_id, page: 1 } : null;
+}
 
 function conversationHistory(turns: Turn[], scopeKey: string): NonNullable<QueryRequest['conversation_history']> {
   // 현재 문서 범위와 같은 범위에서 완료된 턴만 문맥으로 보낸다(다른 문서의 답변이 섞이지 않게).
@@ -99,7 +115,12 @@ export default function App() {
   const sessionRequest = useRef<AbortController | null>(null);
   const restoredJobs = useRef<AbortController | null>(null);
   const lastPages = useRef(new Map<string, number>());
-  const rememberPage = useCallback((id: string, page: number) => { lastPages.current.set(id, page); }, []);
+  const rememberPage = useCallback((documentId: string, page: number) => {
+    lastPages.current.set(documentId, page);
+    try {
+      sessionStorage.setItem(readerLocationKey, JSON.stringify({ documentId, page }));
+    } catch { /* 저장소를 사용할 수 없는 경우 */ }
+  }, []);
   const document = documents.find((item) => item.document_id === location?.documentId);
   const scope = documents.filter((item) => item.active && selected.has(item.document_id));
   const scopeKey = documentScopeKey(scope);
@@ -156,7 +177,8 @@ export default function App() {
       setModel(response.model);
       const activeIds = new Set(active.map((item) => item.document_id));
       setSelected(new Set(selectedIds.filter((id) => activeIds.has(id))));
-      setLocation((current) => current ?? (active[0] ? { documentId: active[0].document_id, page: 1 } : null));
+      const initialLocation = initialReaderLocation(response.documents);
+      setLocation((current) => current ?? initialLocation);
       setConnection('ready');
     }).catch(() => { if (!signal.aborted) setConnection('failed'); });
     return () => controller.abort();
@@ -295,7 +317,7 @@ export default function App() {
 
   function submit(question: string, choice?: AnswerChoice) {
     const queryMode: QueryMode = choice ? 'qa' : mode;  // 후보 칩은 항상 질의·검증으로 다시 묻는다
-    if ((queryMode === 'search' && !scope.length) || scope.length > maxDocumentScope || connection !== 'ready' ||
+    if (!scope.length || scope.length > maxDocumentScope || connection !== 'ready' ||
       sessionRestoreFailed || restoredPending || queryRequest.current || sessionRequest.current) return false;
     const controller = new AbortController();
     const { signal } = controller;
@@ -304,9 +326,11 @@ export default function App() {
     const requestScopeKey = scopeKey;
     const previous = [...turns].reverse().find((turn) => turn.scopeKey === requestScopeKey
       && turn.review?.evidence_audit && !turn.review.audit_of);
+    // 후속 맥락은 되묻기 턴까지 포함한 바로 앞 완료 턴을 기준으로 한다(근거 감사 대상과 따로 보낸다).
+    const lastTurn = [...turns].reverse().find((turn) => turn.jobId && turn.review);
     const requestSnapshot = {
       question, document_ids: scope.map((item) => item.document_id), mode: queryMode, top_k: limit,
-      request_ref: id, previous_job_id: previous?.jobId, session_id: sessionId,
+      request_ref: id, previous_job_id: previous?.jobId, previous_turn_job_id: lastTurn?.jobId, session_id: sessionId,
     };
     setTurns((current) => [...current, {
       id, question, mode: queryMode, scopeKey: requestScopeKey, choiceLabel: choice?.label,
@@ -425,7 +449,7 @@ export default function App() {
     sessionRequest.current = controller;
     setSessionBusy(true);
     const loading: WorkspaceDialog = { kind: 'compaction', content: {
-      pending: compact ? '대화 컨텍스트를 압축하는 중…' : '압축 메모를 불러오는 중…',
+      pending: compact ? '이전 대화를 압축하는 중…' : '압축 메모를 불러오는 중…',
     } };
     setDialog(loading);
     let content: CompactionDialogContent;
@@ -434,7 +458,7 @@ export default function App() {
       content = { compaction: result.compaction, budget: result.budget };
     } catch (error) {
       const conflict = isApiStatus(error, 409);
-      const fallback = compact ? '대화 컨텍스트를 압축하지 못했습니다.' : '압축 메모를 불러오지 못했습니다.';
+      const fallback = compact ? '이전 대화를 압축하지 못했습니다.' : '압축 메모를 불러오지 못했습니다.';
       content = { message: apiErrorText(error, conflict ? '아직 압축할 대화가 없습니다.' : fallback), error: !conflict };
     } finally {
       sessionRequest.current = null;
@@ -460,7 +484,8 @@ export default function App() {
         if (location) navigate({ documentId: location.documentId, page });
       }} />
     <ReviewPanel documents={documents} turns={turns} mode={mode} limit={limit} upload={upload}
-      pending={pendingId !== null || restoredPending} connectionReady={connection === 'ready'} selectedCount={scope.length} onMode={setMode} onLimit={setLimit}
+      pending={pendingId !== null || restoredPending} connectionReady={connection === 'ready'}
+      selectedCount={scope.length} selectedTitle={scope.length === 1 ? scope[0].title : undefined} onMode={setMode} onLimit={setLimit}
       sessionBusy={sessionBusy || sessionRestoreFailed} canPersistSession={!sessionApiMissing}
       onCompact={sessionId ? () => { void showCompaction(true); } : undefined}
       onViewCompaction={sessionId ? () => { void showCompaction(false); } : undefined}

@@ -270,6 +270,8 @@ class ClaimVerification:
     reason: str
     evidence_refs: list[str]
     source_refs: dict[str, list[dict]] = field(default_factory=dict)
+    # 코드 게이트·예산 보류의 기계 판독용 사유(scope_mismatch, page_mismatch, page_ambiguous, budget_exhausted 등).
+    reason_code: str | None = None
 
 @dataclass
 class VerificationReport:
@@ -313,6 +315,8 @@ class RoutedTask:
     document_scope: list[DocumentRef]
     retrieval_profile: str
     context_profile: str
+    # 구어체·축약 질문에서 라우터가 준 원문 용어 검색어. 검색(N-01)에만 보태고 답변·검증 기준은 question이다.
+    search_hint: str | None = None
 
 
 @dataclass

@@ -40,6 +40,8 @@ SESSION_NOT_FOUND = "대화 세션을 찾을 수 없습니다."
 class DocumentPatch(BaseModel):
     title: str | None = Field(default=None, max_length=120)
     active: bool | None = None
+    # 질문에서 문서를 지칭할 때 쓰는 이름(예: "H5"). 제목을 바꿔도 유지된다.
+    aliases: list[Annotated[str, Field(min_length=1, max_length=40)]] | None = Field(default=None, max_length=8)
 
 
 class SessionCreate(BaseModel):
@@ -94,6 +96,8 @@ class QueryRequest(BaseModel):
     conversation_history: list[HistoryTurn] = Field(default_factory=list, max_length=50)
     comparison_context: ComparisonContext | None = None
     previous_job_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    # 후속 맥락(형식 변경·범위 정정·되묻기 수락)의 기준이 되는 바로 앞 턴. 근거 감사 대상(previous_job_id)과 따로 보낸다.
+    previous_turn_job_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     session_id: str | None = Field(default=None, pattern=r"^s_[a-f0-9]{24}$")
 
 
@@ -278,7 +282,7 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
         if document_id not in rag.document_map():
             raise HTTPException(404, "문서를 찾을 수 없습니다.")
         try:
-            rag.workspace.update_document(document_id, title=body.title, active=body.active)
+            rag.workspace.update_document(document_id, title=body.title, active=body.active, aliases=body.aliases)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from None
         return rag.document_map()[document_id]
@@ -479,7 +483,7 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
             raise HTTPException(400, "비활성 문서가 포함되어 있습니다.")
         payload = {"question": question, "document_ids": doc_ids, "mode": body.mode, "top_k": body.top_k,
                    "request_ref": body.request_ref or f"req_{uuid.uuid4().hex[:16]}",
-                   "previous_job_id": body.previous_job_id,
+                   "previous_job_id": body.previous_job_id, "previous_turn_job_id": body.previous_turn_job_id,
                    "conversation_history": [turn.model_dump(exclude_none=True) for turn in body.conversation_history],
                    "comparison_context": body.comparison_context.model_dump() if body.comparison_context else None}
         if body.session_id is not None:

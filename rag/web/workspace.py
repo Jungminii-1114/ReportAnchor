@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
@@ -25,7 +26,7 @@ from rag.evidence_visual import visual_flags
 from rag.nodes.draft_answer import DraftAnswerNode
 from rag.nodes.get_source_context import anchored_table_cells, anchored_table_unit, build_chunk_lookup, get_source_context, load_block_lookup
 from rag.nodes.retrieve_evidence import retrieve_evidence
-from rag.nodes.verify_grounding import _validate_client_config
+from rag.nodes.verify_grounding import VerifyGroundingNode, _validate_client_config
 from rag.retrieval.bm25 import (BM25Retriever, covered_by_native_text, evidence_candidates, is_native_text_chunk,
                                 is_search_only_chunk, native_text_pages)
 from rag.retrieval.profile import retrieval_profile
@@ -33,8 +34,11 @@ from rag.retrieval.tokenizer import tokenize
 from rag.workflows.document_qa import DocumentQAWorkflow
 from rag.workflows.comparative_analysis import ComparativeAnalysisWorkflow
 from rag.workflows.criteria_review import MAX_CRITERIA, CriteriaReviewWorkflow
-from rag.workflows.claim_verification import ClaimReviewTask, ClaimVerificationWorkflow
+from rag.workflows.claim_verification import ClaimReviewTask, ClaimScope, ClaimVerificationWorkflow
 from rag.workflows.document_summary import SummaryDocument, split_summary_and_amounts, summarize_document
+from rag.workflows.summary_writer import (CLOUD_SUMMARY_BUDGET, LOCAL_SUMMARY_BUDGET, GroundedSummaryWriter,
+                                          OutputFormat, SummaryCache, SummaryCacheKey)
+from rag.web.document_scope import ScopeDocument, document_names, extract_topic_terms
 from rag.nodes._claim_guards import asks_for_whole_document
 from rag.web.conversation import (audit_evidence, comparison_followup, evidence_question, is_followup,
                                   resolve_followup, summarize_evidence, summarize_searches)
@@ -112,10 +116,11 @@ class _ReportingClaimVerification(ClaimVerificationWorkflow):
         self.report = report
         verify = self.verifier.run
 
-        def report_verification(request_ref, draft, evidence):
+        def report_verification(request_ref, draft, evidence, **options):
+            if not self.context_reported:
+                self.report("N-02")
             self.context_reported = True
-            self.report("N-02")
-            result = verify(request_ref, draft, evidence)
+            result = verify(request_ref, draft, evidence, **options)
             if result.status != "error" and not result.data.checks:
                 self.report("N-03", status="error", error_code="CLAIM_VERIFICATION_FAILED")
             else:
@@ -137,8 +142,25 @@ class _ReportingClaimVerification(ClaimVerificationWorkflow):
                 self.report("N-02")
         return finding
 
-    def run(self, task):
-        result = super().run(task)
+    def _prepare(self, task, index, atom, searches, origin_refs):
+        # 묶음 경로(원자 분해·2-4건 N-03)는 _review를 거치지 않으므로 검색·원문 조회를 여기서 보고한다.
+        if isinstance(searches, _ClaimSearchLog):
+            return super()._prepare(task, index, atom, searches, origin_refs)
+        previous_count = len(searches)
+        prepared = super()._prepare(task, index, atom, _ClaimSearchLog(searches, self.report), origin_refs)
+        if len(searches) > previous_count and searches[-1][1].status != "error":
+            if atom.error_stage == "N-02":
+                self.report("N-02", status="error", error_code="SOURCE_CONTEXT_FAILED")
+            else:
+                self.report("N-02")
+            self.context_reported = True  # 묶음 N-03 호출에서 N-02를 다시 보고하지 않는다
+        return prepared
+
+    def run(self, task, **options):
+        self.context_reported = False
+        if task.mode == "document_claims" or self.decompose or self.batch_size != 1:
+            self.report("validate_input")
+        result = super().run(task, **options)
         self.report("assemble_result", status=result.status, claim_count=len(result.findings))
         return result
 
@@ -157,6 +179,43 @@ MAX_UPLOAD_BYTES = 30 * 1024 * 1024
 
 def document_key(doc_id, version):
     return "d_" + hashlib.sha256((doc_id + ":" + version).encode()).hexdigest()[:24]
+
+
+
+_TITLE_TEXT = re.compile(r"[가-힣A-Za-z]{2}")
+
+
+def _cover_profile(path):
+    """PDF 1-2쪽에서 표지 제목(가장 큰 글자 2단계)과 주제어 후보 줄(본문보다 큰 글자)을 뽑는다."""
+    import pymupdf
+
+    with pymupdf.open(path) as pdf:
+        pages = []
+        for index in range(min(2, pdf.page_count)):
+            lines = []
+            for block in pdf[index].get_text("dict").get("blocks", []):
+                for line in block.get("lines", []):
+                    spans = [span for span in line.get("spans", []) if span.get("text", "").strip()]
+                    text = re.sub(r"\s+", " ", "".join(span["text"] for span in spans)).strip()
+                    if spans and _TITLE_TEXT.search(text) and len(text) <= 80:
+                        lines.append((max(span["size"] for span in spans), line["bbox"][1], line["bbox"][0], text))
+            pages.append(lines)
+        toc = [title for level, title, *_ in pdf.get_toc() if level == 1][:8]
+        meta_title = (pdf.metadata or {}).get("title") or ""
+    sizes = sorted(size for lines in pages for size, *_ in lines)
+    first = pages[0] if pages else []
+    largest = max((size for size, *_ in first), default=0)
+    body = sizes[len(sizes) // 2] if sizes else 0
+    if body >= largest:
+        body = sizes[0] if sizes else 0  # 줄이 적으면 중앙값이 제목 크기일 수 있다: 가장 작은 글자를 본문으로 본다
+    tiers = sorted({round(size, 1) for size, *_ in first if size >= body * 1.3}, reverse=True)[:2]
+    if not tiers and first and len(first) <= 3 and largest >= 18:
+        tiers = [round(largest, 1)]  # 큰 글자만 있는 표지: 그 줄들이 제목이다(본문 크기 글자는 제목으로 보지 않음)
+    title_lines = sorted((row for row in first if round(row[0], 1) in tiers), key=lambda row: (row[1], row[2]))[:4]
+    content_title = " ".join(row[3] for row in title_lines) or None
+    headings = [row[3] for lines in pages for row in sorted(lines, key=lambda r: -r[0]) if row[0] >= body * 1.15][:12]
+    candidates = [content_title or "", meta_title, *toc, *headings]
+    return dict(content_title=content_title, topic_terms=tuple(extract_topic_terms([c for c in candidates if c])))
 
 
 class Workspace:
@@ -201,6 +260,14 @@ class Workspace:
         self.model_lock = threading.Lock()
         self.upload_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pdf-ingest")
         self.qa_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="document-qa")
+        # 긴 T-05 생성 요약은 별도 줄에서 돌려, 짧은 질의가 그 뒤에 줄 서지 않게 한다.
+        # 두 줄은 모델 잠금을 나눠 쓰고, 요약은 Map 호출 사이마다 잠금을 내준다.
+        self.summary_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="document-summary")
+        self.summary_cache = SummaryCache()
+        self._model_waiting = 0  # model_lock을 기다리는 작업 수(긴 요약이 양보할지 판단)
+        self._pdf_meta = OrderedDict()
+        self._profiles = OrderedDict()
+        self._profile_lock = threading.Lock()  # 같은 표지를 동시에 두 번 읽지 않는다
         self.jobs = OrderedDict()
         self.demos = {}
         self.indexes = OrderedDict()
@@ -261,6 +328,7 @@ class Workspace:
     def close(self):
         self.upload_pool.shutdown(wait=True, cancel_futures=True)
         self.qa_pool.shutdown(wait=True, cancel_futures=True)
+        self.summary_pool.shutdown(wait=True, cancel_futures=True)
         if self._vector_store is not None:
             self._vector_store.close()
 
@@ -311,7 +379,8 @@ class Workspace:
     def _public(row):
         fields = ("id", "kind", "title", "active", "doc_id", "version", "page_count", "chunk_count", "block_count",
                   "created_at", "no_native_text_pages", "extractor", "review_chunks",
-                  "ocr_pages", "ocr_unavailable_pages", "extraction_notice", "table_count", "figure_count", "vlm")
+                  "ocr_pages", "ocr_unavailable_pages", "extraction_notice", "table_count", "figure_count", "vlm",
+                  "original_filename", "aliases")
         return {key: deepcopy(row[key]) for key in fields if key in row}
 
     def _record(self, key, *, active=True):
@@ -324,20 +393,35 @@ class Workspace:
             raise ValueError("목록에서 제외된 자료입니다. 복원 후 사용하세요.")
         return row
 
-    def update_document(self, key, *, title=None, active=None):
+    def update_document(self, key, *, title=None, active=None, aliases=None):
         with self.lock:
             row = self._record(key, active=False)
             if title is not None:
                 if not isinstance(title, str) or not title.strip() or len(title) > 120:
                     raise ValueError("자료 이름은 1~120자로 입력하세요.")
+            # 모든 입력을 먼저 검사한 뒤 바꾼다. 하나라도 거부되면 자료 목록은 그대로다.
+            if aliases is not None and (not isinstance(aliases, list) or len(aliases) > 8 or any(
+                    not isinstance(alias, str) or not 0 < len(alias.strip()) <= 40 for alias in aliases)):
+                raise ValueError("별칭은 1-40자로 최대 8개까지 입력하세요.")
+            if active is not None and type(active) is not bool:
+                raise ValueError("자료 상태가 올바르지 않습니다.")
+            before = dict(row)
+            if title is not None:
+                # 제목을 바꿔도 처음 이름은 남겨 "H5 문서" 같은 지칭이 계속 맞게 한다.
+                row.setdefault("original_filename", row["title"])
                 row["title"] = title.strip()
+            if aliases is not None:
+                row["aliases"] = list(dict.fromkeys(alias.strip() for alias in aliases))
             if active is not None:
-                if type(active) is not bool:
-                    raise ValueError("자료 상태가 올바르지 않습니다.")
                 row["active"] = active
-                if not active and row.get("doc_id") and row.get("version"):
-                    self._drop_vectors("delete_scope", row["doc_id"], row["version"])
-            self._save()
+            try:
+                self._save()
+            except Exception:
+                row.clear()
+                row.update(before)  # 저장에 실패하면 메모리 목록도 되돌린다
+                raise
+            if active is False and row.get("doc_id") and row.get("version"):
+                self._drop_vectors("delete_scope", row["doc_id"], row["version"])
             return self._public(row)
 
     def demo(self, key):
@@ -512,7 +596,7 @@ class Workspace:
                     if folder.exists():
                         raise ValueError("이전 업로드 파일이 남아 있습니다. 자료함 저장 경로를 확인하세요.")
                     os.replace(temporary, folder)
-                    row = dict(id=doc_key, kind="upload", title=filename, active=True,
+                    row = dict(id=doc_key, kind="upload", title=filename, original_filename=filename, active=True,
                         pdf=str((folder / "document.pdf").relative_to(self.directory)),
                         chunks=str((folder / data["chunks"]).relative_to(self.directory)),
                         blocks=str((folder / data["blocks"]).relative_to(self.directory)),
@@ -1025,10 +1109,12 @@ class Workspace:
             return self.summary(query, top_k, ids, request_ref)
         return self._submit_review("qa", query, top_k, ids, request_ref, previous_request_ref=previous_request_ref)
 
-    def summary(self, query, top_k, ids, request_ref):
+    def summary(self, query, top_k, ids, request_ref, *, view="overview", output_format=None, deadline=None):
         if not isinstance(query, str):
             raise ValueError("문서 요약 요청을 확인하세요.")
-        return self._submit_review("summary", query.strip() or "문서 전체 요약", top_k, ids, request_ref)
+        options = dict(view=view, output_format=output_format, deadline=deadline)
+        return self._submit_review("summary", query.strip() or "문서 전체 요약", top_k, ids, request_ref,
+                                   task_options=options)
 
     _TITLE_YEAR = re.compile(r"(?<!\d)(20\d{2})(?!\d)")
 
@@ -1059,20 +1145,26 @@ class Workspace:
         except Exception:
             pass
 
-    def submit_task(self, tool, query, top_k, ids, request_ref, *, history=None, choice=None, baseline_year=None):
+    def submit_task(self, tool, query, top_k, ids, request_ref, *, history=None, choice=None, baseline_year=None,
+                    view="overview", output_format=None, deadline=None, claim_mode="user_statements", claim_pages=(),
+                    search_hint=None):
         """앞단 라우터가 고른 도구를 그대로 실행한다. 반환 형식은 `ask()`와 같다.
 
         T-01은 `qa()`의 감사·전체 요약 재분기 없이 문서 질의만 실행하고 요약 발췌를 섞지 않는다.
         T-03의 `history`는 브라우저가 보관한 비교 이력(`turn`, `records`)이다.
+        T-05의 `view`·`output_format`과 T-04·T-05의 `deadline`(time.monotonic 기준)은 해당 도구에만 전달한다.
         """
         if tool == "T-01":
-            job = self._submit_review("qa", query, top_k, ids, request_ref, split_summary=False)
+            job = self._submit_review("qa", query, top_k, ids, request_ref, split_summary=False,
+                                      task_options={"search_hint": search_hint} if search_hint else None)
         elif tool == "T-02":
             job = self.review_criteria(query, top_k, ids, request_ref)
         elif tool == "T-04":
-            job = self.verify(query, top_k, ids, request_ref)
+            job = self.verify(query, top_k, ids, request_ref, deadline=deadline, mode=claim_mode, pages=claim_pages,
+                              focus_text=query if claim_mode == "document_claims" else None)
         elif tool == "T-05":
-            job = self.summary(query, top_k, ids, request_ref)
+            job = self.summary(query, top_k, ids, request_ref, view=view, output_format=output_format,
+                               deadline=deadline)
         elif tool == "T-03":
             self._validate_query(query, top_k)
             if isinstance(ids, list) and not ids:
@@ -1100,20 +1192,29 @@ class Workspace:
                          if job.get("request_ref") == request_ref and job["kind"] in kinds
                          and job["status"] == "completed" and set(job["result"]["document_ids"]) == set(ids)), None)
 
-    def verify(self, query, top_k, ids, request_ref):
+    def verify(self, query, top_k, ids, request_ref, *, mode="user_statements", pages=(), focus_text=None,
+               deadline=None):
+        """T-04. mode="document_claims"이면 선택 문서 한 개의 지정 쪽에서 주장을 뽑아 검증한다."""
         if not isinstance(query, str):
             raise ValueError("검증할 문장을 입력하세요.")
+        if mode == "document_claims":
+            if not isinstance(ids, list) or len(ids) != 1:
+                raise ValueError("주장을 뽑아 검증할 문서 한 개를 선택하거나 질문에 적어 주세요.")
+            options = dict(mode=mode, pages=sorted({int(page) for page in pages}), focus_text=focus_text,
+                           deadline=deadline)
+            return self._submit_review("claim_verification", query, top_k, ids, request_ref, task_options=options)
         statements = [line.strip() for line in query.splitlines() if line.strip()]
         if not 1 <= len(statements) <= 8 or any(len(line) > 1000 for line in statements):
             raise ValueError("한 줄에 한 문장씩, 최대 8개를 입력하세요. 문장당 최대 1,000자입니다.")
-        return self._submit_review("claim_verification", query, top_k, ids, request_ref)
+        options = dict(deadline=deadline) if deadline is not None else None
+        return self._submit_review("claim_verification", query, top_k, ids, request_ref, task_options=options)
 
     def review_criteria(self, query, top_k, ids, request_ref):
         return self._submit_review("criteria_review", query, top_k, ids, request_ref)
 
     def _submit_review(self, kind, query, top_k, ids, request_ref, *, previous_request_ref=None, audit_pages=None,
                        conversation=None, resolved_spec=None, chat_context=None, split_summary=True,
-                       period_documents=()):
+                       period_documents=(), task_options=None):
         self._validate_query(query, top_k)
         refs = [request_ref] if previous_request_ref is None else [request_ref, previous_request_ref]
         if any(not isinstance(ref, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", ref) for ref in refs):
@@ -1132,7 +1233,8 @@ class Workspace:
             fingerprint = hashlib.sha256(json.dumps(
                 [kind, query, top_k, ids, self.review_revision, previous_request_ref, conversation,
                  asdict(resolved_spec) if resolved_spec else None, chat_key,
-                 [[year, doc.document_id, doc.document_version] for year, doc in period_documents]],
+                 [[year, doc.document_id, doc.document_version] for year, doc in period_documents],
+                 {name: value for name, value in (task_options or {}).items() if name != "deadline"} or None],
                 ensure_ascii=False).encode()).hexdigest()
             existing = next((job for job in self.jobs.values() if job.get("request_ref") == request_ref), None)
             if existing:
@@ -1153,10 +1255,13 @@ class Workspace:
         worker = {"qa": self._qa_worker, "comparison": self._comparison_worker,
                   "claim_verification": self._claim_worker, "summary": self._summary_worker,
                   "criteria_review": self._criteria_worker, "chat": self._chat_worker}[kind]
-        context_args = ((previous, previous_request_ref, split_summary) if kind == "qa"
+        context_args = ((previous, previous_request_ref, split_summary, (task_options or {}).get("search_hint"))
+                        if kind == "qa"
                         else (conversation, resolved_spec, period_documents) if kind == "comparison"
-                        else (chat_context, previous, previous_request_ref) if kind == "chat" else ())
-        self.qa_pool.submit(worker, key, query, top_k, list(ids), request_ref, *context_args)
+                        else (chat_context, previous, previous_request_ref) if kind == "chat"
+                        else (task_options,) if kind in ("summary", "claim_verification") and task_options else ())
+        pool = self.summary_pool if kind == "summary" else self.qa_pool
+        pool.submit(worker, key, query, top_k, list(ids), request_ref, *context_args)
         return self.job(key)
 
     def _chat_worker(self, key, query, top_k, ids, request_ref, context, previous, previous_request_ref):
@@ -1164,7 +1269,7 @@ class Workspace:
         turns, direct, hint, tool_query, turn = context
         try:
             self._update_job(key, status="running", stage="대화 내용 확인 중")
-            with self.model_lock:
+            with self._model_turn(key):
                 provider = self.draft_node.provider
                 route, answer = conversational_reply(self.draft_node.client, query, turns, direct=direct,
                                                       documents_selected=bool(ids))
@@ -1184,7 +1289,9 @@ class Workspace:
                             raise ValueError("Claim is too long")
                         return self._claim_worker(key, tool_query, top_k, ids, request_ref)
                     if selected == "summary":
-                        return self._summary_worker(key, query, top_k, ids, request_ref)
+                        # 긴 요약은 요약 줄에서 돌려 이 QA 줄을 비운다.
+                        self.summary_pool.submit(self._summary_worker, key, query, top_k, ids, request_ref)
+                        return
                     return self._qa_worker(key, query, top_k, ids, request_ref, previous, previous_request_ref)
                 route = "clarification"
             response = dict(kind=route, query=query, request_ref=request_ref, document_ids=ids, sources=[],
@@ -1194,41 +1301,226 @@ class Workspace:
         except (OSError, ValueError, TypeError, KeyError):
             self._update_job(key, status="error", stage="대화 실패", error="모델 응답을 받지 못했어요. 연결 상태를 확인해 주세요.")
 
-    def _summary_payload(self, demos, approvals, *, plan_budget=False):
+    @contextmanager
+    def _model_turn(self, key):
+        """모델 잠금. 앞 작업이 잠금을 쓰는 중이면 기다리는 동안 단계를 '앞 작업 처리 중'으로 보인다."""
+        if not self.model_lock.acquire(blocking=False):
+            self._update_job(key, stage="앞 작업 처리 중")
+            with self.lock:
+                self._model_waiting += 1
+            try:
+                self.model_lock.acquire()
+            finally:
+                with self.lock:
+                    self._model_waiting -= 1
+        try:
+            yield
+        finally:
+            self.model_lock.release()
+
+    def _yield_model_lock(self, key, *, patience=2.0):
+        """잠금을 기다리는 작업이 있을 때만 model_lock을 내주고, 그 작업이 잠금을 잡은 뒤 다시 기다린다.
+
+        threading.Lock은 공정하지 않아 놓자마자 다시 잡을 수 있으므로, 대기 수가 줄어드는 것을 확인한다.
+        """
+        with self.lock:
+            waiting = self._model_waiting
+        if not waiting:
+            return
+        self.model_lock.release()
+        try:
+            self._update_job(key, stage="다른 질문을 먼저 처리하는 중")
+            limit = time.monotonic() + patience
+            while time.monotonic() < limit:
+                with self.lock:
+                    if self._model_waiting < waiting:
+                        break
+                time.sleep(0.01)
+        finally:
+            with self.lock:
+                self._model_waiting += 1
+            try:
+                self.model_lock.acquire()
+            finally:
+                with self.lock:
+                    self._model_waiting -= 1
+        self._update_job(key, stage="절별 요약 문장을 만드는 중")
+
+    def scope_documents(self, ids):
+        """질문의 문서 지칭을 해석할 선택 문서 목록(document_scope.ScopeDocument)."""
+        with self.lock:
+            rows = [(key, self.records[key]) for key in ids if key in self.records]
+        return [ScopeDocument(key, row["title"], row.get("original_filename"), tuple(row.get("aliases") or ()),
+                              row.get("doc_id")) for key, row in rows]
+
+    def _gate_names(self, demos):
+        """N-03 문서 게이트용 문서 ID별 이름(제목·원래 파일명·별칭·자동 식별자)."""
+        return {demo.doc_id: document_names(ScopeDocument(key, self.records[key]["title"],
+                    self.records[key].get("original_filename"), tuple(self.records[key].get("aliases") or ()),
+                    demo.doc_id)) for key, demo in demos}
+
+    def _pdf_metadata(self, demo):
+        """PDF 개요(get_toc)와 내장 쪽 라벨. 문서 버전마다 한 번만 읽는다. 읽지 못하면 (None, {})."""
+        identity = demo.doc_id, demo.version
+        with self.lock:
+            if identity in self._pdf_meta:
+                return self._pdf_meta[identity]
+        outline, labels = None, {}
+        if demo.pdf:
+            try:
+                import pymupdf
+
+                with pymupdf.open(demo.pdf) as pdf:
+                    outline = [(int(level), str(title), int(page)) for level, title, page, *_ in pdf.get_toc()] or None
+                    for index, page in enumerate(pdf, 1):
+                        label = page.get_label()
+                        if label and label != str(index):
+                            labels[(demo.doc_id, index)] = label
+            except Exception:
+                outline, labels = None, {}
+        with self.lock:
+            self._pdf_meta[identity] = (outline, labels)
+            while len(self._pdf_meta) > 32:
+                self._pdf_meta.popitem(last=False)
+        return outline, labels
+
+    def document_profile(self, key):
+        """표지 제목과 주제어. 파일 이름에 없는 한국어 문서 지칭("청소년 건강조사 문서")을 해석하는 데 쓴다.
+
+        1-2쪽에서 글자가 큰 줄(표지 제목·표제)을 읽는다. 문서 버전마다 한 번만 읽고, 읽지 못하면 빈 값이다.
+        """
+        with self.lock:
+            row = self.records.get(key)
+            if row is None or not row.get("pdf"):
+                return dict(content_title=None, topic_terms=())
+            identity = row.get("doc_id"), row.get("version")
+            if identity in self._profiles:
+                return self._profiles[identity]
+            path = self._owned_path(row["pdf"])
+        with self._profile_lock:
+            with self.lock:
+                if identity in self._profiles:
+                    return self._profiles[identity]
+            profile = dict(content_title=None, topic_terms=())
+            try:
+                profile = _cover_profile(path)
+            except Exception:
+                pass
+            with self.lock:
+                self._profiles[identity] = profile
+                while len(self._profiles) > 512:
+                    self._profiles.popitem(last=False)
+        return profile
+
+    def _page_labels(self, demos):
+        labels = {}
+        for _, demo in demos:
+            labels.update(self._pdf_metadata(demo)[1])
+        return labels
+
+    def _summary_payload(self, demos, approvals, *, plan_budget=False, view="overview", writer=None,
+                         request_ref=None, output_format=None, deadline=None, between=None):
+        """문서별 쪽 순회 결과와(모델이 있으면) 검증된 요약 문장. plan_budget은 하위 호환용으로만 받는다."""
         summaries = []
         sources = []
-        for document_key, demo in demos:
+        for position, (document_key, demo) in enumerate(demos):
+            if position and between is not None:
+                between()  # 문서와 문서 사이에서도 기다리는 짧은 질문에 모델을 내준다
             record = self.records[document_key]
             page_count = len(demo.page_layouts) if demo.pdf else getattr(demo, "page_count_override", None)
             document = SummaryDocument(DocumentRef(demo.doc_id, demo.version), record["title"], page_count)
-            summary = summarize_document(document, demo.blocks, demo.chunks, approvals)
+            metadata = getattr(self, "_pdf_metadata", None)  # 단위 테스트의 가벼운 자료함 대역도 받는다
+            outline = metadata(demo)[0] if metadata else None
+            summary = summarize_document(document, demo.blocks, demo.chunks, approvals, view=view, outline=outline)
             entry = asdict(summary)
             entry["document_key"] = document_key
-            if not plan_budget:
-                entry["themes"] = []
+            entry["themes"] = []
+            extra = {}
+            if writer is not None:
+                written = writer(document_key, demo, summary, request_ref, output_format, deadline)
+                extra = written.excerpts
+                entry["written"] = dict(mode=written.mode, sentences=[asdict(item) for item in written.sentences],
+                    omitted_pages=list(written.omitted_pages), model_calls=written.model_calls,
+                    verify_calls=written.verify_calls, reasons=list(written.reasons),
+                    output_format=asdict(written.output_format))
             summaries.append(entry)
-            for page in summary.pages:
-                for passage in page.passages:
-                    ref = dict(passage.source_ref, text=passage.text,
-                               start_char=passage.source_ref["start_offset"],
-                               end_char=passage.source_ref["end_offset"])
-                    sources.append(dict(summary_passage=True, document_key=document_key,
-                        title=document.title, chunk_id=passage.ref, pages=[passage.pdf_page],
-                        context_text=passage.text, text=passage.text, source_spans=[ref],
-                        context_source_spans=[ref], human_review=ref["human_reviewed"],
-                        **visual_flags({}, demo.blocks, [passage.source_ref["block_id"]])))
+            listed = set()
+            # 쪽 발췌, 표 머리글·단위, 요약 문장이 인용한 발췌를 한 번씩만 원문 목록에 올린다.
+            passages = [passage for page in summary.pages
+                        for passage in (*page.passages, *getattr(page, "table_labels", ()))]
+            passages += list(extra.values())
+            for passage in passages:
+                if passage.ref in listed:
+                    continue
+                listed.add(passage.ref)
+                ref = dict(passage.source_ref, text=passage.text,
+                           start_char=passage.source_ref["start_offset"],
+                           end_char=passage.source_ref["end_offset"])
+                sources.append(dict(summary_passage=True, document_key=document_key,
+                    title=document.title, chunk_id=passage.ref, pages=[passage.pdf_page],
+                    context_text=passage.text, text=passage.text, source_spans=[ref],
+                    context_source_spans=[ref], human_review=ref.get("human_reviewed", False),
+                    **visual_flags({}, demo.blocks, [passage.source_ref["block_id"]])))
         return dict(documents=summaries), sources
 
-    def _summary_worker(self, key, query, top_k, ids, request_ref):
+    def _summary_writer(self, key, client, revision=None):
+        """문서마다 GroundedSummaryWriter를 실행하는 함수. 모델 잠금은 Map 호출 사이마다 내준다."""
+        budget = CLOUD_SUMMARY_BUDGET if client.provider == "cloud" else LOCAL_SUMMARY_BUDGET
+
+        progress = {"title": "", "steps": 0}
+
+        def yield_lock():
+            # 모델 호출 사이마다 불린다: 기다리는 질문에 잠금을 내주고, 화면에는 몇 번째 단계인지 보여 준다.
+            self._yield_model_lock(key)
+            progress["steps"] += 1
+            self._update_job(key, stage=f'{progress["title"]} 요약 문장 작성 중 ({progress["steps"]}단계 완료)')
+
+        def write(document_key, demo, summary, request_ref, output_format, deadline):
+            progress.update(title=re.sub(r"\.pdf$", "", self.records[document_key]["title"], flags=re.IGNORECASE)[:30],
+                            steps=0)
+            self._update_job(key, stage=f'{progress["title"]} 요약 문장 작성 중')
+            verifier = VerifyGroundingNode(client, source_blocks=demo.blocks, batch_size=3,
+                                           document_names=self._gate_names([(document_key, demo)]),
+                                           page_labels=self._page_labels([(document_key, demo)]))
+            writer = GroundedSummaryWriter(client, verifier=verifier, budget=budget, cache=self.summary_cache,
+                                           yield_lock=yield_lock)
+            record = self.records[document_key]
+            cache_key = SummaryCacheKey(demo.doc_id, demo.version,
+                f'{record.get("extractor") or "pymupdf"}:{len(demo.blocks)}:{len(demo.chunks)}',
+                str(self.review_revision if revision is None else revision), "t05-structure-v1",
+                f"{client.provider}:{client.model}")
+            fmt = OutputFormat(**output_format) if output_format else OutputFormat()
+            return writer.write(summary, demo.blocks, request_ref=f"{request_ref}:{demo.doc_id}",
+                                cache_key=cache_key, output_format=fmt, deadline=deadline)
+
+        return write
+
+    def _summary_worker(self, key, query, top_k, ids, request_ref, options=None):
         started = time.monotonic()
+        options = options or {}
         try:
             self._update_job(key, status="running", stage="PDF 전체 페이지의 원문을 읽는 중")
             with self.lock:
                 demos = self._selected_demos(ids)
                 approvals = {ref: value for doc_key, demo in demos
                              for ref, value in self._review_approvals(doc_key, demo).items()}
-            summary, sources = self._summary_payload(demos, approvals,
-                plan_budget="사업계획" in "".join(query.split()) and "예산" in query)
+                revision = self.review_revision  # 승인 스냅숏과 같은 시점의 검토 리비전(요약 캐시 키)
+                client = getattr(self.draft_node, "client", None)
+                if not callable(getattr(client, "chat", None)) or getattr(client, "provider", None) not in ("local", "cloud"):
+                    client = None  # 모델이 없으면 #58-5대로 원문 발췌만 만든다
+            view = options.get("view") if options.get("view") in ("overview", "by_page") else "overview"
+            if client is not None and view == "overview":
+                # 생성 요약은 모델 잠금 안에서 만들고, 쪽별 개요와 모델 없는 경우는 원문 발췌만 쓴다(#58-5).
+                with self._model_turn(key):
+                    self._update_job(key, stage="절별 요약 문장을 만드는 중")
+                    summary, sources = self._summary_payload(demos, approvals, view=view,
+                        writer=self._summary_writer(key, client, revision), request_ref=request_ref,
+                        output_format=options.get("output_format"), deadline=options.get("deadline"),
+                        between=lambda: self._yield_model_lock(key))
+            else:
+                summary, sources = self._summary_payload(demos, approvals, view=view)
+            summary["view"] = view
+            summary["output_format"] = options.get("output_format")
             self._report_node(key, "summarize_document", document_count=len(summary["documents"]),
                               passage_count=len(sources))
             response = dict(kind="summary", query=query, request_ref=request_ref, document_ids=ids,
@@ -1237,15 +1529,23 @@ class Workspace:
         except (OSError, ValueError, KeyError, subprocess.SubprocessError):
             self._report_node(key, "summarize_document", status="error", error_code="DOCUMENT_SUMMARY_FAILED")
             self._update_job(key, status="error", stage="실행 실패", error="문서 전체의 원문을 읽지 못했습니다.")
+        except Exception:  # noqa: BLE001 - 예상 못 한 예외도 잡을 종료 상태로 남겨 대기가 끝나게 한다
+            self._report_node(key, "summarize_document", status="error", error_code="DOCUMENT_SUMMARY_FAILED")
+            self._update_job(key, status="error", stage="실행 실패", error="문서 요약을 완료하지 못했습니다.")
 
-    def _claim_worker(self, key, query, top_k, ids, request_ref):
+    def _claim_worker(self, key, query, top_k, ids, request_ref, task_options=None):
         started = time.monotonic()
+        task_options = task_options or {}
         try:
-            with self.model_lock:
+            with self._model_turn(key):
                 self._update_job(key, status="running", stage="개별 주장과 원문을 대조하는 중")
                 approvals = {}
                 demos, retriever, chunks, blocks, scope = self._inputs(ids, "primary", approval_snapshot=approvals)
-                options = dict(top_k=top_k, context_config=self.context_config, human_approvals=approvals)
+                # 복합 문장은 원자 주장으로 나누고, N-03은 2-4건씩 묶어 문서·쪽 게이트와 함께 판정한다.
+                options = dict(top_k=top_k, context_config=self.context_config, human_approvals=approvals,
+                               batch_size=3, decompose=True, document_names=self._gate_names(demos))
+                if labels := self._page_labels(demos):
+                    options["page_labels"] = labels
                 if self.job_listener is None:
                     workflow = ClaimVerificationWorkflow(retriever, chunks, blocks, self.draft_node.client, **options)
                 else:
@@ -1254,25 +1554,53 @@ class Workspace:
 
                     workflow = _ReportingClaimVerification(retriever, chunks, blocks, self.draft_node.client,
                                                            report=report, **options)
-                statements = [line.strip() for line in query.splitlines() if line.strip()]
-                result = workflow.run(ClaimReviewTask(request_ref, statements, scope))
+                if task_options.get("mode") == "document_claims":
+                    task = ClaimReviewTask(request_ref, [], scope, mode="document_claims",
+                        claim_scope=ClaimScope(scope[0], tuple(task_options.get("pages") or ())),
+                        focus_text=task_options.get("focus_text"))
+                else:
+                    statements = [line.strip() for line in query.splitlines() if line.strip()]
+                    task = ClaimReviewTask(request_ref, statements, scope)
+                deadline = task_options.get("deadline")
+                result = workflow.run(task, deadline=deadline) if deadline is not None else workflow.run(task)
                 by_identity = {(demo.doc_id, demo.version): doc_key for doc_key, demo in demos}
                 sources = []
-                for finding in result.findings:
-                    for source in finding.sources:
+                listed = set()
+
+                def claim_sources(finding):
+                    # 부모 문장 인용과 원자별 지지·반증 인용을 각 주장 ID로 함께 싣는다.
+                    yield finding.claim_id, finding.sources
+                    atoms = getattr(finding, "atoms", None) or []
+                    for atom in atoms if len(atoms) > 1 else ():  # 원자가 하나면 부모 문장과 같다
+                        yield atom.claim_id, [*atom.support_sources, *atom.counter_sources]
+                    # 문서에서 뽑은 주장의 원래 위치(교차 근거가 없을 때 "원문 기재 확인"의 링크가 된다)
+                    yield finding.claim_id, list(getattr(finding, "origin_sources", None) or [])
+                    for atom in atoms if len(atoms) > 1 else ():
+                        yield atom.claim_id, list(getattr(atom, "origin_sources", None) or [])
+
+                for claim_id, claim_list in (pair for finding in result.findings for pair in claim_sources(finding)):
+                    for source in claim_list:
+                        marker = (claim_id, source.chunk_id, json.dumps(source.source_refs, sort_keys=True, default=str))
+                        if marker in listed:
+                            continue
+                        listed.add(marker)
                         doc_key = by_identity[(source.document_id, source.document_version)]
                         refs = [dict(ref, text=blocks[ref["block_id"]]["text"]
                                          [ref["start_offset"]:ref["end_offset"]])
                                 for ref in source.source_refs]
                         pages = sorted({ref["source_locator"]["pdf_page"] for ref in refs})
-                        sources.append(dict(claim_id=finding.claim_id, document_key=doc_key,
+                        sources.append(dict(claim_id=claim_id, document_key=doc_key,
                             title=self.records[doc_key]["title"], chunk_id=source.chunk_id, pages=pages,
                             source_spans=refs, text="\\n".join(ref["text"] for ref in refs),
                             human_review=approvals.get(source.chunk_id),
                             **visual_flags(chunks[source.chunk_id], blocks, (ref["block_id"] for ref in refs))))
                 response = dict(kind="claim_verification", query=query, request_ref=request_ref, document_ids=ids,
                     claim_result=dict(request_ref=result.request_ref, status=result.status,
-                                      findings=[asdict(item) for item in result.findings]),
+                                      findings=[asdict(item) for item in result.findings],
+                                      mode=getattr(result, "mode", "user_statements"),
+                                      unprocessed=list(getattr(result, "unprocessed", []) or []),
+                                      model_calls=getattr(result, "model_calls", 0),
+                                      reason=getattr(result, "reason", None)),
                     sources=sources, evidence_report=summarize_searches(result.searches, chunks,
                         {identity: (doc_key, self.records[doc_key]["title"]) for identity, doc_key in by_identity.items()}),
                     elapsed_ms=round((time.monotonic() - started) * 1000))
@@ -1283,7 +1611,7 @@ class Workspace:
     def _criteria_worker(self, key, query, top_k, ids, request_ref):
         started = time.monotonic()
         try:
-            with self.model_lock:
+            with self._model_turn(key):
                 self._update_job(key, status="running", stage="검토 기준과 원문을 대조하는 중")
                 approvals = {}
                 demos, retriever, chunks, blocks, scope = self._inputs(ids, "primary", approval_snapshot=approvals)
@@ -1356,10 +1684,11 @@ class Workspace:
         except Exception:
             self._update_job(key, status="error", stage="실행 실패", error="기준 검토를 완료하지 못했습니다.")
 
-    def _qa_worker(self, key, query, top_k, ids, request_ref, previous, previous_request_ref=None, split_summary=True):
+    def _qa_worker(self, key, query, top_k, ids, request_ref, previous, previous_request_ref=None, split_summary=True,
+                   search_hint=None):
         started = time.monotonic()
         try:
-            with self.model_lock:
+            with self._model_turn(key):
                 self._update_job(key, status="running", stage="선택한 자료 검색 중")
                 approvals = {}
                 demos, retriever, chunks, blocks, scope = self._inputs(ids, "primary", approval_snapshot=approvals)
@@ -1370,7 +1699,8 @@ class Workspace:
                 subrequests = split_summary_and_amounts(query) if split_summary else None
                 qa_query, method = resolve_followup(subrequests[1] if subrequests else query,
                                                      previous, self.draft_node.client)
-                task = RoutedTask(request_ref, qa_query, scope, retrieval_profile, "fixed-context-v1")
+                task = RoutedTask(request_ref, qa_query, scope, retrieval_profile, "fixed-context-v1",
+                                  search_hint=search_hint if qa_query == query else None)
                 state = {"task": task, "revision_attempted": False}
                 labels = {"validate_input": "입력 확인 완료", "N-01": "검색 완료 · 원문 문맥 조회 중",
                           "N-02": "원문 연결 완료 · 답변 초안 작성 중", "N-04": "주장 생성 완료 · 원문 대조 중",
@@ -1425,7 +1755,7 @@ class Workspace:
                            period_documents=()):
         started = time.monotonic()
         try:
-            with self.model_lock:
+            with self._model_turn(key):
                 self._update_job(key, status="running", stage="비교 요청 해석 중")
                 approvals = {}
                 demos, retriever, chunks, blocks, scope = self._inputs(ids, "primary", approval_snapshot=approvals)
