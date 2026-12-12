@@ -3,6 +3,7 @@
 from unittest.mock import Mock
 
 import httpx
+import pytest
 import numpy as np
 from fastapi.testclient import TestClient
 from ollama_fake import BASE, make_pdf, run_query, wait_job
@@ -81,3 +82,51 @@ def test_disallowed_embedding_url_falls_back_to_bm25_at_startup(tmp_path):
         workspace = app.state.ra.rag.workspace
         assert workspace.retrieval_mode == "bm25"
         assert workspace.embedder is None and workspace.reranker is None
+
+
+class FailingEmbedder(FakeEmbedder):
+    def embed(self, texts):
+        self.calls.append(texts)
+        raise dense.EmbeddingError("embedding offline")
+
+
+@pytest.mark.parametrize("mode", ["hybrid", "dense", "bm25"])
+def test_dense_fallback_notice_appears_only_when_dense_was_configured(tmp_path, monkeypatch, mode):
+    settings = Settings(data_dir=tmp_path, autodetect_model=False, retrieval_mode=mode, reranker_mode="none")
+    embedder = FailingEmbedder(settings.embed_model)
+
+    class FakeOllamaEmbeddingClient:
+        def __new__(cls, **kwargs):
+            return embedder
+
+    monkeypatch.setattr(dense, "OllamaEmbeddingClient", FakeOllamaEmbeddingClient)
+    app = create_app(settings, ollama_transport=httpx.MockTransport(no_chat))
+    with TestClient(app, base_url=BASE) as client:
+        response = client.post("/api/documents/upload", files={"file": ("budget.pdf", make_pdf(), "application/pdf")})
+        assert response.status_code == 202, response.text
+        document = wait_job(client, response.json()["job_id"], timeout=10)["result"]
+        review = run_query(client, question="경상운영비", mode="search", document_ids=[document["document_id"]])
+        assert review["thread_status"] == "complete"
+        notices = [notice for notice in review["answer"]["notices"] if notice["code"] == "dense_fallback"]
+        if mode == "bm25":
+            assert notices == [] and embedder.calls == []
+        else:
+            assert embedder.calls
+            assert notices == [{"code": "dense_fallback",
+                                "text": "로컬 임베딩을 사용할 수 없어 단어 검색(BM25)으로 조회했습니다."}]
+
+
+def test_startup_embedding_rejection_still_reports_bm25_fallback(tmp_path, monkeypatch):
+    class Rejected:
+        def __new__(cls, **kwargs):
+            raise dense.LocalOnlyError("임베딩 주소가 로컬이 아닙니다.")
+
+    monkeypatch.setattr(dense, "OllamaEmbeddingClient", Rejected)
+    settings = Settings(data_dir=tmp_path, autodetect_model=False, retrieval_mode="hybrid", reranker_mode="none")
+    app = create_app(settings, ollama_transport=httpx.MockTransport(no_chat))
+    with TestClient(app, base_url=BASE) as client:
+        assert app.state.ra.rag.workspace.retrieval_mode == "bm25"
+        response = client.post("/api/documents/upload", files={"file": ("budget.pdf", make_pdf(), "application/pdf")})
+        document = wait_job(client, response.json()["job_id"], timeout=10)["result"]
+        review = run_query(client, question="경상운영비", mode="search", document_ids=[document["document_id"]])
+        assert "dense_fallback" in [notice["code"] for notice in review["answer"]["notices"]]

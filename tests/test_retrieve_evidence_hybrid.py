@@ -2,6 +2,7 @@ from dataclasses import asdict
 import hashlib
 import json
 import unittest
+from unittest.mock import patch
 
 from rag.contracts import DocumentRef, RetrievalRequest, StepDiagnostic
 from rag.nodes.retrieve_evidence import retrieve_evidence
@@ -201,3 +202,28 @@ class RetrieveEvidenceTests(unittest.TestCase):
                     document_key="key", title="문서", pages=[1], rank=1, score=score, group="기준 1",
                     retrieval_mode="hybrid", reranker_mode="lexical")]))
                 del scores[key]
+
+
+class CriteriaConditionFallbackTests(unittest.TestCase):
+    def test_condition_search_fallback_is_kept_on_the_merged_result(self):
+        from types import SimpleNamespace
+        from rag.contracts import NodeResult, RetrievalCandidate, RetrievalCandidates, StepDiagnostic
+        from rag.workflows import criteria_review
+
+        def result(chunk_id, diagnostics):
+            candidate = RetrievalCandidate(chunk_id, "doc", "v1", 1, {"rrf_score": 0.1})
+            return NodeResult("success", RetrievalCandidates("req", [candidate], {"bm25": "ref"}, "v"),
+                              diagnostics, None)
+
+        fallback = StepDiagnostic("skipped", "DENSE_FALLBACK", "offline", True)
+        primary = result("a", {"hybrid_search": StepDiagnostic("success")})
+        owner = SimpleNamespace(retriever=object(), CONDITION_HITS=3)
+        task = SimpleNamespace(request_ref="req", document_scope=[], retrieval_profile="hybrid-rrf-v1")
+        for extra_id in ("b", "a"):  # with and without new candidates from the condition search
+            with self.subTest(extra=extra_id), patch.object(
+                    criteria_review, "retrieve_evidence",
+                    return_value=result(extra_id, {"dense_embedding": fallback})):
+                merged = criteria_review.CriteriaReviewWorkflow._add_condition_hits(
+                    owner, primary, task, SimpleNamespace(conditions=[SimpleNamespace(text="조건")]))
+                self.assertIs(merged.diagnostics["dense_embedding"], fallback)
+                self.assertNotIn("dense_embedding", primary.diagnostics)

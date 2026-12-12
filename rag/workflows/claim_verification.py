@@ -18,6 +18,7 @@ from rag.nodes.get_source_context import build_chunk_lookup, get_source_context,
 from rag.nodes.retrieve_evidence import retrieve_evidence
 from rag.nodes.verify_grounding import VerifyGroundingNode, verifiable_evidence
 from rag.retrieval.bm25 import BM25Retriever, answer_chunks, load_chunks
+from rag.retrieval.profile import retriever_profile
 
 
 @dataclass(frozen=True)
@@ -133,7 +134,7 @@ class ClaimVerificationWorkflow:
                                       "확인할 사실을 평서문으로 입력하세요.")
         request_ref = f"{task.request_ref}:{claim_id}"
         hits = retrieve_evidence(RetrievalRequest(request_ref, statement, task.document_scope,
-                                 "bm25-baseline-v1"), self.retriever, top_k=self.top_k)
+                                 retriever_profile(self.retriever)), self.retriever, top_k=self.top_k)
         searches.append((f"주장 {index}", hits))
         if hits.status == "error":
             return ClaimReviewFinding(claim_id, statement, None, "원문 근거 검색을 완료하지 못했습니다.",

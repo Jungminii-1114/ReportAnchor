@@ -408,16 +408,34 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
                                        buffer_ratio=settings.context_buffer_ratio)
 
     @app.get("/api/sessions/{session_id}")
-    def session_detail(session_id: str) -> dict[str, Any]:
+    def session_detail(session_id: str, include_checkpoints: bool = False) -> dict[str, Any]:
         session = _session_or_404(session_id)
         active = build_active_context(sessions, session_id)
         budget = {key: active[key] for key in ("active_tokens", "threshold_tokens", "context_limit_tokens",
                                                "buffer_ratio", "needs_compaction")}
         if active["handoff_over_budget"]:
             budget.update({key: active[key] for key in ("handoff_over_budget", "handoff_tokens", "handoff_budget")})
-        return {"session": session, "turns": sessions.list_turns(session_id), "compaction": active["compaction"],
-                "compaction_count": active["compaction_count"], "budget": budget,
-                "checkpoints": sessions.list_checkpoints(session_id=session_id)}
+        detail = {"session": session, "turns": sessions.list_turns(session_id), "compaction": active["compaction"],
+                  "compaction_count": active["compaction_count"], "budget": budget,
+                  "checkpoint_count": sessions.count_checkpoints(session_id)}
+        if include_checkpoints:
+            detail["checkpoints"] = sessions.list_checkpoints(session_id=session_id)
+        return detail
+
+    @app.get("/api/sessions/{session_id}/checkpoints")
+    def session_checkpoints(session_id: str) -> dict[str, Any]:
+        _session_or_404(session_id)
+        return {"session_id": session_id, "checkpoints": sessions.list_checkpoints(session_id=session_id)}
+
+    @app.delete("/api/sessions/{session_id}")
+    def delete_session(session_id: str) -> dict[str, Any]:
+        with rag.submission_lock:
+            outcome = rag.delete_session(session_id)
+        if outcome == "not_found":
+            raise HTTPException(404, SESSION_NOT_FOUND)
+        if outcome == "busy":
+            raise HTTPException(409, "답변을 만드는 중인 질문이 있어 대화를 삭제할 수 없습니다. 답변이 끝난 뒤 다시 시도해 주세요.")
+        return {"deleted": True, "session_id": session_id}
 
     @app.patch("/api/sessions/{session_id}")
     def update_session(session_id: str, body: SessionPatch) -> dict[str, Any]:
@@ -468,6 +486,8 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
                 {field: docs[key][field] for field in ("document_id", "document_version", "title")} for key in doc_ids
             ])
         with rag.submission_lock:
+            if body.session_id is not None:
+                _session_or_404(body.session_id)  # 접수 직전에 대화가 삭제됐을 수 있다.
             return rag.submit_query(payload)
 
     # ------------------------------------------------------------ 정적 SPA

@@ -289,7 +289,7 @@ export interface SessionCompaction {
   compaction_id: string;
   session_id: string;
   through_seq: number;
-  trigger_reason: 'auto_threshold' | 'manual';
+  trigger_reason: 'auto_threshold' | 'auto_window' | 'manual';
   context_limit_tokens: number;
   buffer_ratio: number;
   threshold_tokens: number;
@@ -320,7 +320,8 @@ export interface SessionDetails {
   compaction: SessionCompaction | null;
   compaction_count: number;
   budget: SessionBudget;
-  checkpoints: WorkflowCheckpoint[];
+  checkpoint_count: number;
+  checkpoints?: WorkflowCheckpoint[];
 }
 
 export interface CompactSessionResult { compaction: SessionCompaction; budget: SessionBudget }

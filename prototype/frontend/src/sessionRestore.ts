@@ -14,6 +14,16 @@ export function rememberSession(sessionId: string | null) {
   } catch { /* 저장소를 사용할 수 없는 경우 */ }
 }
 
+export async function deleteSavedSession(sessionId: string, signal: AbortSignal) {
+  try {
+    await api.deleteSession(sessionId, signal);
+  } catch (error) {
+    if (!isApiStatus(error, 404)) throw error;
+  }
+  signal.throwIfAborted();
+  rememberSession(null);
+}
+
 export async function createSession(documentIds: string[], signal: AbortSignal) {
   try {
     return await api.createSession(documentIds.length <= maxDocumentScope ? { document_ids: documentIds } : {}, signal);

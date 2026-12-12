@@ -122,6 +122,77 @@ class SessionStoreTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.finish_turn(turn["turn_id"], status="completed")
 
+    def _populated_session(self, label):
+        session_id = self.store.create_session(title=label)["session_id"]
+        turn = self.store.append_turn(session_id, question=f"{label} 질문", mode="auto", job_id=f"{label}-job",
+                                      status="queued")
+        self.store.finish_turn(turn["turn_id"], status="completed", answer_text="답", route="T-01",
+                               job_snapshot={"job_id": f"{label}-job", "status": "completed"})
+        self.store.add_checkpoint(job_id=f"{label}-job", session_id=session_id, workflow_name="query",
+                                  step_name="N-10", step_index=1, status="completed", state={})
+        # A checkpoint saved without session_id but for this session's job is removed too.
+        self.store.add_checkpoint(job_id=f"{label}-job", workflow_name="query", step_name="N-01",
+                                  step_index=2, status="completed", state={})
+        self.store.add_compaction(session_id, through_seq=1, trigger_reason="manual", context_limit_tokens=256000,
+                                  buffer_ratio=0.15, threshold_tokens=217600, tokens_before=10, tokens_after=5,
+                                  summary_text="요약", handoff_items=[])
+        return session_id
+
+    def _counts(self, session_id, job_id):
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            return {table: conn.execute(f"SELECT COUNT(*) FROM {table} WHERE {column} = ?", (key,)).fetchone()[0]
+                    for table, column, key in (
+                        ("sessions", "session_id", session_id), ("conversation_turns", "session_id", session_id),
+                        ("session_compactions", "session_id", session_id),
+                        ("workflow_checkpoints", "job_id", job_id), ("job_snapshots", "job_id", job_id))}
+
+    def test_delete_session_removes_all_session_data_atomically_and_keeps_others(self):
+        doomed, kept = self._populated_session("doomed"), self._populated_session("kept")
+        before = self._counts(kept, "kept-job")
+        self.assertEqual(self.store.session_job_ids(doomed), ["doomed-job"])
+        self.assertTrue(self.store.delete_session(doomed))
+        self.assertEqual(set(self._counts(doomed, "doomed-job").values()), {0})
+        self.assertEqual(self._counts(kept, "kept-job"), before)
+        self.assertIsNone(self.store.get_session(doomed))
+        self.assertIsNone(self.store.get_job_snapshot("doomed-job"))
+        self.assertFalse(self.store.delete_session(doomed))
+        self.assertFalse(self.store.delete_session("s_" + "0" * 24))
+
+    def test_turns_stay_undeletable_outside_whole_session_deletion(self):
+        session_id = self._populated_session("raw")
+        with closing(sqlite3.connect(self.db_path, isolation_level=None)) as conn:
+            conn.execute("PRAGMA foreign_keys=ON")
+            for status in ("active", "archived"):
+                conn.execute("UPDATE sessions SET status = ?", (status,))
+                with self.subTest(status=status), self.assertRaises(sqlite3.IntegrityError):
+                    conn.execute("DELETE FROM conversation_turns WHERE session_id = ?", (session_id,))
+            with self.assertRaises(sqlite3.IntegrityError):
+                conn.execute("UPDATE conversation_turns SET answer_text = '편집'")
+        self.assertEqual(len(self.store.list_turns(session_id)), 1)
+
+    def test_failed_session_delete_rolls_back_everything(self):
+        session_id = self._populated_session("rollback")
+        before = self._counts(session_id, "rollback-job")
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            conn.execute("""CREATE TRIGGER fail_session_delete BEFORE DELETE ON sessions
+                            BEGIN SELECT RAISE(ABORT, 'boom'); END""")
+            conn.commit()
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.store.delete_session(session_id)
+        self.assertEqual(self._counts(session_id, "rollback-job"), before)
+        self.assertEqual(self.store.get_session(session_id)["status"], "active")
+
+    def test_init_upgrades_old_unconditional_delete_trigger(self):
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            conn.executescript("""DROP TRIGGER protect_turn_delete;
+                CREATE TRIGGER protect_turn_delete BEFORE DELETE ON conversation_turns
+                BEGIN SELECT RAISE(ABORT, 'conversation turns cannot be deleted'); END;""")
+        session_id = self._populated_session("legacy")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.store.delete_session(session_id)
+        SessionStore(self.db_path).init()
+        self.assertTrue(self.store.delete_session(session_id))
+
     def test_sessions_order_by_activity_and_filter_archived(self):
         first = self.store.create_session(title="첫 세션")
         second = self.store.create_session(title="둘째 세션")

@@ -85,8 +85,12 @@ CREATE INDEX IF NOT EXISTS compactions_by_session ON session_compactions(session
 CREATE INDEX IF NOT EXISTS checkpoints_by_job ON workflow_checkpoints(job_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS checkpoints_by_session ON workflow_checkpoints(session_id, created_at DESC);
 
-CREATE TRIGGER IF NOT EXISTS protect_turn_delete
+-- Raw turns stay immutable. Only delete_session() may remove them, after it marks the whole
+-- session 'deleting' in the same transaction. Recreated on every init so older stores upgrade.
+DROP TRIGGER IF EXISTS protect_turn_delete;
+CREATE TRIGGER protect_turn_delete
 BEFORE DELETE ON conversation_turns
+WHEN NOT EXISTS (SELECT 1 FROM sessions WHERE session_id = OLD.session_id AND status = 'deleting')
 BEGIN
     SELECT RAISE(ABORT, 'conversation turns cannot be deleted');
 END;
@@ -286,6 +290,40 @@ class SessionStore:
             ).fetchone()
             return _record(row)
 
+    @staticmethod
+    def _session_job_ids(conn, session_id) -> list[str]:
+        return sorted({row[0] for row in conn.execute(
+            """SELECT job_id FROM conversation_turns WHERE session_id = ? AND job_id IS NOT NULL
+               UNION SELECT job_id FROM job_snapshots WHERE session_id = ?
+               UNION SELECT job_id FROM workflow_checkpoints WHERE session_id = ?""",
+            (session_id, session_id, session_id))})
+
+    def session_job_ids(self, session_id) -> list[str]:
+        with closing(self._connect()) as conn:
+            return self._session_job_ids(conn, session_id)
+
+    def delete_session(self, session_id) -> bool:
+        """Delete a whole session and everything recorded for it in one transaction.
+
+        Returns False when the session does not exist. Individual turns stay undeletable: the
+        trigger only lets turns go while their session is marked 'deleting', and that mark never
+        outlives this transaction.
+        """
+        with self._write() as conn:
+            if conn.execute("UPDATE sessions SET status = 'deleting' WHERE session_id = ?",
+                            (session_id,)).rowcount == 0:
+                return False
+            job_ids = self._session_job_ids(conn, session_id)
+            marks = ",".join("?" * len(job_ids))
+            for table in ("workflow_checkpoints", "job_snapshots"):
+                conn.execute(f"DELETE FROM {table} WHERE session_id = ?", (session_id,))
+                if job_ids:
+                    conn.execute(f"DELETE FROM {table} WHERE job_id IN ({marks})", job_ids)
+            conn.execute("DELETE FROM session_compactions WHERE session_id = ?", (session_id,))
+            conn.execute("DELETE FROM conversation_turns WHERE session_id = ?", (session_id,))
+            conn.execute("DELETE FROM sessions WHERE session_id = ?", (session_id,))
+            return True
+
     def append_turn(
         self, session_id, *, question, mode, request_ref=None, job_id=None,
         document_scope=None, token_estimate=0, status="running",
@@ -479,6 +517,11 @@ class SessionStore:
             "SELECT * FROM workflow_checkpoints" + where + " ORDER BY created_at DESC, rowid DESC LIMIT ?",
             (*parameters, limit),
         )
+
+    def count_checkpoints(self, session_id) -> int:
+        with closing(self._connect()) as conn:
+            return conn.execute("SELECT COUNT(*) FROM workflow_checkpoints WHERE session_id = ?",
+                                (session_id,)).fetchone()[0]
 
     def save_job_snapshot(self, job_id, job: dict, *, session_id=None) -> None:
         with self._write() as conn:

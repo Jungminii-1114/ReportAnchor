@@ -111,20 +111,22 @@ def build_active_context(
     scope_pairs = (
         {(document_id, version) for document_id, version in document_scope} if document_scope is not None else None
     )
-    history = [
-        dict(question=turn["question"], answer=turn["answer_text"], route=turn["route"])
-        for turn in turns
+    history_turns = [
+        turn for turn in turns
         if turn["status"] not in _UNFINISHED and turn["turn_id"] != exclude_turn_id
         and (before_seq is None or turn["seq"] < before_seq)
         and (scope_pairs is None or _document_scope_pairs(turn["document_scope"]) == scope_pairs)
     ]
+    history = [dict(question=turn["question"], answer=turn["answer_text"], route=turn["route"])
+               for turn in history_turns]
     handoff_tokens = estimator(handoff_block) if handoff_block else 0
     budget = _budget(
         handoff_tokens + _turn_tokens(turns, estimator), session["context_limit_tokens"], session["buffer_ratio"],
     )
     return dict(
         session_id=session_id, compaction=latest, handoff_block=handoff_block,
-        turns=turns, history=history, compaction_count=compaction_count, **budget,
+        turns=turns, history=history, history_seqs=[turn["seq"] for turn in history_turns],
+        compaction_count=compaction_count, **budget,
         **_handoff_usage(handoff_tokens, budget["threshold_tokens"]),
     )
 
@@ -370,7 +372,7 @@ def _handoff(documents, previous_topics, previous, turns, llm, model_used, hando
 
 def _compact(
     store, session_id, *, trigger_reason, only_at_threshold, llm, keep_recent_turns, estimator,
-    exclude_turn_id, model_used,
+    exclude_turn_id, model_used, before_seq=None,
 ) -> dict | None:
     keep = max(0, keep_recent_turns)
     while True:
@@ -389,11 +391,20 @@ def _compact(
         documents, previous_topics = store._compaction_source_rows(
             session_id, previous_seq=previous["through_seq"] if previous else 0, topic_limit=_MAX_ITEMS,
         )
-        finished_count = sum(turn["status"] not in _UNFINISHED for turn in turns)
-        preferred = min(finished_prefix, finished_count - keep)
-        cutoffs = [finished_prefix]
-        if 0 < preferred < finished_prefix and _turn_tokens(turns[preferred:], estimator) < threshold:
-            cutoffs.insert(0, preferred)
+        if before_seq is not None:
+            # Fold exactly the turns older than the boundary. A boundary, unlike a keep count, stays
+            # correct when another request compacted in the meantime: it then finds nothing to fold.
+            bounded = next((index for index, turn in enumerate(turns[:finished_prefix]) if turn["seq"] >= before_seq),
+                           finished_prefix)
+            if not bounded:
+                return None
+            cutoffs = [bounded]
+        else:
+            finished_count = sum(turn["status"] not in _UNFINISHED for turn in turns)
+            preferred = min(finished_prefix, finished_count - keep)
+            cutoffs = [finished_prefix]
+            if 0 < preferred < finished_prefix and _turn_tokens(turns[preferred:], estimator) < threshold:
+                cutoffs.insert(0, preferred)
         for count in cutoffs:
             summary, items, used_model = _handoff(
                 documents, previous_topics, previous, turns[:count], llm, model_used, handoff_budget, estimator,
@@ -425,6 +436,16 @@ def compact_session(
     return _compact(
         store, session_id, trigger_reason=trigger_reason, only_at_threshold=False, llm=llm,
         keep_recent_turns=keep_recent_turns, estimator=estimator, exclude_turn_id=None, model_used=model_used,
+    )
+
+
+def compact_before(
+    store, session_id, *, before_seq: int, llm=None, estimator=estimate_tokens, model_used=None,
+) -> dict | None:
+    """Fold finished turns with seq < before_seq into the handoff (routing-window overflow)."""
+    return _compact(
+        store, session_id, trigger_reason="auto_window", only_at_threshold=False, llm=llm, keep_recent_turns=0,
+        estimator=estimator, exclude_turn_id=None, model_used=model_used, before_seq=before_seq,
     )
 
 

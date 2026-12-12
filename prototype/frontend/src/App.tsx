@@ -14,7 +14,10 @@ import { Reader } from './Reader';
 import type { ReaderLocation } from './Reader';
 import { ReviewPanel } from './ReviewPanel';
 import type { Turn, UploadProgress } from './ReviewPanel';
-import { createSession, documentScopeKey, openSession, pollQuery, rememberSession, restoreTurn, resumeSessionTurn, reviewMatches } from './sessionRestore';
+import {
+  createSession, deleteSavedSession, documentScopeKey, openSession, pollQuery, rememberSession,
+  restoreTurn, resumeSessionTurn, reviewMatches,
+} from './sessionRestore';
 import { CompactionDialog, ModelDialog, RenameDialog, RestoreDialog } from './WorkspaceDialogs';
 import type { CompactionDialogContent } from './WorkspaceDialogs';
 
@@ -341,27 +344,7 @@ export default function App() {
     setPendingId(null);
   }
 
-  async function newQuestion() {
-    if (connection !== 'ready' || sessionRestoreFailed || sessionRequest.current) return false;
-    if (!sessionApiMissing) {
-      const controller = new AbortController();
-      const { signal } = controller;
-      sessionRequest.current = controller;
-      setSessionBusy(true);
-      try {
-        const session = await createSession(scope.map((item) => item.document_id), signal);
-        if (signal.aborted) return false;
-        setSessionId(session?.session_id);
-        setSessionApiMissing(session === null);
-        rememberSession(session?.session_id ?? null);
-      } catch (error) {
-        if (!signal.aborted) setNotice(apiErrorText(error, '새 대화를 열지 못했습니다. 다시 시도해 주세요.'));
-        return false;
-      } finally {
-        sessionRequest.current = null;
-        if (!signal.aborted) setSessionBusy(false);
-      }
-    }
+  function clearConversation() {
     queryRequest.current?.abort();
     queryRequest.current = null;
     restoredJobs.current?.abort();
@@ -369,7 +352,51 @@ export default function App() {
     setPendingId(null);
     setTurns([]);
     setNotice('');
-    return true;
+  }
+
+  async function startConversation(action: 'new' | 'delete') {
+    if (connection !== 'ready' || sessionRestoreFailed || sessionRequest.current) return false;
+    if (action === 'delete' && (!sessionId || !turns.length || queryRequest.current || restoredPending)) return false;
+    if (sessionApiMissing) {
+      clearConversation();
+      return true;
+    }
+
+    const controller = new AbortController();
+    const { signal } = controller;
+    sessionRequest.current = controller;
+    setSessionBusy(true);
+    let deleted = false;
+    try {
+      if (action === 'delete' && sessionId) {
+        await deleteSavedSession(sessionId, signal);
+        if (signal.aborted) return false;
+        deleted = true;
+        setSessionId(undefined);
+        clearConversation();
+      }
+      const session = await createSession(scope.map((item) => item.document_id), signal);
+      if (signal.aborted) return false;
+      setSessionId(session?.session_id);
+      setSessionApiMissing(session === null);
+      rememberSession(session?.session_id ?? null);
+      if (!deleted) clearConversation();
+      return true;
+    } catch (error) {
+      if (signal.aborted) return false;
+      if (deleted) {
+        setSessionRestoreFailed(true);
+      } else if (action === 'delete') {
+        setNotice(isApiStatus(error, 409) ? '아직 질문을 처리하고 있습니다. 잠시 후 다시 시도해 주세요.'
+          : apiErrorText(error, '대화를 삭제하지 못했습니다. 다시 시도해 주세요.'));
+      } else {
+        setNotice(apiErrorText(error, '새 대화를 열지 못했습니다. 다시 시도해 주세요.'));
+      }
+      return deleted;
+    } finally {
+      sessionRequest.current = null;
+      if (!signal.aborted) setSessionBusy(false);
+    }
   }
 
   async function showCompaction(compact: boolean) {
@@ -418,7 +445,8 @@ export default function App() {
       onCompact={sessionId ? () => { void showCompaction(true); } : undefined}
       onViewCompaction={sessionId ? () => { void showCompaction(false); } : undefined}
       showEvidenceAudit={showEvidenceAudit} onShowEvidenceAudit={setShowEvidenceAudit}
-      onExport={() => exportConversation(turns)} onCancel={pendingId !== null ? stopQuery : undefined} onNew={newQuestion}
+      onExport={() => exportConversation(turns)} onCancel={pendingId !== null ? stopQuery : undefined}
+      onNew={() => startConversation('new')} onDelete={sessionId ? () => startConversation('delete') : undefined}
       onSubmit={(question) => submit(question)} onJump={jump}
       onChoose={(turn, choice) => {
         const candidate = comparisonRecords(turns).find((record) => record.request_ref === choice.choice);

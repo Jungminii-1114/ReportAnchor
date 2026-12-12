@@ -129,6 +129,8 @@ export const api = {
   session: (id: string, signal?: AbortSignal) => json<SessionDetails>(sessionPath(id), { signal, cache: 'no-store' }),
   updateSession: (id: string, patch: UpdateSessionRequest, signal?: AbortSignal) =>
     json<Session>(sessionPath(id), jsonBody('PATCH', patch, signal)),
+  deleteSession: (id: string, signal?: AbortSignal) =>
+    json<{ deleted: true; session_id: string }>(sessionPath(id), { method: 'DELETE', signal }),
   compactSession: (id: string, signal?: AbortSignal) =>
     json<CompactSessionResult>(`${sessionPath(id)}/compact`, { method: 'POST', signal }),
   query: (request: QueryRequest, signal?: AbortSignal) =>

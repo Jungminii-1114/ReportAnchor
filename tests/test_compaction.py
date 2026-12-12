@@ -498,3 +498,22 @@ class CompactionTests(unittest.TestCase):
         self.assertEqual(result["compaction"]["handoff_items"]["active_documents"], [])
         self.assertEqual(result["compaction"]["through_seq"], old["seq"])
         self.assertEqual(len(self.store.list_compactions(session_id)), 1)
+
+
+class CompactBeforeTests(unittest.TestCase):
+    def test_boundary_fold_is_safe_when_another_request_already_compacted(self):
+        from rag.web.compaction import compact_before
+        with tempfile.TemporaryDirectory() as directory:
+            store = SessionStore(Path(directory) / "s.db")
+            store.init()
+            session_id = store.create_session()["session_id"]
+            for index in range(9):
+                turn = store.append_turn(session_id, question=f"질문 {index}", mode="auto", status="queued")
+                store.finish_turn(turn["turn_id"], status="completed", answer_text="답", route="general_chat")
+            # Two overlapping requests both want to keep turns 2-9 and fold turn 1.
+            first = compact_before(store, session_id, before_seq=2)
+            second = compact_before(store, session_id, before_seq=2)
+            self.assertEqual(first["compaction"]["through_seq"], 1)
+            self.assertIsNone(second)
+            active = build_active_context(store, session_id)
+            self.assertEqual([turn["question"] for turn in active["history"]], [f"질문 {i}" for i in range(1, 9)])

@@ -15,7 +15,7 @@ async function importFrontend(path) {
   return import(`data:text/javascript;base64,${source}`);
 }
 
-const { openSession, restoreTurn, resumeSessionTurn } = await importFrontend('./sessionRestore.ts');
+const { deleteSavedSession, openSession, restoreTurn, resumeSessionTurn } = await importFrontend('./sessionRestore.ts');
 const { buildConversationExport } = await importFrontend('./conversationExport.ts');
 
 const storageKey = 'reportanchor.session_id';
@@ -96,6 +96,35 @@ test('replaces the saved session after HTTP 404', async (t) => {
   assert.equal(storage.get(storageKey), replacementId);
   assert.deepEqual(calls, [['GET', `/api/sessions/${savedId}`], ['POST', '/api/sessions']]);
 });
+
+for (const status of [200, 404]) {
+  test(`clears the saved ID after DELETE returns ${status} and opens an empty session`, async (t) => {
+    const storage = fakeStorage(t);
+    const { signal } = new AbortController();
+    const calls = [];
+    t.mock.method(globalThis, 'fetch', async (path, options) => {
+      calls.push([options.method, path]);
+      if (options.method === 'POST') return Response.json({ session_id: replacementId }, { status: 201 });
+      return Response.json(status === 200 ? { deleted: true, session_id: savedId } : {}, { status });
+    });
+
+    await deleteSavedSession(savedId, signal);
+    assert.equal(storage.has(storageKey), false);
+    assert.deepEqual(await openSession([], signal), { session: { session_id: replacementId }, turns: [] });
+    assert.equal(storage.get(storageKey), replacementId);
+    assert.deepEqual(calls, [['DELETE', `/api/sessions/${savedId}`], ['POST', '/api/sessions']]);
+  });
+}
+
+for (const status of [409, 500]) {
+  test(`keeps the saved session when DELETE returns ${status}`, async (t) => {
+    const storage = fakeStorage(t);
+    t.mock.method(globalThis, 'fetch', async () => Response.json({}, { status }));
+
+    await assert.rejects(deleteSavedSession(savedId, new AbortController().signal), { status });
+    assert.equal(storage.get(storageKey), savedId);
+  });
+}
 
 for (const status of ['queued', 'running']) {
   test(`resumes a restored ${status} turn and applies its completed review`, async (t) => {

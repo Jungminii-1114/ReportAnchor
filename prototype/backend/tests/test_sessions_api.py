@@ -60,6 +60,14 @@ def detail(client, session_id):
     return response.json()
 
 
+def list_checkpoints(client, session_id):
+    response = client.get(f"/api/sessions/{session_id}/checkpoints")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["session_id"] == session_id
+    return body["checkpoints"]
+
+
 def query(client, question, **body):
     response = client.post("/api/queries", json={"question": question, **body})
     assert response.status_code == 202, response.text
@@ -99,7 +107,7 @@ def test_session_create_list_rename_archive_and_budget(settings):
         assert client.get("/api/sessions").json() == {"sessions": [second]}
 
         restored = detail(client, first_id)
-        assert restored == dict(session=archived.json(), turns=[], compaction=None, compaction_count=0, checkpoints=[],
+        assert restored == dict(session=archived.json(), turns=[], compaction=None, compaction_count=0, checkpoint_count=0,
             budget=dict(active_tokens=0, threshold_tokens=900, context_limit_tokens=1200,
                         buffer_ratio=0.25, needs_compaction=False))
 
@@ -145,7 +153,12 @@ def test_query_persists_public_review_scope_and_checkpoints_across_restart(setti
         assert accepted["session_id"] == session_id
         assert job["status"] == "completed"
         review = job["result"]
-        saved = detail(client, session_id)
+        response = client.get(f"/api/sessions/{session_id}?include_checkpoints=1")
+        assert response.status_code == 200, response.text
+        saved = response.json()
+        assert saved["checkpoint_count"] == len(saved["checkpoints"]) > 0
+        assert saved["checkpoints"] == list_checkpoints(client, session_id)
+        assert "checkpoints" not in detail(client, session_id)
         turn, = saved["turns"]
         assert turn["status"] == "completed"
         assert review["route"] == turn["route"] == "T-01"
@@ -177,7 +190,7 @@ def test_query_persists_public_review_scope_and_checkpoints_across_restart(setti
         assert checkpoints[-1]["state"] == {"stage": "완료", "status": "completed", "route": "T-01"}
 
     with TestClient(create_app(settings, ollama_transport=transport), base_url=BASE) as restarted:
-        assert detail(restarted, session_id) == saved
+        assert restarted.get(f"/api/sessions/{session_id}?include_checkpoints=1").json() == saved
         assert restarted.get(f"/api/jobs/{job['job_id']}").json() == job
         assert restarted.get(f"/api/jobs/{'0' * 32}").status_code == 404
 
@@ -188,7 +201,7 @@ def test_search_records_n01_checkpoint(settings):
         document_id = upload_document(client)["document_id"]
         session_id = session(client, document_ids=[document_id])["session_id"]
         _, job = query(client, "경상운영비", session_id=session_id, document_ids=[document_id], mode="search")
-        checkpoint, = [cp for cp in detail(client, session_id)["checkpoints"] if cp["step_name"] == "N-01"]
+        checkpoint, = [cp for cp in list_checkpoints(client, session_id) if cp["step_name"] == "N-01"]
         assert checkpoint["job_id"] == job["job_id"]
         assert checkpoint["state"]["candidates"]
         assert fake.calls == []
@@ -213,7 +226,7 @@ def test_session_tools_record_node_checkpoints(settings, route, question, node_i
         _, job = query(client, question, session_id=session_id, document_ids=[document_id])
         assert job["result"]["route"] == route
         assert job["result"]["thread_status"] == "complete"
-        checkpoints = detail(client, session_id)["checkpoints"][::-1]
+        checkpoints = list_checkpoints(client, session_id)[::-1]
         nodes = [cp for cp in checkpoints if cp["step_name"] in node_ids]
         assert [cp["step_name"] for cp in nodes] == node_ids
         assert all(cp["job_id"] == job["job_id"] and cp["status"] == "success" for cp in nodes)
@@ -249,7 +262,7 @@ def test_retrieval_checkpoint_survives_failure_in_next_node(settings, monkeypatc
         try:
             assert next_node_started.wait(timeout=10)
             assert client.get(f"/api/jobs/{job_id}").json()["status"] == "running"
-            retrieval, = [cp for cp in detail(client, session_id)["checkpoints"] if cp["step_name"] == "N-01"]
+            retrieval, = [cp for cp in list_checkpoints(client, session_id) if cp["step_name"] == "N-01"]
             assert retrieval["job_id"] == job_id
             assert retrieval["status"] == "success" and retrieval["state"]["candidate_count"] > 0
             assert SUPPORTED_CLAIM not in json.dumps(retrieval["state"], ensure_ascii=False)
@@ -257,7 +270,7 @@ def test_retrieval_checkpoint_survives_failure_in_next_node(settings, monkeypatc
             stop_next_node.set()
         job = wait_job(client, job_id, timeout=10)
         assert job["result"]["thread_status"] == "error"
-        assert [cp for cp in detail(client, session_id)["checkpoints"] if cp["step_name"] == "N-01"] == [retrieval]
+        assert [cp for cp in list_checkpoints(client, session_id) if cp["step_name"] == "N-01"] == [retrieval]
 
 
 def test_stateless_query_keeps_response_shape_and_restores_its_finished_job(settings):
@@ -659,3 +672,195 @@ def test_session_turn_status_matches_public_review(settings, status):
         assert turn["status"] == job["result"]["thread_status"] == status
         assert turn["final_review"] == job["result"]
         assert turn["error_message"] == job["result"]["error_message"]
+
+
+def test_default_session_detail_omits_checkpoints_and_unknown_checkpoint_list_is_404(settings):
+    with TestClient(create_app(settings, ollama_transport=httpx.MockTransport(SessionOllama())), base_url=BASE) as client:
+        session_id = session(client)["session_id"]
+        query(client, FIRST_QUESTION, session_id=session_id)
+        saved = detail(client, session_id)
+        assert "checkpoints" not in saved
+        assert saved["checkpoint_count"] == len(list_checkpoints(client, session_id)) > 0
+        for value in ("1", "true"):
+            response = client.get(f"/api/sessions/{session_id}", params={"include_checkpoints": value})
+            assert len(response.json()["checkpoints"]) == saved["checkpoint_count"]
+        assert client.get("/api/sessions/s_" + "0" * 24 + "/checkpoints").status_code == 404
+
+
+def test_delete_session_removes_turns_jobs_and_artifacts_and_keeps_other_sessions(settings):
+    with TestClient(create_app(settings, ollama_transport=httpx.MockTransport(SessionOllama())), base_url=BASE) as client:
+        doomed, kept = session(client)["session_id"], session(client)["session_id"]
+        accepted, _ = query(client, FIRST_QUESTION, session_id=doomed)
+        kept_accepted, _ = query(client, FIRST_QUESTION, session_id=kept)
+        artifact = settings.artifact_dir / "h02" / f"{accepted['job_id']}.json"
+        assert artifact.exists()
+        kept_before = detail(client, kept)
+
+        response = client.delete(f"/api/sessions/{doomed}")
+        assert response.status_code == 200, response.text
+        assert response.json() == {"deleted": True, "session_id": doomed}
+        assert client.get(f"/api/sessions/{doomed}").status_code == 404
+        assert client.get(f"/api/sessions/{doomed}/checkpoints").status_code == 404
+        assert client.get(f"/api/jobs/{accepted['job_id']}").status_code == 404
+        assert not artifact.exists()
+        assert client.delete(f"/api/sessions/{doomed}").status_code == 404
+        assert client.post("/api/queries", json={"question": "다시", "session_id": doomed}).status_code == 404
+        assert detail(client, kept) == kept_before
+        assert client.get(f"/api/jobs/{kept_accepted['job_id']}").status_code == 200
+        assert [row["session_id"] for row in client.get("/api/sessions").json()["sessions"]] == [kept]
+        with sqlite3.connect(settings.data_dir / "reportanchor.db") as conn:
+            for table in ("conversation_turns", "workflow_checkpoints", "job_snapshots", "session_compactions"):
+                assert conn.execute(f"SELECT COUNT(*) FROM {table} WHERE session_id = ?", (doomed,)).fetchone() == (0,)
+    # The deleted session stays gone after a restart.
+    with TestClient(create_app(settings, ollama_transport=httpx.MockTransport(SessionOllama())), base_url=BASE) as client:
+        assert client.get(f"/api/sessions/{doomed}").status_code == 404
+        assert client.get(f"/api/jobs/{accepted['job_id']}").status_code == 404
+
+
+def test_delete_session_conflicts_while_its_query_is_pending(settings):
+    fake = SessionOllama()
+    release = Event()
+
+    def wait_for_release(request):
+        assert release.wait(timeout=10)
+        return fake(request)
+
+    with TestClient(create_app(settings, ollama_transport=httpx.MockTransport(wait_for_release)), base_url=BASE) as client:
+        session_id = session(client)["session_id"]
+        try:
+            response = client.post("/api/queries", json={"question": FIRST_QUESTION, "session_id": session_id})
+            assert response.status_code == 202, response.text
+            conflict = client.delete(f"/api/sessions/{session_id}")
+            assert conflict.status_code == 409
+            assert "~" not in conflict.json()["detail"]
+        finally:
+            release.set()
+        wait_job(client, response.json()["job_id"], timeout=10)
+        assert len(detail(client, session_id)["turns"]) == 1
+        assert client.delete(f"/api/sessions/{session_id}").status_code == 200
+
+
+@pytest.mark.parametrize("tool", ["T-04", "T-02"])
+def test_session_tool_rewritten_to_t01_records_final_route(settings, monkeypatch, tool):
+    """#82: T-04/T-02 with nothing to check answer through T-01, and the session records T-01."""
+    fake = SessionOllama()
+    fake.n10 = {"route": tool, "summary_scope": "none", "chat_reply": None, "reason": "문서 질문"}
+    if tool == "T-02":
+        original = fake.reply
+
+        def no_criterion(value):
+            for item in value.get("items", []) if isinstance(value, dict) else []:
+                item.update(status="needs_clarification", operator=None, reason="기준 없음", conditions=[])
+            return original(value)
+        monkeypatch.setattr(fake, "reply", no_criterion)
+    with TestClient(create_app(settings, ollama_transport=httpx.MockTransport(fake)), base_url=BASE) as client:
+        document_id = upload_document(client)["document_id"]
+        session_id = session(client, document_ids=[document_id])["session_id"]
+        _, job = query(client, "2024년 경상운영비는 얼마인가?", session_id=session_id, document_ids=[document_id])
+        assert job["result"]["route"] == "T-01"
+        turn, = detail(client, session_id)["turns"]
+        assert turn["route"] == "T-01"
+        routes = [cp for cp in list_checkpoints(client, session_id)[::-1] if cp["step_name"] == "N-10"]
+        assert routes[0]["state"]["route"] == tool
+        assert routes[-1]["state"] | {} == routes[-1]["state"]
+        assert (routes[-1]["state"]["route"], routes[-1]["state"]["executed_tool"]) == ("T-01", "T-01")
+        assert routes[-1]["state"]["ai_route"] == tool
+        assert routes[-1]["state"]["guard"] == ("no_statement" if tool == "T-04" else "no_criterion")
+
+
+def test_turns_beyond_routing_window_are_compacted_not_silently_dropped(settings):
+    configured = replace(settings, context_turns=3)
+    fake = SessionOllama()
+    questions = [f"{index}번째 이야기를 해 볼까요?" for index in range(1, 13)]
+    with TestClient(create_app(configured, ollama_transport=httpx.MockTransport(fake)), base_url=BASE) as client:
+        session_id = session(client)["session_id"]
+        for question in questions:
+            query(client, question, session_id=session_id)
+        saved = detail(client, session_id)
+        # Raw turns stay untouched; the window keeps 3 earlier turns verbatim and folds the rest.
+        assert [turn["question"] for turn in saved["turns"]] == questions
+        compaction = saved["compaction"]
+        assert compaction["trigger_reason"] == "auto_window"
+        assert compaction["through_seq"] == len(questions) - 1 - configured.context_turns
+        assert saved["compaction_count"] == compaction["through_seq"]
+        memo = json.dumps([compaction["summary_text"], compaction["handoff_items"]], ensure_ascii=False)
+        assert questions[0][:6] in memo
+        messages = fake.calls[-1]["body"]["messages"]
+        assert GROUNDING_NOTICE in messages[0]["content"]
+        history = [message["content"] for message in messages[1:-1] if message["role"] == "user"]
+        assert history == questions[-4:-1]
+        assert questions[-1] in messages[-1]["content"]
+
+
+def test_document_answer_reports_bm25_fallback_when_hybrid_embedding_fails(settings, monkeypatch):
+    from rag.retrieval import dense
+
+    class Offline:
+        model = settings.embed_model
+
+        def embed(self, texts):
+            raise dense.EmbeddingError("embedding offline")
+
+    class Factory:  # Workspace builds its embedder through dense.OllamaEmbeddingClient(...).
+        def __new__(cls, **kwargs):
+            return Offline()
+
+    monkeypatch.setattr(dense, "OllamaEmbeddingClient", Factory)
+    configured = replace(settings, retrieval_mode="hybrid", reranker_mode="none")
+    fake = SessionOllama()
+    fake.n10 = {"route": "T-01", "summary_scope": "none", "chat_reply": None, "reason": "문서 질문"}
+    with TestClient(create_app(configured, ollama_transport=httpx.MockTransport(fake)), base_url=BASE) as client:
+        document_id = upload_document(client)["document_id"]
+        session_id = session(client, document_ids=[document_id])["session_id"]
+        _, job = query(client, "2024년 경상운영비는 얼마인가?", session_id=session_id, document_ids=[document_id])
+        assert job["result"]["route"] == "T-01" and job["result"]["thread_status"] != "error"
+        assert "dense_fallback" in [notice["code"] for notice in job["result"]["answer"]["notices"]]
+        turn, = detail(client, session_id)["turns"]
+        assert "dense_fallback" in [notice["code"] for notice in turn["final_review"]["answer"]["notices"]]
+
+
+def test_search_only_session_queries_never_compact_or_call_the_model(settings):
+    configured = replace(settings, context_turns=3)
+    fake = SessionOllama()
+    with TestClient(create_app(configured, ollama_transport=httpx.MockTransport(fake)), base_url=BASE) as client:
+        document_id = upload_document(client)["document_id"]
+        session_id = session(client, document_ids=[document_id])["session_id"]
+        before = len(fake.calls)
+        for index in range(12):
+            _, job = query(client, f"경상운영비 {index}", mode="search", session_id=session_id, document_ids=[document_id])
+            assert job["status"] == "completed"
+        assert fake.calls[before:] == [] and fake.compaction_requests == []
+        assert detail(client, session_id)["compaction"] is None
+
+
+@pytest.mark.parametrize("context_chars", [1, 120, 400, 1200])
+def test_routing_window_never_leaves_a_gap_between_memo_and_recent_turns(settings, context_chars):
+    configured = replace(settings, context_turns=8, context_chars=context_chars)
+    fake = SessionOllama()
+    questions = [f"{index}번째로 긴 이야기를 이어서 해 볼까요? " * 3 for index in range(1, 11)]
+    with TestClient(create_app(configured, ollama_transport=httpx.MockTransport(fake)), base_url=BASE) as client:
+        session_id = session(client)["session_id"]
+        for question in questions:
+            query(client, question, session_id=session_id)
+            compaction = detail(client, session_id)["compaction"]
+            through = compaction["through_seq"] if compaction else 0
+            messages = fake.calls[-1]["body"]["messages"]
+            history = [message["content"] for message in messages[1:-1] if message["role"] == "user"]
+            asked = questions[:questions.index(question)]
+            # Every earlier turn is either folded into the memo or sent verbatim, with no gap.
+            assert history == asked[through:], (context_chars, question[:4], through)
+            if through:  # The memo sent to N-10 is the latest one, covering the last folded turn.
+                assert asked[through - 1].strip() in messages[0]["content"]
+
+
+def test_unresolved_followup_after_t04_rewrite_records_clarification_route(settings):
+    fake = SessionOllama()
+    fake.n10 = {"route": "T-04", "summary_scope": "none", "chat_reply": None, "reason": "주장 검증"}
+    with TestClient(create_app(settings, ollama_transport=httpx.MockTransport(fake)), base_url=BASE) as client:
+        document_id = upload_document(client)["document_id"]
+        session_id = session(client, document_ids=[document_id])["session_id"]
+        _, job = query(client, "그럼 2025년은?", session_id=session_id, document_ids=[document_id])
+        assert job["result"]["route"] == "needs_clarification"
+        turn, = detail(client, session_id)["turns"]
+        final = [cp for cp in list_checkpoints(client, session_id)[::-1] if cp["step_name"] == "N-10"][-1]
+        assert final["state"]["route"] == turn["route"] == "needs_clarification"

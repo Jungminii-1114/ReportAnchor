@@ -32,7 +32,8 @@ from .store import now_iso
 
 from rag.contracts import is_search_only, is_table_figure_layer
 from rag.retrieval.bm25 import is_search_only_chunk
-from rag.web.compaction import build_active_context, compact_session, estimate_tokens, maybe_auto_compact
+from rag.web.compaction import (build_active_context, compact_before, compact_session, estimate_tokens,
+                                maybe_auto_compact)
 from rag.web.comparison_context import followup_request, load_history
 from rag.web.conversation import audit_evidence, evidence_question, is_followup, replace_question_year, year_followup
 from rag.web.query_router import claim_request, is_plain_question, quoted_statement, route_question
@@ -61,6 +62,8 @@ QUERY_INTERRUPTED = "서버가 종료되어 질문을 완료하지 못했습니�
 QUERY_SAVE_FAILED = "답변을 만들었지만 대화 기록에 저장하지 못했습니다. 다시 시도해 주세요."
 FOLLOWUP_CLARIFY = "어떤 항목을 이어서 확인할까요? 확인할 대상과 연도를 함께 적어 주세요."
 HANDOFF_CHAT_NOTICE = "문서의 수치와 사실은 문서 질문을 통해 확인해 주세요."
+WINDOW_FOLD_ATTEMPTS = 4
+DENSE_FALLBACK_NOTICE = "로컬 임베딩을 사용할 수 없어 단어 검색(BM25)으로 조회했습니다."
 _QUERY_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
 _VERDICT_LABELS = {"met": "충족", "not_met": "미충족", "undetermined": "미확정", "supported": "지지",
                    "contradicted": "반박", "insufficient": "근거 부족", "error": "검증 오류"}
@@ -472,6 +475,33 @@ class RagAdapter:
         return dict(llm=summarize if enabled else None, model_used=cfg.model if enabled else None,
                     keep_recent_turns=self.settings.keep_recent_turns)
 
+    def delete_session(self, session_id: str) -> str:
+        """Delete a whole session. Returns "deleted", "not_found", or "busy".
+
+        The caller holds `submission_lock`, so no new query for the session can start meanwhile.
+        A job stays queued or running until its last checkpoint and turn are saved, so "busy"
+        covers every write the job can still make.
+        """
+        def owned(job):
+            return (job.get("_session") or {}).get("session_id") == session_id
+
+        with self.lock:
+            if any(owned(job) and job["status"] in ("queued", "running") for job in self.jobs.values()):
+                return "busy"
+        job_ids = set(self.sessions.session_job_ids(session_id))
+        if not self.sessions.delete_session(session_id):
+            return "not_found"
+        with self.lock:
+            for key in [key for key, job in self.jobs.items() if key in job_ids or owned(job)]:
+                job_ids.add(key)
+                del self.jobs[key]
+        for job_id in job_ids:  # 저장된 H-02 산출물에도 질문과 원문 인용이 들어 있다.
+            try:
+                (self.settings.artifact_dir / "h02" / f"{job_id}.json").unlink(missing_ok=True)
+            except OSError:
+                logger.warning("Unable to remove artifact for deleted session job %s", job_id)
+        return "deleted"
+
     def compact_session(self, session_id: str) -> dict[str, Any] | None:
         return compact_session(self.sessions, session_id, trigger_reason="manual",
                                **self._compaction_options(self.models.get()))
@@ -479,15 +509,29 @@ class RagAdapter:
     def _session_history(self, payload: dict[str, Any], cfg: ModelConfig) -> tuple[list[dict[str, str]], int, str | None]:
         session_id = payload["session_id"]
         scope = {(doc["document_id"], doc["document_version"]) for doc in payload["document_scope"]}
-        maybe_auto_compact(self.sessions, session_id, **self._compaction_options(cfg))
-        active = build_active_context(self.sessions, session_id, before_seq=payload["turn_seq"], document_scope=scope)
-
-        raw = [{"question": turn["question"], "answer": turn["answer"] or "", "route": turn["route"]}
-               for turn in active["history"]]
-        turns, chars = self.settings.context_turns, self.settings.context_chars
-        if block := active["handoff_block"]:
-            chars -= len(block)
-        recent = router.trim_history(raw, turns, chars)
+        options = self._compaction_options(cfg)
+        maybe_auto_compact(self.sessions, session_id, **options)
+        window_options = {key: value for key, value in options.items() if key != "keep_recent_turns"}
+        # 라우팅 창(context_turns·context_chars)에서 밀려나는 턴은 버리지 않고 인계 메모로 접는다.
+        # 원본 턴은 conversation_turns에 그대로 남고, 압축 경계만 앞으로 옮긴다. 메모가 길어지면 창이
+        # 줄어들 수 있으므로 매번 다시 계산하고, 마지막 계산 결과만 돌려준다.
+        for attempt in range(WINDOW_FOLD_ATTEMPTS + 1):
+            active = build_active_context(self.sessions, session_id, before_seq=payload["turn_seq"],
+                                          document_scope=scope)
+            raw = [{"question": turn["question"], "answer": turn["answer"] or "", "route": turn["route"]}
+                   for turn in active["history"]]
+            turns, chars = self.settings.context_turns, self.settings.context_chars
+            if block := active["handoff_block"]:
+                chars -= len(block)
+            recent = router.trim_history(raw, turns, chars)
+            first = next((index for index, turn in enumerate(raw) if recent and turn is recent[0]), len(raw))
+            dropped = any(turn["question"].strip() and turn["answer"].strip() for turn in raw[:first])
+            if not dropped or attempt == WINDOW_FOLD_ATTEMPTS:
+                break
+            boundary = active["history_seqs"][first] if first < len(raw) else payload["turn_seq"]
+            if attempt == WINDOW_FOLD_ATTEMPTS - 1:
+                boundary = payload["turn_seq"]  # 마지막 시도는 이전 턴을 모두 메모로 접는다.
+            compact_before(self.sessions, session_id, before_seq=boundary, **window_options)
         return recent, len(raw) - len(recent), active["handoff_block"]
 
     def _finish_turn(self, turn_id: str, question: str, route: str | None, review: dict[str, Any],
@@ -543,6 +587,28 @@ class RagAdapter:
             while len(self.captured) > MAX_QUERY_JOBS:
                 self.captured.popitem(last=False)
 
+    def _note_dense_fallback(self, job_id: str, result: Any) -> Any:
+        """Remember that a search for this job fell back from Dense/Hybrid to BM25."""
+        report = result.get("evidence_report") if isinstance(result, dict) else None
+        # 시작할 때 임베딩 설정이 거부되어 자료함 전체가 BM25로 실행되는 경우도 같은 안내를 붙인다.
+        startup_fallback = self.settings.retrieval_mode != "bm25" and self.workspace.retrieval_mode == "bm25"
+        if isinstance(report, dict) and (report.get("dense_fallback") or startup_fallback):
+            with self.lock:
+                if job_id in self.jobs:
+                    self.jobs[job_id]["_dense_fallback"] = True
+        return result
+
+    def _with_dense_fallback_notice(self, job_id: str, review: dict[str, Any]) -> dict[str, Any]:
+        if self.settings.retrieval_mode == "bm25":  # 설정이 BM25면 안내하지 않는다.
+            return review
+        with self.lock:
+            fell_back = bool(self.jobs.get(job_id, {}).get("_dense_fallback"))
+        answer = review.get("answer")
+        if fell_back and isinstance(answer, dict) and not any(
+                notice.get("code") == "dense_fallback" for notice in answer["notices"]):
+            answer["notices"].append({"code": "dense_fallback", "text": DENSE_FALLBACK_NOTICE})
+        return review
+
     def _run(self, job_id: str, payload: dict[str, Any]) -> None:
         started = time.monotonic()
         self._update(job_id, status="running", stage="질문 확인 중")
@@ -554,13 +620,14 @@ class RagAdapter:
             "model": {"provider": cfg.provider, "base_url": cfg.base_url, "model": cfg.model}, "nodes": nodes,
         }
         try:
-            if payload.get("session_id"):
+            if payload.get("session_id") and payload["mode"] != "search":  # 검색만은 대화 기억과 모델을 쓰지 않는다
                 history, art["history_trimmed_turns"], handoff = self._session_history(payload, cfg)
                 payload = {**payload, "routing_history": history, "handoff": handoff}
             review = self._execute(job_id, payload, cfg, nodes, art)
             review["elapsed_ms"] = int((time.monotonic() - started) * 1000)
             review["model"] = {"provider": cfg.provider, "model": cfg.model} if self.models.enabled(cfg) else None
             review = self._redact_credentials(PublicAnswer.model_validate(review).model_dump())
+            review = self._with_dense_fallback_notice(job_id, review)
         except Exception:  # noqa: BLE001 - 내부 예외 문장은 공개하지 않는다
             nodes.append({"node_id": "adapter", "status": "error", "error_code": "unexpected"})
             review = PublicAnswer.model_validate(build_review(
@@ -643,7 +710,8 @@ class RagAdapter:
             if not ids:
                 return build_review(ref, mode, "error", summary="답변을 생성하지 못했습니다.", route=route,
                                     answer=compose_text(NO_MODEL_NO_DOCUMENT), error_message=NO_MODEL_NO_DOCUMENT)
-            searched = project_search(self.workspace.search(question, top_k, ids, include_search_only=False), docs)
+            searched = project_search(self._note_dense_fallback(job_id, self.workspace.search(
+                question, top_k, ids, include_search_only=False)), docs)
             return build_review(ref, mode, "error", summary="답변을 생성하지 못했습니다.", route=route,
                                 notice="AI 응답 없이 검색된 원문만 제공합니다." if searched["sources"] else None,
                                 sources=searched["sources"], answer=compose_text(NO_MODEL), error_message=NO_MODEL)
@@ -655,7 +723,7 @@ class RagAdapter:
             if statement:
                 question = statement
             elif is_plain_question(question):
-                decision = self._answer_instead(decision, art, "no_statement")
+                decision = self._answer_instead(job_id, decision, art, "no_statement")
             else:
                 message = "검증할 문장을 알려 주세요. 예를 들어 ‘검증: 2025년 경상운영비는 5,000백만원이다.’처럼 입력하세요."
                 return build_review(ref, mode, "clarification", summary=message, answer=compose_text(message), route=route)
@@ -664,10 +732,13 @@ class RagAdapter:
                                     track_checkpoints=track_checkpoints)
             if review["thread_status"] != "clarification":
                 return review
-            decision = self._answer_instead(decision, art, "no_criterion")
+            decision = self._answer_instead(job_id, decision, art, "no_criterion")
         if decision.executed_tool == "T-01":
             effective_question = t01_question(question, history, decision.lookup_question)
             if effective_question is None:
+                # 최종 경로가 되묻기로 바뀌므로 N-10 체크포인트도 저장될 턴의 경로와 맞춘다.
+                self._checkpoint(job_id, "N-10", "completed", route="needs_clarification",
+                                 ai_route=decision.ai_route, executed_tool=None, guard="unresolved_followup")
                 return build_review(ref, mode, "clarification", summary=FOLLOWUP_CLARIFY,
                                     route="needs_clarification", answer=compose_text(FOLLOWUP_CLARIFY))
             if effective_question != question:
@@ -677,11 +748,14 @@ class RagAdapter:
                               engine_ref=f"q{job_id}a" if decision.guard == "no_criterion" else None,
                               track_checkpoints=track_checkpoints)
 
-    @staticmethod
-    def _answer_instead(decision: router.RouteDecision, art: dict[str, Any], guard: str) -> router.RouteDecision:
+    def _answer_instead(self, job_id: str, decision: router.RouteDecision, art: dict[str, Any],
+                        guard: str) -> router.RouteDecision:
         """The chosen tool has nothing to check, so a plain question is answered by T-01."""
         decision = replace(decision, route="T-01", target_tool="T-01", executed_tool="T-01", guard=guard)
         art["n10"] = decision.to_artifact()
+        # 체크포인트에도 최종 경로를 남겨, 저장된 턴의 경로와 어긋나지 않게 한다.
+        self._checkpoint(job_id, "N-10", "completed", route="T-01", ai_route=decision.ai_route,
+                         executed_tool="T-01", guard=decision.guard)
         return decision
 
     def _evidence_review(self, ref, mode, previous_job_id, session_id, scope, pages, nodes):
@@ -713,7 +787,7 @@ class RagAdapter:
     def _search_review(self, job_id: str, ref: str, mode: str, question: str, top_k: int, ids: list[str], docs: dict,
                        nodes: list[dict[str, Any]]) -> dict[str, Any]:
         t = time.monotonic()
-        result = self.workspace.search(question, top_k, ids)  # 모델 호출 없음
+        result = self._note_dense_fallback(job_id, self.workspace.search(question, top_k, ids))  # 모델 호출 없음
         candidates = [source.get("chunk_id") for source in result.get("sources") or []]
         nodes.append({"node_id": "N-01", "status": "success", "elapsed_ms": int((time.monotonic() - t) * 1000),
                       "output": {"candidates": candidates}})
@@ -969,6 +1043,7 @@ class RagAdapter:
                 self._update(job_id, record_checkpoint=False, stage=stage)
             if job["status"] in ("completed", "error") and (
                     terminal_checkpoint is None or terminal_checkpoint.is_set()):
+                self._note_dense_fallback(job_id, job.get("result"))
                 return job
             time.sleep(0.05)
         return None

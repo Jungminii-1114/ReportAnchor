@@ -144,10 +144,13 @@ def summarize_searches(searches, chunks, documents):
     """Summarize actual N-01 results without carrying queries, model output, or raw trace."""
     candidates = []
     statuses = []
+    dense_fallback = False
     for group, retrieval in searches:
         if retrieval is None:
             continue
         statuses.append(retrieval.status)
+        step = (retrieval.diagnostics or {}).get("dense_embedding")
+        dense_fallback = dense_fallback or getattr(step, "error_code", None) == "DENSE_FALLBACK"
         for candidate in retrieval.data.candidates if retrieval.data else []:
             document = documents.get((candidate.document_id, candidate.document_version))
             chunk = chunks.get(candidate.chunk_id)
@@ -161,7 +164,8 @@ def summarize_searches(searches, chunks, documents):
                     **({"group": group} if group else {}),
                     **{key: metadata[key] for key in ("retrieval_mode", "reranker_mode") if key in metadata}))
     status = None if not statuses else statuses[0] if len(set(statuses)) == 1 else "partial"
-    return dict(search_status=status, candidates=candidates)
+    # Dense/Hybrid 검색이 BM25로 전환됐을 때만 표시한다(기존 보고서 형태는 그대로 둔다).
+    return dict(search_status=status, candidates=candidates, **({"dense_fallback": True} if dense_fallback else {}))
 
 
 def audit_evidence(previous, pages):

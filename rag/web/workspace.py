@@ -28,6 +28,7 @@ from rag.nodes.retrieve_evidence import retrieve_evidence
 from rag.nodes.verify_grounding import _validate_client_config
 from rag.retrieval.bm25 import (BM25Retriever, covered_by_native_text, evidence_candidates, is_native_text_chunk,
                                 is_search_only_chunk, native_text_pages)
+from rag.retrieval.profile import retrieval_profile
 from rag.retrieval.tokenizer import tokenize
 from rag.workflows.document_qa import DocumentQAWorkflow
 from rag.workflows.comparative_analysis import ComparativeAnalysisWorkflow
@@ -777,7 +778,7 @@ class Workspace:
     def _retrieval_profile(self, bm25_profile="bm25-baseline-v1"):
         if self.embedder is None:
             return bm25_profile
-        return {"hybrid": "hybrid-rrf-v1", "dense": "dense-v1"}.get(self.retrieval_mode, bm25_profile)
+        return retrieval_profile(self.retrieval_mode, bm25_profile)
 
     def _review_sources(self, demos, query, top_k, request_ref, tokens):
         ids = [key for key, demo in demos if any(c.get("review_required") and not is_search_only_chunk(c, demo.blocks)

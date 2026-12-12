@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { Archive, ArrowUp, Download, FileText, Plus, Settings } from 'lucide-react';
+import { Archive, ArrowUp, Download, FileText, Plus, Settings, Trash2 } from 'lucide-react';
 import { AnswerBubble } from './AnswerBubble';
-import { BrandMark, IconButton, Popup } from './Controls';
+import { BrandMark, Dialog, IconButton, Popup } from './Controls';
 import { maxDocumentScope } from './contracts';
 import type {
   AnswerChoice, ComparisonMemory, DocumentItem, EvidenceLimit, FinalReview, QueryMode, QueryRequest, SourceReference,
@@ -73,6 +73,7 @@ interface ReviewPanelProps {
   onExport: () => void;
   onCancel?: () => void;
   onNew: () => Promise<boolean>;
+  onDelete?: () => Promise<boolean>;
   onCompact?: () => void;
   onViewCompaction?: () => void;
   onMode: (mode: QueryMode) => void;
@@ -84,6 +85,7 @@ interface ReviewPanelProps {
 
 export function ReviewPanel(props: ReviewPanelProps) {
   const [question, setQuestion] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
   const thread = useRef<HTMLDivElement>(null);
   const end = useRef<HTMLDivElement>(null);
@@ -94,6 +96,7 @@ export function ReviewPanel(props: ReviewPanelProps) {
     props.selectedCount > maxDocumentScope ? `검색할 자료는 ${maxDocumentScope}개까지 선택할 수 있습니다.` : '';
   const acceptsQuestions = !props.pending && !props.sessionBusy && !constraint;
   const canSend = acceptsQuestions && Boolean(question.trim());
+  const canDelete = props.connectionReady && !props.pending && !props.sessionBusy && props.onDelete && props.turns.length > 0;
 
   useEffect(() => { if (shouldFollow.current) end.current?.scrollIntoView({ block: 'end' }); }, [props.turns]);
 
@@ -106,6 +109,12 @@ export function ReviewPanel(props: ReviewPanelProps) {
 
   function sendQuestion() {
     if (submit(question)) setQuestion('');
+  }
+
+  function resetComposer() {
+    shouldFollow.current = true;
+    setQuestion('');
+    input.current?.focus();
   }
 
   function fillExample(example: string) {
@@ -138,11 +147,7 @@ export function ReviewPanel(props: ReviewPanelProps) {
         <button disabled={!props.connectionReady || props.sessionBusy || (!props.canPersistSession && !props.turns.length && !question)}
           onClick={async () => {
             close();
-            if (await props.onNew()) {
-              shouldFollow.current = true;
-              setQuestion('');
-              input.current?.focus();
-            }
+            if (await props.onNew()) resetComposer();
           }}><Plus size={17} />새 질문</button>
         <button disabled={!props.turns.length || props.pending} onClick={() => { close(); props.onExport(); }}>
           <Download size={17} />대화 JSON 내보내기
@@ -153,6 +158,9 @@ export function ReviewPanel(props: ReviewPanelProps) {
         {props.onViewCompaction && <button disabled={props.sessionBusy} onClick={() => { close(); props.onViewCompaction?.(); }}>
           <FileText size={17} />최근 압축 메모 보기
         </button>}
+        <button disabled={!canDelete} onClick={() => { close(); setConfirmDelete(true); }}>
+          <Trash2 size={17} />대화 삭제
+        </button>
         <fieldset><legend>대화 모드</legend>
           <label><input type="radio" name="query-mode" checked={props.mode === 'qa'} onChange={() => props.onMode('qa')} />질의·검증</label>
           <label><input type="radio" name="query-mode" checked={props.mode === 'search'} onChange={() => props.onMode('search')} />검색만</label>
@@ -165,6 +173,18 @@ export function ReviewPanel(props: ReviewPanelProps) {
       </>}</Popup>
       </div>
     </header>
+    {confirmDelete && <Dialog title="대화를 삭제할까요?" onClose={() => setConfirmDelete(false)}>
+      <div className="dialog-body form-stack">
+        <p>이 대화의 모든 질문과 답변이 삭제됩니다. 삭제한 대화는 복구할 수 없습니다.</p>
+        <div className="dialog-actions">
+          <button className="text-button" onClick={() => setConfirmDelete(false)}>취소</button>
+          <button className="primary-button" disabled={!canDelete} onClick={async () => {
+            setConfirmDelete(false);
+            if (await props.onDelete?.()) resetComposer();
+          }}>대화 삭제</button>
+        </div>
+      </div>
+    </Dialog>}
     <div className="thread" ref={thread} onScroll={() => {
       const node = thread.current;
       if (node) shouldFollow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 64;

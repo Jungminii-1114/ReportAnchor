@@ -41,7 +41,7 @@ def git_commit(repo: Path) -> str | None:
 class Engine(AbstractContextManager):
     def __init__(self, repo: Path, library: Path, *, provider: str | None = None, model: str | None = None,
                  base_url: str | None = None, extractor: str | None = None, transport: Any = None,
-                 query_timeout: float = 900.0):
+                 query_timeout: float = 900.0, retrieval_mode: str | None = None, reranker_mode: str | None = None):
         use_repo(repo)
         from reportanchor.app import create_app
         from reportanchor.config import Settings
@@ -54,6 +54,10 @@ class Engine(AbstractContextManager):
                            ingest_timeout=max(settings.ingest_timeout, 900 if extractor in ("vlm", "table-figure") else 180))
         if provider == "cloud":
             changes["allow_cloud"] = True
+        if retrieval_mode is not None:
+            changes["retrieval_mode"] = retrieval_mode
+        if reranker_mode is not None:
+            changes["reranker_mode"] = reranker_mode
         self.settings = replace(settings, **changes)
         self.provider, self.model, self.base_url = provider, model, base_url
         self.query_timeout = query_timeout
