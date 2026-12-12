@@ -22,8 +22,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from harness.common import (EVAL_DIR, REPO_DIR, append_jsonl, load_manifest, read_jsonl, sha256_file,  # noqa: E402
-                            validate_questions)
+from harness.common import (EVAL_DIR, LABEL_FILES, REPO_DIR, EvalParser, append_jsonl, display_path,  # noqa: E402
+                            check_run_identity, load_manifest, manifest_entries, read_jsonl, sha256_file, validate_questions)
+from harness.visuals import visual_blocks, visual_targets  # noqa: E402
 
 
 def _done(path: Path, key_fields: tuple[str, ...]) -> set[tuple]:
@@ -37,14 +38,19 @@ def _meta(args, run_dir: Path, experiment: str, extra: dict) -> None:
     path = run_dir / "meta.json"
     meta = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"runs": []}
     labels = {}
-    for name in ("questions", "claims", "cells"):
+    for name in LABEL_FILES:
         file = getattr(args, name, None)
         if file and Path(file).exists():
-            labels[name] = {"file": str(Path(file).resolve().relative_to(REPO_DIR)) if Path(file).resolve().is_relative_to(REPO_DIR) else str(file),
-                            "sha256": sha256_file(file)}
+            resolved = Path(file).resolve()
+            label_path = str(resolved.relative_to(REPO_DIR)) if resolved.is_relative_to(REPO_DIR) else str(file)
+            labels[name] = {"file": display_path(file) if args.pack else label_path, "sha256": sha256_file(file)}
+    if args.pack:
+        extra.update(pack_name=Path(args.pack).resolve().name, pack_dir=display_path(args.pack))
+        extra.setdefault("doc_ids", sorted(extra.get("documents", {})))
     meta["runs"].append(dict(experiment=experiment, arm=getattr(args, "arm", None), name=_name(args),
                              started_at=dt.datetime.now().astimezone().isoformat(timespec="seconds"),
-                             engine_repo=str(Path(args.repo).resolve()), engine_commit=git_commit(Path(args.repo)),
+                             engine_repo=display_path(args.repo) if args.pack else str(Path(args.repo).resolve()),
+                             engine_commit=git_commit(Path(args.repo)),
                              harness_commit=git_commit(REPO_DIR), python=platform.python_version(),
                              labels=labels, **extra))
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -61,7 +67,19 @@ def _run_dir(args) -> Path:
         return EVAL_DIR / "runs" / args.run_id
     from harness.engine import git_commit
     commit = (git_commit(Path(args.repo)) or "nogit")[:7]
-    return EVAL_DIR / "runs" / f"{dt.date.today():%Y%m%d}_{commit}"
+    suffix = f"_{Path(args.pack).resolve().name}" if args.pack else ""
+    return EVAL_DIR / "runs" / f"{dt.date.today():%Y%m%d}_{commit}{suffix}"
+
+
+def _start_run(args) -> Path:
+    run_dir = _run_dir(args)
+    check_run_identity(run_dir, args.pack, args.docs, start=True)
+    if args.pack:
+        required = {"agent": "questions", "retrieval": "questions", "claims": "claims", "oracle": "claims"}
+        label = required.get(args.command)
+        if label and not Path(getattr(args, label)).is_file():
+            sys.exit(f"{args.command} 실행에는 {LABEL_FILES[label]} 또는 --{label} 경로가 필요합니다.")
+    return run_dir
 
 
 def _engine(args, *, extractor=None, need_model=False):
@@ -98,25 +116,34 @@ def cmd_check(args) -> int:
         Path(args.docs).write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(f"docs.json에 해시를 고정했습니다: {', '.join(missing)}")
     print(f"문서 {len(docs)}개 확인: " + ", ".join(f"{k}({v['split']})" for k, v in docs.items()))
-    for name, path in (("questions", args.questions), ("claims", args.claims), ("cells", args.cells)):
+    figures = []
+    for name in LABEL_FILES:
+        path = getattr(args, name)
         if not Path(path).exists():
-            print(f"- {name}: 파일 없음 ({path})")
+            if not args.pack and name != "figures":
+                print(f"- {name}: 파일 없음 ({path})")
             continue
         rows = read_jsonl(path)
+        if name == "figures":
+            figures = rows
         problems = validate_questions(rows, docs) if name == "questions" else [
             f"{r.get('pid') or r.get('cid')}: doc {r.get('doc')} 없음" for r in rows if r.get("doc") not in docs]
         by = {}
         for row in rows:
-            by[row.get("task") or row.get("label") or row.get("table_kind")] = by.get(row.get("task") or row.get("label") or row.get("table_kind"), 0) + 1
+            kind = row.get("task") or row.get("label") or row.get("table_kind") or row.get("visual_type")
+            by[kind] = by.get(kind, 0) + 1
         print(f"- {name}: {len(rows)}건 {by}" + ("" if not problems else "\n  " + "\n  ".join(problems)))
+    targets = visual_targets(manifest_entries(args.docs), figures)
+    if args.pack or targets:
+        print(f"- 시각 요소 평가 대상: {len(targets)}쪽")
     return 0
 
 
 def cmd_retrieval(args) -> int:
     from harness.tracing import retrieval_trace
+    run_dir = _start_run(args)
     docs = load_manifest(args.docs)
     questions = [q for q in _questions(args, docs) if q.get("evidence") and q.get("doc_ids")]
-    run_dir = _run_dir(args)
     out = run_dir / f"exp02_retrieval__{_name(args)}.jsonl"
     done = _done(out, ("qid",))
     with _engine(args) as engine:
@@ -128,7 +155,10 @@ def cmd_retrieval(args) -> int:
                 continue
             trace = retrieval_trace(engine.workspace, [mapping[d] for d in question["doc_ids"]], question["question"],
                                     top_k=args.top_k)
-            append_jsonl(out, dict(qid=question["qid"], top_k=args.top_k, trace=trace))
+            row = dict(qid=question["qid"], top_k=args.top_k, trace=trace)
+            if args.pack:
+                row["doc_ids"] = question["doc_ids"]
+            append_jsonl(out, row)
             print(f"  [{number}/{len(questions)}] {question['qid']}", file=sys.stderr)
     print(out)
     return 0
@@ -136,9 +166,9 @@ def cmd_retrieval(args) -> int:
 
 def cmd_agent(args) -> int:
     from harness.arms import arm
+    run_dir = _start_run(args)
     docs = load_manifest(args.docs)
     questions = _questions(args, docs)
-    run_dir = _run_dir(args)
     out = run_dir / f"exp04_agent__{_name(args)}.jsonl"
     done = _done(out, ("qid", "repeat"))
     with _engine(args, need_model=True) as engine, arm(args.arm):
@@ -163,11 +193,11 @@ def cmd_agent(args) -> int:
 
 def cmd_claims(args) -> int:
     from harness.arms import arm
+    run_dir = _start_run(args)
     docs = load_manifest(args.docs)
     pairs = read_jsonl(args.claims)
     if args.only:
         pairs = [p for p in pairs if p["pid"] in set(args.only.split(","))]
-    run_dir = _run_dir(args)
     out = run_dir / f"exp03_claims__{_name(args)}.jsonl"
     done = _done(out, ("pid", "repeat"))
     with _engine(args, need_model=True) as engine, arm(args.arm):
@@ -179,7 +209,10 @@ def cmd_claims(args) -> int:
                 if (pair["pid"], repeat) in done:
                     continue
                 run = engine.ask(args.template.format(claim=pair["claim"]), [mapping[pair["doc"]]], top_k=args.top_k)
-                append_jsonl(out, dict(pid=pair["pid"], repeat=repeat, arm=args.arm, **run))
+                row = dict(pid=pair["pid"], repeat=repeat, arm=args.arm, **run)
+                if args.pack:
+                    row["doc"] = pair["doc"]
+                append_jsonl(out, row)
                 print(f"  r{repeat} [{number}/{len(pairs)}] {pair['pid']}", file=sys.stderr)
     print(out)
     return 0
@@ -191,30 +224,45 @@ def cmd_oracle(args) -> int:
 
     if args.provider != "local" or not args.model or args.base_url:
         sys.exit("Oracle evaluation requires a named local model on 127.0.0.1:11434.")
+    run_dir = _start_run(args)
     use_repo(Path(args.repo).resolve())
     docs = load_manifest(args.docs)
     wanted = set(args.only.split(",")) if args.only else None
     pairs = [p for p in read_jsonl(args.claims) if wanted is None or p["pid"] in wanted]
     if not pairs:
         sys.exit("No matching claim cases.")
-    run_dir = _run_dir(args)
     dest = run_dir / f"oracle__{_name(args)}.jsonl"
-    _meta(args, run_dir, "oracle", {"provider": args.provider, "model": args.model,
-                                    "input": "hash-pinned original PDF page text"})
+    extra = dict(provider=args.provider, model=args.model, input="hash-pinned original PDF page text")
+    if args.pack:
+        extra["doc_ids"] = sorted({p["doc"] for p in pairs})
+    _meta(args, run_dir, "oracle", extra)
     run_oracle(args, docs, pairs, dest, _done(dest, ("pid",)), append_jsonl)
     return 0
 
 
 def cmd_tables(args) -> int:
     from harness.tracing import engine_table_dump, pymupdf_dump
+    run_dir = _start_run(args)
     docs = load_manifest(args.docs)
-    wanted = sorted({row["doc"] for row in read_jsonl(args.cells)}) if Path(args.cells).exists() else sorted(docs)
-    run_dir = _run_dir(args)
+    figures = read_jsonl(args.figures) if Path(args.figures).exists() else []
+    targets = visual_targets(manifest_entries(args.docs), figures)
+    if args.pack or not Path(args.cells).exists():
+        wanted = sorted(docs)
+    else:
+        wanted = sorted({row["doc"] for row in read_jsonl(args.cells)} | {doc for doc, page in targets})
+    if args.pack and args.only:
+        selected = set(args.only.split(","))
+        wanted = [key for key in wanted if key in selected]
+    if args.pack and not wanted:
+        sys.exit("팩의 PDF가 없습니다. docs.json의 file 경로를 확인하세요.")
     out = run_dir / f"exp01_tables__{_name(args)}.jsonl"
     if out.exists():
         out.unlink()
     if args.arm == "b1":
-        _meta(args, run_dir, "exp01_tables", dict(method="pymupdf.find_tables"))
+        extra = dict(method="pymupdf.find_tables")
+        if args.pack:
+            extra["doc_ids"] = wanted
+        _meta(args, run_dir, "exp01_tables", extra)
         for key in wanted:
             append_jsonl(out, dict(doc=key, **pymupdf_dump(docs[key]["path"], tables=True)))
     else:
@@ -223,7 +271,12 @@ def cmd_tables(args) -> int:
             mapping = engine.ensure_documents({k: docs[k] for k in wanted})
             _meta(args, run_dir, "exp01_tables", dict(extractor=engine.settings.pdf_extractor, documents=mapping))
             for key in wanted:
-                dump = engine_table_dump(engine.demo(mapping[key]))
+                demo = engine.demo(mapping[key])
+                dump = engine_table_dump(demo)
+                if args.pack or targets:
+                    dump["visual_blocks"] = visual_blocks(demo)
+                    dump["result_pages"] = sorted({block["pdf_page"] for block in getattr(demo, "blocks", {}).values()
+                                                   if block.get("pdf_page")})
                 if args.arm == "b0":  # 평문 기준선: 셀 없음, 쪽 텍스트는 PyMuPDF 원문 그대로
                     dump = dict(dump, cells=[], page_text=pymupdf_dump(docs[key]["path"], tables=False)["page_text"])
                 append_jsonl(out, dict(doc=key, **dump))
@@ -257,12 +310,9 @@ def cmd_import_rubric(args) -> int:
 
 
 def parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = EvalParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--repo", default=str(REPO_DIR), help="평가할 엔진 체크아웃(기본: 이 저장소). 12-10 이전 정책은 그 커밋의 worktree")
-    p.add_argument("--docs", default=str(EVAL_DIR / "docs.json"))
-    p.add_argument("--questions", default=str(EVAL_DIR / "labels" / "questions.jsonl"))
-    p.add_argument("--claims", default=str(EVAL_DIR / "labels" / "claims.jsonl"))
-    p.add_argument("--cells", default=str(EVAL_DIR / "labels" / "table_cells.jsonl"))
+    p.add_inputs()
     p.add_argument("--library", help="자료함 폴더(기본: eval/.library/<추출기>). 추출 결과를 실행 사이에 재사용")
     p.add_argument("--extractor", choices=("pymupdf", "auto", "vlm", "table-figure"),
                    help="PDF 추출기(기본: REPORTANCHOR_PDF_EXTRACTOR 또는 auto)")
@@ -285,7 +335,7 @@ def parser() -> argparse.ArgumentParser:
     oracle = sub.add_parser("oracle", help="paired N-03 evaluation with fixed PDF evidence")
     oracle.add_argument("--arm", choices=("full", "no-n03"), required=True)
     oracle.set_defaults(func=cmd_oracle)
-    t = sub.add_parser("tables", help="실험 01: 표 셀 덤프")
+    t = sub.add_parser("tables", help="실험 01: 표 셀과 시각 요소 저장")
     t.add_argument("--arm", choices=("b0", "b1", "ours"), required=True)
     t.set_defaults(func=cmd_tables)
     for name, func, help_text in (("agent", cmd_agent, "실험 04(+03 실제 답변 층): 전체 앱 경로 실행"),
@@ -296,6 +346,8 @@ def parser() -> argparse.ArgumentParser:
         if name == "claims":
             s.add_argument("--template", default="다음 주장이 원문과 맞는지 검증해 줘: \"{claim}\"")
         s.set_defaults(func=func)
+    for command in sub.choices.values():
+        command.add_inputs(subcommand=True)
     return p
 
 

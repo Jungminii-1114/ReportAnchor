@@ -1,0 +1,153 @@
+{
+  "U2": {
+    "file": "pdfs/H2_pipc_data_breach_response_2024.pdf",
+    "split": "heldout",
+    "title": "개인정보 유출 등 사고 대응 매뉴얼",
+    "sha256": "014ed4881c7fab5291948f31036ad0f6552e7175b8761cb9bf4c99feec560177",
+    "source_url": "https://pipc.go.kr/np/cop/bbs/selectBoardArticle.do?bbsId=BS217&mCode=D010030000&nttId=10123",
+    "url": "https://pipc.go.kr/np/cmm/fms/FileDown.do?atchFileId=FILE_000000000557387&fileSn=1",
+    "org": "개인정보보호위원회",
+    "domain": "개인정보보호·유출 사고 대응",
+    "category": "1, 2",
+    "year": 2024,
+    "language": "ko",
+    "bytes": 3350129,
+    "pages": 48,
+    "scan_pages": [
+      48
+    ],
+    "image_count": 24,
+    "vector_drawing_pages": [
+      3,
+      5,
+      7,
+      14,
+      15,
+      16,
+      19,
+      20,
+      22,
+      24,
+      39,
+      45,
+      46
+    ],
+    "visual_type_pages": {
+      "procedure_diagram": [
+        5
+      ],
+      "flowchart": [
+        16
+      ]
+    },
+    "use": "public-source, local inference only"
+  },
+  "U3": {
+    "file": "pdfs/H3_kisa_ot_zerotrust_2025.pdf",
+    "split": "heldout",
+    "title": "OT 환경의 제로트러스트 적용 안내서",
+    "sha256": "79f433b62b2bb263ce86334d706f47a6693dad8bf99dba81265481ec06e61f3a",
+    "source_url": "https://www.kisa.or.kr/2060204/form?postSeq=20&page=1",
+    "url": "https://www.kisa.or.kr/post/fileDownload?menuSeq=2060204&postSeq=20&attachSeq=1&lang_type=KO",
+    "org": "한국인터넷진흥원",
+    "domain": "운영기술·산업제어시스템 보안",
+    "category": "2",
+    "year": 2025,
+    "language": "ko",
+    "bytes": 7795004,
+    "pages": 67,
+    "scan_pages": [
+      6,
+      7
+    ],
+    "image_count": 152,
+    "vector_drawing_pages": [
+      1,
+      2,
+      67
+    ],
+    "visual_type_pages": {
+      "architecture": [
+        53
+      ],
+      "flowchart": [
+        55
+      ]
+    },
+    "use": "public-source, local inference only"
+  },
+  "U7": {
+    "file": "pdfs/H7_coseik_bim_fea_2026.pdf",
+    "split": "heldout",
+    "title": "거대언어모델을 활용한 BIM-유한요소해석 자동화 파이프라인",
+    "sha256": "54540dfb96badd5a2153b070e2dca4ae7ba2590ef16f2261d52960316b4ca124",
+    "source_url": "https://koreascience.kr/article/JAKO202615361352162.page",
+    "url": "https://koreascience.kr/article/JAKO202615361352162.pdf",
+    "org": "한국전산구조공학회",
+    "domain": "전산구조공학·BIM·유한요소해석",
+    "category": "5",
+    "year": 2026,
+    "language": "ko+en",
+    "bytes": 1097885,
+    "pages": 8,
+    "scan_pages": [],
+    "image_count": 16,
+    "vector_drawing_pages": [
+      1,
+      8
+    ],
+    "visual_type_pages": {
+      "workflow": [
+        3
+      ],
+      "table": [
+        6
+      ],
+      "chart": [
+        6
+      ]
+    },
+    "use": "public-source, local inference only"
+  },
+  "U8": {
+    "file": "pdfs/H8_jkns_1990_sciatic_nerve.pdf",
+    "split": "heldout",
+    "title": "흰쥐의 좌골신경 절단이 척수신경절의 Somatostatin 및 Substance P 세포에 미치는 영향",
+    "sha256": "47e8c07d89e5dde5179635f2db63742296bfa48bda56f9d9fb3c757cf93a2dbf",
+    "source_url": "https://www.jkns.or.kr/journal/view.php?number=5424",
+    "url": "https://www.jkns.or.kr/upload/pdf/J%20Korean%20Neurosurg%20Soc%2019(1)%2021,%201990.pdf",
+    "org": "대한신경외과학회",
+    "domain": "신경외과·신경해부학",
+    "category": "6",
+    "year": 1990,
+    "language": "ko+en",
+    "bytes": 1290578,
+    "pages": 10,
+    "scan_pages": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10
+    ],
+    "image_count": 10,
+    "vector_drawing_pages": [],
+    "visual_type_pages": {
+      "table": [
+        4
+      ],
+      "chart": [
+        4
+      ],
+      "figure": [
+        4
+      ]
+    },
+    "use": "public-source, local inference only"
+  }
+}

@@ -11,7 +11,8 @@
 
 | 경로 | 내용 | 커밋 |
 |---|---|---|
-| `docs.json` | 평가 문서 6개(D1~D5 개발, D6 검증. held-out 문서는 아직 없다)와 PDF 해시 | O |
+| `docs.json` | 기본 평가 문서 6개(D1-D5 개발, D6 검증)와 PDF 해시 | O |
+| `packs/<이름>/` | 문서별 공개 주소와 해시, 평가에 사용할 라벨(선택) | PDF 제외 |
 | `pdfs/` | 평가 PDF | X |
 | `labels/questions.jsonl` | 업무 질문 라벨(실험 02·04). 형식은 `questions.example.jsonl` | O, **실행 전에** |
 | `labels/claims.jsonl` | 통제된 주장 쌍(실험 03). 형식은 `claims.example.jsonl` | O, 실행 전에 |
@@ -32,6 +33,51 @@ python eval/run_eval.py import-rubric
 
 라벨은 시스템을 돌리기 전에 커밋한다. 실행 뒤 라벨이 바뀌면 `score.py`가 보고서에 경고를 남긴다.
 표현 바꾸기 질문은 `rag/retrieval/query_expansion.py`의 동의어 사전을 보지 않고 쓴다.
+
+## 문서 팩으로 교체하기
+
+`--pack`을 생략하면 기존 `eval/docs.json`과 `eval/labels/`를 쓴다.
+[diverse_h1_h6](packs/diverse_h1_h6/README.md)는 질문·주장·표 셀이 있는 6종이고,
+[heldout_u2_u8](packs/heldout_u2_u8/README.md)는 라벨 없이 시각 요소와 스캔 쪽을 확인하는 4종이다.
+
+1. 새 폴더에 `docs.json`을 만든다. 문서 키마다 `file`(목록 파일 기준 상대 경로), `split`, `url`, `sha256`을 적는다. 게시물 주소가 있으면 `source_url`에도 적는다. PDF는 로컬 `pdfs/`에만 둔다.
+2. 필요한 파일만 `labels/`에 둔다. `questions.jsonl`, `claims.jsonl`, `table_cells.jsonl`, `figures.jsonl`의 문서 키를 새 목록과 맞춘다. 빠진 라벨은 기본 팩에서 가져오지 않는다.
+3. 아래처럼 실행과 채점에 같은 팩을 지정한다. 두 스크립트 모두 `--docs`, `--questions`, `--claims`, `--cells`, `--figures`를 주면 해당 경로만 바꾼다. 실행기에서 `--extractor`와 `--run-id`는 명령 앞에 둔다.
+
+```bash
+python eval/run_eval.py --pack eval/packs/diverse_h1_h6 check
+python eval/run_eval.py --pack eval/packs/diverse_h1_h6 --extractor pymupdf --run-id h tables --arm ours
+python eval/run_eval.py --pack eval/packs/diverse_h1_h6 --extractor pymupdf --run-id h retrieval
+python eval/score.py all eval/runs/h --pack eval/packs/diverse_h1_h6
+```
+
+같은 팩의 `tables --arm ours`, `retrieval`, `agent`, `claims`에 같은 `--extractor`와 `--run-id`를 쓴다.
+`--library`를 지정했다면 그 경로도 맞춘다. 자료함 `eval/.library/<추출기>/`에 SHA-256이 같은 PDF가 있으면 다시 추출하지 않는다.
+추출기나 문서 구성이 바뀌면 새 실행 폴더를 쓴다. `--run-id`를 생략하면 날짜와 커밋 뒤에 팩 이름을 붙인다.
+`pymupdf`는 평문 기준선이다. 표와 그림을 추출한 자료함을 평가할 때는 해당 자료함의 추출기를 지정한다.
+
+첫 실행 때 `pack_identity.json`에 팩 이름과 경로, 전체 문서 키와 문서별 SHA-256을 저장한다.
+팩으로 실행한 결과는 이어서 실행하거나 채점할 때도 같은 `--pack`과 `--docs`를 사용한다. 팩이나 문서 키, 해시가 다르면 결과를 쓰기 전에 멈춘다.
+팩 없이 실행한 경우 문서 목록은 참고용이다. 채점할 때 `--docs`를 생략할 수 있고, 기록 파일이 없는 이전 실행도 경고 후 처리한다.
+팩의 일부 문서만 확인하려면 `--only U2`처럼 문서 키를 지정한다. `tables`는 같은 비교군의 덤프를 교체하므로 일부만 실행할 때는 별도 실행 이름을 쓴다.
+
+### 시각 요소와 통합 채점
+
+`docs.json`의 문서 항목에 `"visual_type_pages": {"chart": [2], "workflow": [5]}, "scan_pages": [6]`처럼
+PDF 첫 쪽을 1로 세어 적는다. 키워드와 개체명까지 확인하려면 `labels/figures.jsonl`에 한 줄씩 추가한다.
+
+```json
+{"doc":"A","page":2,"visual_type":"chart","keywords":[["증가율","증감률"],"2025"],"entities":["서울"]}
+```
+
+`tables --arm ours`는 표 셀과 함께 자료함의 그림 관찰값·설명, 표, 영역, OCR 텍스트를 저장한다.
+`score.py figures`는 시각 요소만, `score.py tables`는 표와 시각 요소를, `score.py all`은 여기에 검색·주장 검증·답변·인용 결과까지 모아 채점한다.
+채점에는 실행 폴더의 기록 파일과 JSONL, 팩만 필요하다. PDF를 열거나 모델을 호출하지 않는다.
+
+- `doc_ids`에는 실행 폴더에 결과가 있는 문서만 표시한다. 팩 채점에서 문서나 쪽의 결과가 없으면 `missing_doc_ids`, `missing_pages`에 기록하고 채점 대상(`n`)과 실패율 계산에서 뺀다. `missing_count`는 표에서는 누락된 정답 셀 수, 시각 요소에서는 누락된 쪽 수다. 팩 없이 표를 채점할 때는 기존 방식대로 문서 결과가 있으면 누락된 쪽의 셀도 분모에 넣는다.
+- 결과가 있는 쪽에서만 `failure_count`를 센다. 표에서는 정답 값을 찾지 못한 셀 수다. 시각 요소에서는 비어 있지 않은 구조화 블록이 하나도 없는 쪽 수다. 일반 본문과 빈 그림 표시는 블록으로 세지 않는다. 같은 문서의 같은 쪽은 한 번만 센다. 블록이 있는 쪽의 비율은 `block_coverage`, 없는 쪽의 비율은 `failure_rate`다. `failed_pages`에는 실패한 쪽을 기록한다. `by_type`은 유형별로 같은 기준을 적용한다.
+- `keyword_coverage`와 `entity_coverage`는 해당 쪽에서 찾은 용어 묶음의 비율이다. 안쪽 배열은 하나만 맞아도 된다. 라벨이 없으면 두 값은 `null`이다. 블록 생성률만으로 내용의 정확도를 판단할 수 없다.
+- 팩을 쓰면 보고서와 `scores.json`, `summary.json`에 `pack_name`, `pack_dir`(저장소 상대 경로 또는 외부 폴더 이름), `doc_ids`를 남긴다. `all`은 결과가 있는 항목만 `tables`, `figures`, `retrieval`, `verification`, `agent`에 담는다. 개별 채점은 그 항목으로 JSON을 다시 쓰므로 통합 결과는 마지막에 `all`로 만든다.
 
 ## 실행
 
@@ -127,7 +173,7 @@ python eval/release_report.py
 python eval/release_figures.py
 ```
 
-- PDF는 `docs.json`의 공개 링크에서 확보하고 같은 해시를 확인한다. D2~D5는 이번 실험 범위 밖으로, 파일을 임의로 대체하지 않는다. 행정안전부 PDF는 D6이다.
+- PDF는 `docs.json`의 공개 링크에서 확보하고 같은 해시를 확인한다. D2-D5는 이번 실험 범위 밖으로, 파일을 임의로 대체하지 않는다. 행정안전부 PDF는 D6이다.
 - 그림에만 `matplotlib`이 필요하며 제품 의존성에는 추가하지 않는다. 모의 실행은 별도 `smoke` 폴더에 남긴다.
 - Docling 추출기 실측은 다음 명령의 형식을 따른다. Docling 사용 실패로 `pymupdf`로 돌아간 산출물은 구조 비교의 성공으로 계산하지 않는다.
 
