@@ -180,6 +180,35 @@ def chunk_bboxes(demo: Any, chunk: dict[str, Any], page: int,
     return list(boxes.values())
 
 
+def _table_context(context: Any) -> dict[str, Any]:
+    """청크에 포함된 셀의 표 머리글만 원문 순서로 모은다."""
+    if not isinstance(context, dict):
+        return {}
+
+    result = {}
+    for key, value in (("table_title", context.get("title") or context.get("table_title")),
+                       ("unit", context.get("unit"))):
+        if isinstance(value, str) and value.strip():
+            result[key] = value.strip()
+
+    cells = context.get("cells")
+    for axis in ("row", "column"):
+        key = f"{axis}_headers"
+        headers = context.get(key)
+        labels = list(headers) if isinstance(headers, list) else []
+        if isinstance(cells, list):
+            for cell in cells:
+                if not isinstance(cell, dict):
+                    continue
+                path = cell.get(f"display_{axis}_header_path") or cell.get(f"{axis}_header_path")
+                if isinstance(path, list):
+                    labels.extend(path)
+        distinct = dict.fromkeys(label.strip() for label in labels if isinstance(label, str) and label.strip())
+        if distinct:
+            result[key] = list(distinct)
+    return result
+
+
 def chunk_detail(demo: Any, chunk: dict[str, Any], document_id: str) -> dict[str, Any]:
     """프론트 `ChunkDetail`: 청크 원문과 블록 위치."""
     if is_search_only_chunk(chunk, demo.blocks):
@@ -191,9 +220,12 @@ def chunk_detail(demo: Any, chunk: dict[str, Any], document_id: str) -> dict[str
         locator = demo.blocks[span["block_id"]]["source_locator"]
         refs.append({"block_id": span["block_id"], "page": span["pdf_page"], "start_offset": span["start_char"],
                      "end_offset": span["end_char"], "bbox": locator.get("bbox")})
-    return {"chunk_id": chunk["chunk_id"], "document_id": document_id, "document_version": demo.version,
-            "pages": chunk["pdf_pages"], "context_text": chunk["text"], "source_refs": refs,
-            "expanded_source_refs": []}
+    detail = {"chunk_id": chunk["chunk_id"], "document_id": document_id, "document_version": demo.version,
+              "pages": chunk["pdf_pages"], "context_text": chunk["text"], "source_refs": refs,
+              "expanded_source_refs": []}
+    if context := _table_context(chunk.get("table_context")):
+        detail["table_context"] = context
+    return detail
 
 
 def page_text(demo: Any, page: int) -> str:
