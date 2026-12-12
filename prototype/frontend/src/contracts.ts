@@ -201,6 +201,7 @@ export interface FinalReview {
   thread_status: ThreadStatus;
   status_label: string;
   summary_text: string | null;
+  answer_text?: string | null;
   evidence_incomplete: boolean;
   evidence_notice?: string | null;
   elapsed_ms: number;
@@ -221,6 +222,7 @@ export interface QueryRequest {
   mode: QueryMode;
   top_k: EvidenceLimit;
   request_ref: string;
+  session_id?: string;
   previous_job_id?: string;
   conversation_history?: Array<{ question: string; answer: string; route?: string }>;
   comparison_context?: { turn: number; records: ComparisonMemory[]; choice?: string; baseline_year?: number | null };
@@ -228,12 +230,109 @@ export interface QueryRequest {
 
 export interface JobAccepted { job_id: string }
 
+export interface QueryAccepted extends JobAccepted {
+  session_id?: string;
+  turn_id?: string;
+}
+
+export interface Session {
+  session_id: string;
+  title: string | null;
+  active_document_ids: string[];
+  context_limit_tokens: number;
+  buffer_ratio: number;
+  status: 'active' | 'archived';
+  metadata: Record<string, unknown> | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateSessionRequest { title?: string; document_ids?: string[] }
+export interface UpdateSessionRequest { title?: string; status?: Session['status'] }
+
+export interface SessionTurn {
+  turn_id: string;
+  session_id: string;
+  seq: number;
+  request_ref: string | null;
+  job_id: string | null;
+  question: string;
+  answer_text: string | null;
+  route: string | null;
+  mode: QueryMode;
+  document_scope: Array<{
+    document_id: string; document_version?: string | null; version?: string | null; title?: string | null;
+  }> | null;
+  final_review: FinalReview | null;
+  comparison_memory: ComparisonMemory | null;
+  evidence_report: EvidenceAudit | null;
+  token_estimate: number;
+  status: string;
+  error_message: string | null;
+  notice: string | null;
+  created_at: string;
+  finished_at: string | null;
+}
+
+export interface SessionBudget {
+  active_tokens: number;
+  threshold_tokens: number;
+  context_limit_tokens: number;
+  buffer_ratio: number;
+  needs_compaction: boolean;
+}
+
+export type HandoffKey = 'active_documents' | 'resolved_entities' | 'completed_topics' |
+  'open_questions' | 'user_constraints' | 'comparison_anchors';
+
+export interface SessionCompaction {
+  compaction_id: string;
+  session_id: string;
+  through_seq: number;
+  trigger_reason: 'auto_threshold' | 'auto_window' | 'manual';
+  context_limit_tokens: number;
+  buffer_ratio: number;
+  threshold_tokens: number;
+  tokens_before: number;
+  tokens_after: number;
+  summary_text: string;
+  handoff_items: Record<HandoffKey, unknown[]>;
+  model_used: string | null;
+  created_at: string;
+}
+
+export interface WorkflowCheckpoint {
+  checkpoint_id: string;
+  job_id: string;
+  session_id: string | null;
+  request_ref: string | null;
+  workflow_name: string;
+  step_name: string;
+  step_index: number;
+  status: string;
+  state: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface SessionDetails {
+  session: Session;
+  turns: SessionTurn[];
+  compaction: SessionCompaction | null;
+  compaction_count: number;
+  budget: SessionBudget;
+  checkpoint_count: number;
+  checkpoints?: WorkflowCheckpoint[];
+}
+
+export interface CompactSessionResult { compaction: SessionCompaction; budget: SessionBudget }
+
 export interface Job<T> {
   job_id: string;
   kind: 'upload' | 'query';
-  status: 'queued' | 'running' | 'completed' | 'error' | 'failed' | 'cancelled';
+  status: 'queued' | 'running' | 'completed' | 'error' | 'failed' | 'cancelled' | 'interrupted';
   stage?: string;
   progress?: number | null;
+  answer_text?: string | null;
   result?: T | null;
   error?: string | null;
 }

@@ -1,35 +1,34 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { FileText, FolderOpen, MessageSquare, X } from 'lucide-react';
-import { api, apiErrorText, isAbort, pollJob } from './api';
+import { api, apiErrorText, isAbort, isApiStatus, pollJob } from './api';
 import type { UploadResult } from './api';
-import { maxDocumentScope, threadLabels } from './contracts';
-import type { AnswerChoice, DocumentItem, EvidenceLimit, FinalReview, ModelConfig, QueryMode, QueryRequest, SourceReference } from './contracts';
+import { maxDocumentScope } from './contracts';
+import type {
+  AnswerChoice, DocumentItem, EvidenceLimit, ModelConfig, QueryMode, QueryRequest,
+  SourceReference,
+} from './contracts';
+import { buildConversationExport, reviewText } from './conversationExport';
 import { IconButton } from './Controls';
 import { Explorer } from './Explorer';
 import { Reader } from './Reader';
 import type { ReaderLocation } from './Reader';
 import { ReviewPanel } from './ReviewPanel';
 import type { Turn, UploadProgress } from './ReviewPanel';
-import { ModelDialog, RenameDialog, RestoreDialog } from './WorkspaceDialogs';
+import {
+  createSession, deleteSavedSession, documentScopeKey, openSession, pollQuery, rememberSession,
+  restoreTurn, resumeSessionTurn, reviewMatches,
+} from './sessionRestore';
+import { CompactionDialog, ModelDialog, RenameDialog, RestoreDialog } from './WorkspaceDialogs';
+import type { CompactionDialogContent } from './WorkspaceDialogs';
 
 type Pane = 'explorer' | 'reader' | 'review';
-type WorkspaceDialog = { kind: 'settings' | 'restore' } | { kind: 'rename'; item: DocumentItem };
+type WorkspaceDialog = { kind: 'settings' | 'restore' } | { kind: 'rename'; item: DocumentItem } |
+  { kind: 'compaction'; content: CompactionDialogContent };
 
 const pdfWideStorageKey = 'reportanchor.pdfWide';
 const evidenceAuditStorageKey = 'reportanchor.showEvidenceAudit';
 const stoppedNotice = '답변 대기를 중단했습니다. 질문을 다시 보내 이어갈 수 있습니다.';
 const scopeChangedNotice = '문서 선택이 바뀌어 이전 질문의 답변을 표시하지 않았습니다. 다시 질문해 주세요.';
-
-function reviewText(review: FinalReview) {
-  return review.answer?.blocks.map((block) => {
-    if (block.type === 'checklist') return [block.summary, ...block.items.map((item) => item.label)].join('\n');
-    if (block.type === 'claim_verdicts') return block.items.map((item) => `${item.statement} (${item.verdict})`).join('\n');
-    if (block.type === 'document_summary') return [block.title, ...block.sections.flatMap((section) =>
-      [section.heading, ...section.passages.map((passage) => passage.text)])].join('\n');
-    const segments = block.type === 'paragraph' ? block.segments : block.sentence;
-    return segments.map((segment) => segment.text.trim()).filter(Boolean).join(' ');
-  }).filter((text) => text.trim()).join('\n\n') || review.summary_text || '';
-}
 
 function conversationHistory(turns: Turn[], scopeKey: string): NonNullable<QueryRequest['conversation_history']> {
   // 현재 문서 범위와 같은 범위에서 완료된 턴만 문맥으로 보낸다(다른 문서의 답변이 섞이지 않게).
@@ -45,33 +44,15 @@ function conversationHistory(turns: Turn[], scopeKey: string): NonNullable<Query
 
 function comparisonRecords(turns: Turn[]) {
   // The engine checks the document ID and version of each record against the active scope.
-  return turns.flatMap(({ review }) => review?.comparison_memory ? [review.comparison_memory] : []).slice(-24);
+  return turns.flatMap(({ review, comparisonMemory }) => {
+    const record = review?.comparison_memory ?? comparisonMemory;
+    return record ? [record] : [];
+  }).slice(-24);
 }
 
 function exportConversation(turns: Turn[]) {
   const exportedAt = new Date().toISOString();
-  const data = {
-    schema_version: 'reportanchor.conversation.v1',
-    exported_at: exportedAt,
-    turns: turns.map((turn) => {
-      const { question, ...request } = turn.request;
-      return {
-        submitted_at: turn.submittedAt,
-        finished_at: turn.finishedAt ?? null,
-        request: { ...request, query: question },
-        documents: turn.documentScope.map((doc) => ({ id: doc.document_id, title: doc.title, version: doc.document_version ?? null })),
-        model: turn.review?.model ?? null,
-        route: turn.review?.route ?? (turn.review?.mode === 'search' ? 'search' : null),
-        job_id: turn.jobId ?? null,
-        last_stage: turn.stage ?? null,
-        status: turn.error || turn.review?.thread_status === 'error' ? 'error' : turn.notice ? 'interrupted' : 'received',
-        answer_text: turn.review ? reviewText(turn.review) : null,
-        result: turn.review ?? null,
-        error: turn.error ?? turn.review?.error_message ?? null,
-        notice: turn.notice ?? null,
-      };
-    }),
-  };
+  const data = buildConversationExport(turns, exportedAt);
   const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
   const anchor = window.document.createElement('a');
   anchor.href = url;
@@ -80,12 +61,6 @@ function exportConversation(turns: Turn[]) {
   anchor.click();
   anchor.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-function reviewMatches(review: FinalReview | null | undefined, requestRef: string, mode: QueryMode): review is FinalReview {
-  return Boolean(review && review.request_ref === requestRef && review.mode === mode &&
-    Object.hasOwn(threadLabels, review.thread_status) &&
-    Array.isArray(review.verified_claims) && Array.isArray(review.unconfirmed_items) && Array.isArray(review.sources));
 }
 
 export default function App() {
@@ -107,6 +82,10 @@ export default function App() {
   const [mode, setMode] = useState<QueryMode>('qa');
   const [limit, setLimit] = useState<EvidenceLimit>(3);
   const [turns, setTurns] = useState<Turn[]>([]);
+  const [sessionId, setSessionId] = useState<string>();
+  const [sessionApiMissing, setSessionApiMissing] = useState(false);
+  const [sessionRestoreFailed, setSessionRestoreFailed] = useState(false);
+  const [sessionBusy, setSessionBusy] = useState(false);
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [upload, setUpload] = useState<UploadProgress | null>(null);
   const [notice, setNotice] = useState('');
@@ -114,13 +93,19 @@ export default function App() {
   const fileInput = useRef<HTMLInputElement>(null);
   const uploadRequest = useRef<AbortController | null>(null);
   const queryRequest = useRef<AbortController | null>(null);
+  const sessionRequest = useRef<AbortController | null>(null);
+  const restoredJobs = useRef<AbortController | null>(null);
   const lastPages = useRef(new Map<string, number>());
   const rememberPage = useCallback((id: string, page: number) => { lastPages.current.set(id, page); }, []);
   const document = documents.find((item) => item.document_id === location?.documentId);
   const scope = documents.filter((item) => item.active && selected.has(item.document_id));
-  const scopeKey = JSON.stringify(scope.map((item) =>
-    [item.document_id, item.document_version ?? null] as const).sort(([left], [right]) => left.localeCompare(right)));
+  const scopeKey = documentScopeKey(scope);
   const currentScopeKey = useRef(scopeKey);
+  const restoredPending = turns.some((turn) => turn.pending);
+  const showRestoreRetry = sessionRestoreFailed && connection === 'ready';
+  const updateTurn = useCallback((id: string, result: Partial<Turn>) => {
+    setTurns((current) => current.map((turn) => turn.id === id ? { ...turn, ...result } : turn));
+  }, []);
 
   useLayoutEffect(() => { currentScopeKey.current = scopeKey; }, [scopeKey]);
 
@@ -134,23 +119,51 @@ export default function App() {
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    Promise.all([api.health(signal), api.documents(signal)]).then(([, response]) => {
+    Promise.all([api.health(signal), api.documents(signal)]).then(async ([, response]) => {
       if (signal.aborted) return;
       const active = response.documents.filter((item) => item.active);
+      const initialScope = active.length > maxDocumentScope ? active.slice(0, 1) : active;
+      let selectedIds = initialScope.map((item) => item.document_id);
+      try {
+        const restored = await openSession(selectedIds, signal);
+        if (signal.aborted) return;
+        setSessionId(restored?.session.session_id);
+        setSessionApiMissing(restored === null);
+        setSessionRestoreFailed(false);
+        if (restored) {
+          const orderedTurns = [...restored.turns].sort((left, right) => left.seq - right.seq);
+          setTurns(orderedTurns.map(restoreTurn));
+          restoredJobs.current = controller;
+          for (const turn of orderedTurns) {
+            void resumeSessionTurn(turn, signal, (result) => updateTurn(turn.turn_id, result));
+          }
+          const lastScope = orderedTurns.at(-1)?.document_scope;
+          selectedIds = lastScope?.map((doc) => doc.document_id) ?? restored.session.active_document_ids;
+        }
+      } catch {
+        if (signal.aborted) return;
+        setSessionRestoreFailed(true);
+      }
       setDocuments(response.documents);
       setModel(response.model);
-      const initialScope = active.length > maxDocumentScope ? active.slice(0, 1) : active;
-      setSelected(new Set(initialScope.map((item) => item.document_id)));
-      setLocation(active[0] ? { documentId: active[0].document_id, page: 1 } : null);
+      const activeIds = new Set(active.map((item) => item.document_id));
+      setSelected(new Set(selectedIds.filter((id) => activeIds.has(id))));
+      setLocation((current) => current ?? (active[0] ? { documentId: active[0].document_id, page: 1 } : null));
       setConnection('ready');
     }).catch(() => { if (!signal.aborted) setConnection('failed'); });
     return () => controller.abort();
-  }, [connectionAttempt]);
+  }, [connectionAttempt, updateTurn]);
 
   useEffect(() => () => {
     uploadRequest.current?.abort();
     queryRequest.current?.abort();
+    sessionRequest.current?.abort();
   }, []);
+
+  function retryConnection() {
+    setConnection('loading');
+    setConnectionAttempt((attempt) => attempt + 1);
+  }
 
   function navigate(next: ReaderLocation) {
     lastPages.current.set(next.documentId, next.page);
@@ -226,7 +239,7 @@ export default function App() {
         setUpload(position);
         try {
           const { job_id } = await api.upload(file, signal);
-          const result = await pollJob<UploadResult>(job_id, signal, (job) => {
+          const { result } = await pollJob<UploadResult>(job_id, signal, (job) => {
             if (typeof job.progress === 'number' && Number.isFinite(job.progress)) {
               setUpload({ ...position, progress: Math.min(100, Math.max(0, job.progress)) });
             }
@@ -261,13 +274,10 @@ export default function App() {
     }
   }
 
-  function updateTurn(id: string, result: Partial<Turn>) {
-    setTurns((current) => current.map((turn) => turn.id === id ? { ...turn, ...result } : turn));
-  }
-
   function submit(question: string, choice?: AnswerChoice) {
     const queryMode: QueryMode = choice ? 'qa' : mode;  // 후보 칩은 항상 질의·검증으로 다시 묻는다
-    if ((queryMode === 'search' && !scope.length) || scope.length > maxDocumentScope || connection !== 'ready' || queryRequest.current) return false;
+    if ((queryMode === 'search' && !scope.length) || scope.length > maxDocumentScope || connection !== 'ready' ||
+      sessionRestoreFailed || restoredPending || queryRequest.current || sessionRequest.current) return false;
     const controller = new AbortController();
     const { signal } = controller;
     queryRequest.current = controller;
@@ -277,7 +287,7 @@ export default function App() {
       && turn.review?.evidence_audit && !turn.review.audit_of);
     const requestSnapshot = {
       question, document_ids: scope.map((item) => item.document_id), mode: queryMode, top_k: limit,
-      request_ref: id, previous_job_id: previous?.jobId,
+      request_ref: id, previous_job_id: previous?.jobId, session_id: sessionId,
     };
     setTurns((current) => [...current, {
       id, question, mode: queryMode, scopeKey: requestScopeKey, choiceLabel: choice?.label,
@@ -295,22 +305,22 @@ export default function App() {
     };
 
     let stage: string | undefined;
-    api.query(request, signal).then(({ job_id }) => {
-      if (!signal.aborted) updateTurn(id, { jobId: job_id });
-      return pollJob<FinalReview>(job_id, signal, (job) => {
+    api.query(request, signal).then((accepted) => {
+      if (!signal.aborted) updateTurn(id, { jobId: accepted.job_id });
+      return pollQuery({ ...accepted, session_id: accepted.session_id ?? sessionId }, signal, (job) => {
         if (!signal.aborted && job.stage && job.stage !== stage) {
           stage = job.stage;
           updateTurn(id, { stage });
         }
       });
-    }).then((review) => {
+    }).then(({ review, answerText }) => {
       if (signal.aborted) return;
       if (currentScopeKey.current !== requestScopeKey) {
         updateTurn(id, { notice: scopeChangedNotice });
         return;
       }
       if (!reviewMatches(review, id, queryMode)) throw new Error('Invalid review');
-      updateTurn(id, { review });
+      updateTurn(id, { review, answerText });
     }).catch((error: unknown) => {
       if (queryRequest.current !== controller) return;
       if (signal.aborted || isAbort(error)) updateTurn(id, { notice: stoppedNotice });
@@ -334,11 +344,84 @@ export default function App() {
     setPendingId(null);
   }
 
-  function newQuestion() {
+  function clearConversation() {
     queryRequest.current?.abort();
     queryRequest.current = null;
+    restoredJobs.current?.abort();
+    restoredJobs.current = null;
     setPendingId(null);
     setTurns([]);
+    setNotice('');
+  }
+
+  async function startConversation(action: 'new' | 'delete') {
+    if (connection !== 'ready' || sessionRestoreFailed || sessionRequest.current) return false;
+    if (action === 'delete' && (!sessionId || !turns.length || queryRequest.current || restoredPending)) return false;
+    if (sessionApiMissing) {
+      clearConversation();
+      return true;
+    }
+
+    const controller = new AbortController();
+    const { signal } = controller;
+    sessionRequest.current = controller;
+    setSessionBusy(true);
+    let deleted = false;
+    try {
+      if (action === 'delete' && sessionId) {
+        await deleteSavedSession(sessionId, signal);
+        if (signal.aborted) return false;
+        deleted = true;
+        setSessionId(undefined);
+        clearConversation();
+      }
+      const session = await createSession(scope.map((item) => item.document_id), signal);
+      if (signal.aborted) return false;
+      setSessionId(session?.session_id);
+      setSessionApiMissing(session === null);
+      rememberSession(session?.session_id ?? null);
+      if (!deleted) clearConversation();
+      return true;
+    } catch (error) {
+      if (signal.aborted) return false;
+      if (deleted) {
+        setSessionRestoreFailed(true);
+      } else if (action === 'delete') {
+        setNotice(isApiStatus(error, 409) ? '아직 질문을 처리하고 있습니다. 잠시 후 다시 시도해 주세요.'
+          : apiErrorText(error, '대화를 삭제하지 못했습니다. 다시 시도해 주세요.'));
+      } else {
+        setNotice(apiErrorText(error, '새 대화를 열지 못했습니다. 다시 시도해 주세요.'));
+      }
+      return deleted;
+    } finally {
+      sessionRequest.current = null;
+      if (!signal.aborted) setSessionBusy(false);
+    }
+  }
+
+  async function showCompaction(compact: boolean) {
+    if (!sessionId || sessionRequest.current || (compact && (queryRequest.current || restoredPending))) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    sessionRequest.current = controller;
+    setSessionBusy(true);
+    const loading: WorkspaceDialog = { kind: 'compaction', content: {
+      pending: compact ? '대화 컨텍스트를 압축하는 중…' : '압축 메모를 불러오는 중…',
+    } };
+    setDialog(loading);
+    let content: CompactionDialogContent;
+    try {
+      const result = await (compact ? api.compactSession(sessionId, signal) : api.session(sessionId, signal));
+      content = { compaction: result.compaction, budget: result.budget };
+    } catch (error) {
+      const conflict = isApiStatus(error, 409);
+      const fallback = compact ? '대화 컨텍스트를 압축하지 못했습니다.' : '압축 메모를 불러오지 못했습니다.';
+      content = { message: apiErrorText(error, conflict ? '아직 압축할 대화가 없습니다.' : fallback), error: !conflict };
+    } finally {
+      sessionRequest.current = null;
+      if (!signal.aborted) setSessionBusy(false);
+    }
+    if (!signal.aborted) setDialog((current) => current === loading ? { kind: 'compaction', content } : current);
   }
 
   return <div className={`workspace${collapsed ? ' explorer-collapsed' : ''}${pdfWide ? ' pdf-wide' : ''}`} data-pane={pane}>
@@ -357,9 +440,13 @@ export default function App() {
         if (location) navigate({ documentId: location.documentId, page });
       }} />
     <ReviewPanel documents={documents} turns={turns} mode={mode} limit={limit} upload={upload}
-      pending={pendingId !== null} connectionReady={connection === 'ready'} selectedCount={scope.length} onMode={setMode} onLimit={setLimit}
+      pending={pendingId !== null || restoredPending} connectionReady={connection === 'ready'} selectedCount={scope.length} onMode={setMode} onLimit={setLimit}
+      sessionBusy={sessionBusy || sessionRestoreFailed} canPersistSession={!sessionApiMissing}
+      onCompact={sessionId ? () => { void showCompaction(true); } : undefined}
+      onViewCompaction={sessionId ? () => { void showCompaction(false); } : undefined}
       showEvidenceAudit={showEvidenceAudit} onShowEvidenceAudit={setShowEvidenceAudit}
-      onExport={() => exportConversation(turns)} onCancel={stopQuery} onNew={newQuestion}
+      onExport={() => exportConversation(turns)} onCancel={pendingId !== null ? stopQuery : undefined}
+      onNew={() => startConversation('new')} onDelete={sessionId ? () => startConversation('delete') : undefined}
       onSubmit={(question) => submit(question)} onJump={jump}
       onChoose={(turn, choice) => {
         const candidate = comparisonRecords(turns).find((record) => record.request_ref === choice.choice);
@@ -374,11 +461,14 @@ export default function App() {
       <button aria-pressed={pane === 'reader'} onClick={() => setPane('reader')}><FileText size={18} />지면</button>
       <button aria-pressed={pane === 'review'} onClick={() => setPane('review')}><MessageSquare size={18} />대화</button>
     </nav>
-    {(notice || connection === 'failed' || (upload && pane !== 'review')) && <div className="workspace-notice"
-      data-upload-only={!notice && connection !== 'failed' ? 'true' : undefined}>
+    {(notice || connection === 'failed' || showRestoreRetry || (upload && pane !== 'review')) &&
+      <div className="workspace-notice"
+      data-upload-only={!notice && connection !== 'failed' && !showRestoreRetry ? 'true' : undefined}>
       {notice ? <><p role="alert">{notice}</p><IconButton label="알림 닫기" onClick={() => setNotice('')}><X size={18} /></IconButton></> :
         connection === 'failed' ? <><p role="status">서버에 연결하지 못했습니다.</p>
-          <button className="text-button" onClick={() => { setConnection('loading'); setConnectionAttempt(connectionAttempt + 1); }}>다시 연결</button></> :
+          <button className="text-button" onClick={retryConnection}>다시 연결</button></> :
+        showRestoreRetry ? <><p role="alert">대화를 불러오지 못했습니다.</p>
+          <button className="text-button" onClick={retryConnection}>다시 시도</button></> :
           <><p role="status">자료 추가 중{upload?.progress !== undefined ? ` · ${Math.round(upload.progress)}%` : '…'}</p>
             <button className="text-button" onClick={() => setPane('review')}>진행 보기</button></>}
     </div>}
@@ -391,5 +481,6 @@ export default function App() {
       onSave={(title) => updateDocument(dialog.item.document_id, { title })} />}
     {dialog?.kind === 'restore' && <RestoreDialog items={documents.filter((item) => !item.active)} onClose={() => setDialog(null)}
       onRestore={(item) => updateDocument(item.document_id, { active: true })} />}
+    {dialog?.kind === 'compaction' && <CompactionDialog content={dialog.content} onClose={() => setDialog(null)} />}
   </div>;
 }

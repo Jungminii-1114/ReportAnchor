@@ -75,7 +75,11 @@ class Demo:
                 raise ValueError('PDF 미리보기에는 PyMuPDF가 필요합니다. --pdf-python을 지정하세요.')
             subprocess.run([self.pdf_python, '-c', 'import pymupdf'], check=True,
                            capture_output=True, timeout=20)
-        self.retriever = BM25Retriever(self.chunks)
+        try:
+            self.retriever = BM25Retriever(self.chunks)
+        except ValueError:
+            # A document can have searchable text without BM25 tokens; Dense and Hybrid can still use it.
+            self.retriever = BM25Retriever(self.chunks, indexed_scope=frozenset({(self.doc_id, self.version)}))
         self.lock = threading.Lock()
         self.index_ref = 'demo-sha256:' + hashlib.sha256(chunks_path.read_bytes()).hexdigest()
 

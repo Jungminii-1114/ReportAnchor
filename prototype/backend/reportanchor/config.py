@@ -60,6 +60,17 @@ class Settings:
     zoro_public_pdf_shas: frozenset[str] = frozenset()
     context_turns: int = 8
     context_chars: int = 24000
+    retrieval_mode: str = "bm25"
+    embed_model: str = "bge-m3:latest"
+    embed_base_url: str = LOCAL_BASE_URL
+    embed_allow_nonlocal: bool = False
+    embed_timeout: float = 60.0
+    reranker_mode: str = "lexical"
+    reranker_model: str | None = None
+    rerank_timeout: float = 20.0
+    context_limit_tokens: int = 256000
+    context_buffer_ratio: float = 0.15
+    keep_recent_turns: int = 2
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -69,6 +80,27 @@ class Settings:
         data_dir = os.environ.get("REPORTANCHOR_DATA_DIR")
         extractor = os.environ.get("REPORTANCHOR_PDF_EXTRACTOR", "auto").strip().lower()
         ingest_timeout = 900 if extractor in ("vlm", "table-figure") else 180
+        retrieval_mode = os.environ.get("REPORTANCHOR_RETRIEVAL_MODE", "bm25").strip().lower()
+        if retrieval_mode not in ("bm25", "dense", "hybrid"):
+            raise ValueError("REPORTANCHOR_RETRIEVAL_MODE는 bm25, dense, hybrid 중 하나여야 합니다.")
+        reranker_mode = os.environ.get("REPORTANCHOR_RERANKER_MODE", "lexical").strip().lower()
+        if reranker_mode not in ("none", "lexical", "ollama", "cross_encoder"):
+            raise ValueError("REPORTANCHOR_RERANKER_MODE는 none, lexical, ollama, cross_encoder 중 하나여야 합니다.")
+        embed_allow_nonlocal = os.environ.get("REPORTANCHOR_EMBED_ALLOW_NONLOCAL", "").strip().lower()
+        if embed_allow_nonlocal not in ("", "0", "1", "false", "true"):
+            raise ValueError("REPORTANCHOR_EMBED_ALLOW_NONLOCAL에는 true, false, 1, 0을 사용할 수 있습니다.")
+        try:
+            context_limit_tokens = int(os.environ.get("REPORTANCHOR_CONTEXT_LIMIT_TOKENS", "256000"))
+        except ValueError as error:
+            raise ValueError("REPORTANCHOR_CONTEXT_LIMIT_TOKENS에는 양의 정수를 입력하세요.") from error
+        if context_limit_tokens <= 0:
+            raise ValueError("REPORTANCHOR_CONTEXT_LIMIT_TOKENS에는 양의 정수를 입력하세요.")
+        try:
+            context_buffer_ratio = float(os.environ.get("REPORTANCHOR_CONTEXT_BUFFER_RATIO", "0.15"))
+        except ValueError as error:
+            raise ValueError("REPORTANCHOR_CONTEXT_BUFFER_RATIO에는 0 이상 1 미만의 수를 입력하세요.") from error
+        if not 0 <= context_buffer_ratio < 1:
+            raise ValueError("REPORTANCHOR_CONTEXT_BUFFER_RATIO에는 0 이상 1 미만의 수를 입력하세요.")
         return cls(
             data_dir=Path(data_dir) if data_dir else BACKEND_DIR / ".data",
             port=int(os.environ.get("REPORTANCHOR_PORT", "8765")),
@@ -92,11 +124,24 @@ class Settings:
             ),
             context_turns=int(os.environ.get("REPORTANCHOR_CONTEXT_TURNS", "8")),
             context_chars=int(os.environ.get("REPORTANCHOR_CONTEXT_CHARS", "24000")),
+            retrieval_mode=retrieval_mode,
+            embed_model=(os.environ.get("REPORTANCHOR_EMBED_MODEL") or "").strip() or "bge-m3:latest",
+            embed_base_url=(os.environ.get("REPORTANCHOR_EMBED_BASE_URL") or "").strip() or LOCAL_BASE_URL,
+            embed_allow_nonlocal=embed_allow_nonlocal in ("1", "true"),
+            reranker_mode=reranker_mode,
+            reranker_model=(os.environ.get("REPORTANCHOR_RERANKER_MODEL") or "").strip() or None,
+            context_limit_tokens=context_limit_tokens,
+            context_buffer_ratio=context_buffer_ratio,
         )
 
     @property
     def db_path(self) -> Path:
         return self.data_dir / "reportanchor.db"
+
+    @property
+    def vector_db_path(self) -> Path:
+        """재생성 가능한 벡터 저장소. 대화 DB(`reportanchor.db`)와 파일·연결·트랜잭션을 공유하지 않는다."""
+        return self.data_dir / "vectors" / "vectors.db"
 
     @property
     def artifact_dir(self) -> Path:

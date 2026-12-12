@@ -165,15 +165,20 @@ class CriteriaReviewWorkflow:
         """
         merged = list(r.data.candidates)
         seen = {candidate.chunk_id for candidate in merged}
+        fallback = None
         for condition in c.conditions:
             extra = retrieve_evidence(RetrievalRequest(t.request_ref, condition.text, t.document_scope,
                                                        t.retrieval_profile), self.retriever, top_k=self.CONDITION_HITS)
             if extra.status == "error" or not isinstance(extra.data, RetrievalCandidates):
                 continue
+            # 조건 검색이 BM25로 전환됐다면 합친 결과에도 그 사실을 남긴다.
+            fallback = fallback or (extra.diagnostics or {}).get("dense_embedding")
             for candidate in extra.data.candidates:
                 if candidate.chunk_id not in seen:
                     seen.add(candidate.chunk_id)
                     merged.append(candidate)
+        if fallback is not None and "dense_embedding" not in (r.diagnostics or {}):
+            r = replace(r, diagnostics={**(r.diagnostics or {}), "dense_embedding": fallback})
         if len(merged) == len(r.data.candidates):
             return r
         ranked = [replace(candidate, rank=rank) for rank, candidate in enumerate(merged, 1)]
