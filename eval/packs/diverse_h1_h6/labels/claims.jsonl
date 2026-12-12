@@ -1,0 +1,20 @@
+{"pid": "H1-P001", "doc": "H1", "claim": "투자성 상품 설명 가이드라인은 총 16개 기준으로 구성되어 있다.", "label": "supported", "variant": "original", "page": 2, "labeler": "diverse-heldout-v1"}
+{"pid": "H1-P001-num", "doc": "H1", "claim": "투자성 상품 설명 가이드라인은 총 12개 기준으로 구성되어 있다.", "label": "contradicted", "variant": "number", "source_pid": "H1-P001", "page": 2, "labeler": "diverse-heldout-v1"}
+{"pid": "H1-P001-cond", "doc": "H1", "claim": "투자성 상품 설명 가이드라인의 16개 기준은 예·적금 상품에도 의무 적용된다.", "label": "insufficient", "variant": "condition", "source_pid": "H1-P001", "page": 2, "labeler": "diverse-heldout-v1"}
+{"pid": "H2-P001", "doc": "H2", "claim": "2025년 5월 31일 기준 전세사기피해자 결정 건수는 총 30,400건이다.", "label": "supported", "variant": "original", "page": 2, "labeler": "diverse-heldout-v1"}
+{"pid": "H2-P001-num", "doc": "H2", "claim": "2025년 5월 31일 기준 전세사기피해자 결정 건수는 총 34,000건이다.", "label": "contradicted", "variant": "number", "source_pid": "H2-P001", "page": 2, "labeler": "diverse-heldout-v1"}
+{"pid": "H2-P002", "doc": "H2", "claim": "전세사기 피해자 중 30대 비중은 49.28%로 모든 연령대 중 가장 높다.", "label": "supported", "variant": "original", "page": 3, "labeler": "diverse-heldout-v1"}
+{"pid": "H2-P002-dir", "doc": "H2", "claim": "전세사기 피해자 중 20대 비중이 49.28%로 30대보다 높다.", "label": "contradicted", "variant": "mix", "source_pid": "H2-P002", "page": 3, "labeler": "diverse-heldout-v1"}
+{"pid": "H3-P001", "doc": "H3", "claim": "정보시스템 자원 통합 유지관리 사업의 유지관리대상 자원 합계는 62개이다.", "label": "supported", "variant": "original", "page": 8, "labeler": "diverse-heldout-v1"}
+{"pid": "H3-P001-num", "doc": "H3", "claim": "정보시스템 자원 통합 유지관리 사업의 유지관리대상 자원 합계는 52개이다.", "label": "contradicted", "variant": "number", "source_pid": "H3-P001", "page": 8, "labeler": "diverse-heldout-v1"}
+{"pid": "H3-P002", "doc": "H3", "claim": "이 사업의 총 사업예산은 부가가치세 포함 301,621,000원이다.", "label": "supported", "variant": "original", "page": 5, "labeler": "diverse-heldout-v1"}
+{"pid": "H3-P002-unit", "doc": "H3", "claim": "이 사업의 총 사업예산은 부가가치세 포함 301,621,000천원이다.", "label": "contradicted", "variant": "unit", "source_pid": "H3-P002", "page": 5, "labeler": "diverse-heldout-v1"}
+{"pid": "H4-P001", "doc": "H4", "claim": "2025년 가구의 평균소득은 7,587만원으로 전년 대비 2.1% 증가했다.", "label": "supported", "variant": "original", "page": 8, "labeler": "diverse-heldout-v1"}
+{"pid": "H4-P001-dir", "doc": "H4", "claim": "2025년 가구의 평균소득은 7,587만원으로 전년 대비 2.1% 감소했다.", "label": "contradicted", "variant": "direction", "source_pid": "H4-P001", "page": 8, "labeler": "diverse-heldout-v1"}
+{"pid": "H4-P001-year", "doc": "H4", "claim": "2024년 가구의 평균소득은 7,587만원으로 전년 대비 2.1% 증가했다.", "label": "contradicted", "variant": "year", "source_pid": "H4-P001", "page": 8, "labeler": "diverse-heldout-v1"}
+{"pid": "H4-P002", "doc": "H4", "claim": "2026년 3월 말 기준 가구주의 예상 은퇴연령은 68.9세이다.", "label": "supported", "variant": "original", "page": 9, "labeler": "diverse-heldout-v1"}
+{"pid": "H4-P002-num", "doc": "H4", "claim": "2026년 3월 말 기준 가구주의 예상 은퇴연령은 63.1세이다.", "label": "contradicted", "variant": "mix", "source_pid": "H4-P002", "page": 9, "labeler": "diverse-heldout-v1"}
+{"pid": "H4-P003", "doc": "H4", "claim": "2025년 균등화 처분가능소득 기준 소득 5분위 배율은 5.80배이다.", "label": "supported", "variant": "original", "page": 10, "labeler": "diverse-heldout-v1"}
+{"pid": "H4-P003-unit", "doc": "H4", "claim": "2025년 균등화 처분가능소득 기준 소득 5분위 배율은 5.80%이다.", "label": "contradicted", "variant": "unit", "source_pid": "H4-P003", "page": 10, "labeler": "diverse-heldout-v1"}
+{"pid": "H6-P001", "doc": "H6", "claim": "해외 DB 시스템 ORBIT의 관련단어보기 명령어는 Neighbor이다.", "label": "supported", "variant": "original", "page": 2, "labeler": "diverse-heldout-v1"}
+{"pid": "H6-P001-mix", "doc": "H6", "claim": "해외 DB 시스템 ORBIT의 관련단어보기 명령어는 Expand이다.", "label": "contradicted", "variant": "mix", "source_pid": "H6-P001", "page": 2, "labeler": "diverse-heldout-v1"}

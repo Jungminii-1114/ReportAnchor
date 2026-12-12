@@ -1,5 +1,6 @@
 # 평가용 PDF와 자료함(추출 결과)은 커밋하지 않는다. 문서 해시는 docs.json에 남는다.
 pdfs/*.pdf
+packs/*/pdfs/
 .library/
 # 실행 결과는 기본으로 제외한다. 최종 보고에 쓴 실행만 `git add -f eval/runs/<id>`로 남긴다.
 runs/

@@ -1,0 +1,63 @@
+{
+  "_comment": "다양성 확보용 미튜닝 held-out 평가 문서 6종 (H1-H6, 총 175쪽). 기존 D1-D5(KISTEP·ETRI·공공AX·과기정통부·중소기업중앙회)와 겹치지 않으며, 모든 URL은 eval/table_vlm_proto/corpus/manifest.yaml 기준 재현 가능합니다.",
+  "H1": {
+    "file": "pdfs/fsc_invest_guideline_full.pdf",
+    "split": "heldout",
+    "title": "투자성 상품 설명 가이드라인",
+    "org": "금융위원회·금융감독원",
+    "domain": "가이드라인·규정·절차",
+    "pages": 26,
+    "url": "https://eiec.kdi.re.kr/policy/callDownload.do?num=290905&filenum=2",
+    "sha256": "290eb8fe462f2a2f1846b5bce41da82ca729edf7a3c6cd3f381fd7599cc9c6af"
+  },
+  "H2": {
+    "file": "pdfs/molit_jeonse_full.pdf",
+    "split": "heldout",
+    "title": "전세사기 피해 실태조사 결과(국회 현안보고)",
+    "org": "국토교통부",
+    "domain": "사회정책·실태조사·차트",
+    "pages": 14,
+    "url": "https://eiec.kdi.re.kr/policy/callDownload.do?num=268135&filenum=2",
+    "sha256": "4d41e4aad28f51b19bc1bde10ecbad50f6da374fef0de7518efe1cf535022095"
+  },
+  "H3": {
+    "file": "pdfs/kihasa_rfp_2026.pdf",
+    "split": "heldout",
+    "title": "2027-2028 정보시스템 자원 통합 유지관리 사업 제안요청서",
+    "org": "한국보건사회연구원",
+    "domain": "제안요청서(RFP)·다중조건",
+    "pages": 59,
+    "url": "https://www.kihasa.re.kr/api/kihasa/file/download?seq=34931",
+    "sha256": "2a97ff1953f8a6ea84be341edff0cb81b2e0fa16feb0875a868b6c5c385768ea"
+  },
+  "H4": {
+    "file": "pdfs/kostat_household_2026.pdf",
+    "split": "heldout",
+    "title": "2026년 가계금융복지조사 결과",
+    "org": "국가데이터처·금융감독원·한국은행",
+    "domain": "국가통계·다단위·연도비교",
+    "pages": 58,
+    "url": "https://eiec.kdi.re.kr/policy/callDownload.do?num=290689&filenum=1",
+    "sha256": "fccbd38ad1091e24dc5e61e4d3ac3ebf9f7ec089a9e1785284d85f3bc582dd01"
+  },
+  "H5": {
+    "file": "pdfs/msit_internet_2025_sum.pdf",
+    "split": "heldout",
+    "title": "2025 인터넷이용실태조사 요약",
+    "org": "과학기술정보통신부",
+    "domain": "이미지형 차트·인포그래픽(네이티브 텍스트 0쪽)",
+    "pages": 13,
+    "url": "https://eiec.kdi.re.kr/policy/callDownload.do?num=278744&filenum=2",
+    "sha256": "dab99a9cd96fde6ffd32d4249214c7f7f0dee468853d984d47d82174d7353aec"
+  },
+  "H6": {
+    "file": "pdfs/kosci_1996_db.pdf",
+    "split": "heldout",
+    "title": "데이터베이스 검색(1996 데이터베이스월드)",
+    "org": "KoreaScience",
+    "domain": "스캔 학술기사·스캔 본문 OCR·스캔 표(네이티브 텍스트 0쪽)",
+    "pages": 5,
+    "url": "https://koreascience.kr/article/JAKO199663369726712.pdf",
+    "sha256": "eda0650a947da919d16a0de771806b70cf2c118f1656a3873a9fca32cc396116"
+  }
+}

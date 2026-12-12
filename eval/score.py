@@ -15,18 +15,42 @@ from statistics import mean
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from harness.common import EVAL_DIR, doc_versions, norm, read_jsonl, sha256_file  # noqa: E402
+from harness.common import (EVAL_DIR, LABEL_FILES, EvalParser, check_run_identity, display_path, doc_versions,  # noqa: E402
+                            manifest_entries, norm, read_jsonl, sha256_file)
 from harness.metrics import (SCORER_VERSION, VERDICTS_T02, VERDICTS_T04, claim_rows,  # noqa: E402
                              evidence_group_recall, score_agent, score_controlled_claim, score_retrieval,
                              score_table_cell)
 from harness.stats import (bootstrap_ci, fmt, macro_f1, mcnemar_exact, mean_sd, percentile, rate,  # noqa: E402
                            wilson_ci)
+from harness.visuals import result_pages, score_visuals, visual_targets  # noqa: E402
 
 SHEET = "exp03_claim_sheet.csv"
 
 
 def _arms(run_dir: Path, prefix: str) -> dict[str, list[dict]]:
     return {path.stem.split("__", 1)[1]: read_jsonl(path) for path in sorted(run_dir.glob(f"{prefix}__*.jsonl"))}
+
+
+def _result_doc_ids(run_dir, table_arms, questions, pairs, docs, *, strict):
+    """업로드 목록 대신 실제로 저장한 결과에서 문서 키를 모은다."""
+    present = {row["doc"] for rows in table_arms.values() for row in rows}
+    for prefix in ("exp02_retrieval", "exp03_claims", "exp04_agent", "oracle"):
+        for path in run_dir.glob(f"{prefix}__*.jsonl"):
+            for row in read_jsonl(path):
+                if "doc" in row:
+                    present.add(row["doc"])
+                elif "documents" in row:
+                    present.update(row["documents"].values())
+                elif "doc_ids" in row:
+                    present.update(row["doc_ids"])
+                elif row.get("qid") in questions:
+                    present.update(questions[row["qid"]].get("doc_ids") or [])
+                elif row.get("pid") in pairs:
+                    present.add(pairs[row["pid"]]["doc"])
+    unknown = present - docs.keys()
+    if strict and unknown:
+        sys.exit("실행 결과에 요청한 문서 목록에 없는 키가 있습니다: " + ", ".join(sorted(unknown)))
+    return [key for key in docs if key in present] + sorted(unknown)
 
 
 def _by_question(rows: list[dict], key="qid") -> dict:
@@ -52,7 +76,7 @@ def _label_warnings(run_dir: Path, args) -> list[str]:
     if not path.exists():
         return ["meta.json이 없습니다. 실행 조건을 확인할 수 없습니다."]
     warnings = []
-    current = {"questions": args.questions, "claims": args.claims, "cells": args.cells}
+    current = {name: getattr(args, name) for name in LABEL_FILES}
     for run in json.loads(path.read_text(encoding="utf-8"))["runs"]:
         for name, label in (run.get("labels") or {}).items():
             file = current.get(name)
@@ -63,17 +87,17 @@ def _label_warnings(run_dir: Path, args) -> list[str]:
 
 
 # ---------------------------------------------------------------- 실험 02
-def score_exp02(run_dir: Path, questions: dict[str, dict]) -> tuple[list[str], dict]:
+def score_exp02(run_dir: Path, questions: dict[str, dict], docs=EVAL_DIR / "docs.json") -> tuple[list[str], dict]:
     lines, out = [], {}
+    versions = doc_versions(docs)
     for name, rows in _arms(run_dir, "exp02_retrieval").items():
-        section, data = _score_exp02_one(name, rows, questions)
+        section, data = _score_exp02_one(name, rows, questions, versions)
         lines += section
         out[name] = data
     return lines, out
 
 
-def _score_exp02_one(name: str, rows: list[dict], questions: dict[str, dict]) -> tuple[list[str], dict]:
-    versions = doc_versions()
+def _score_exp02_one(name: str, rows: list[dict], questions: dict[str, dict], versions: dict) -> tuple[list[str], dict]:
     scored = [score_retrieval(questions[row["qid"]], row["trace"], row.get("top_k", 5), versions)
               for row in rows if row["qid"] in questions and questions[row["qid"]].get("answerable", "yes") == "yes"]
     k = rows[0].get("top_k", 5) if rows else 5
@@ -145,7 +169,7 @@ def _per_repeat(rows: list[dict], fn) -> tuple:
     return mean_sd([fn([r for r in rows if r["repeat"] == k]) for k in repeats])
 
 
-def score_exp04(run_dir: Path, questions: dict) -> tuple[list[str], dict]:
+def score_exp04(run_dir: Path, questions: dict, *, extended=False) -> tuple[list[str], dict]:
     arms = _agent_scores(run_dir, questions)
     if not arms:
         return [], {}
@@ -177,9 +201,12 @@ def score_exp04(run_dir: Path, questions: dict) -> tuple[list[str], dict]:
             sd = f"{fmt(spread[0])} ± {fmt(spread[1])}" if spread[0] is not None else "–"
             lines.append(f"| {name} | {fmt(value, ci)} | {_count_ci(*counted[name])} | {sd} |")
         cites = [r for r in rows if r.get("citation_precision") is not None]
+        recall_rows = [r for r in rows if r.get("citation_recall") is not None] if extended else cites
+        precision = mean(r["citation_precision"] for r in cites) if cites else None
+        recall = mean(r["citation_recall"] for r in recall_rows) if recall_rows else None
+        cite_count = f"n={len(cites)} / {len(recall_rows)}" if extended else f"n={len(cites)}"
         coverage = [r["citation_coverage"] for r in rows if r.get("citation_coverage") is not None]
-        lines.append(f"| Citation precision / recall (쪽 단위) | {fmt(mean(r['citation_precision'] for r in cites) if cites else None)} / "
-                     f"{fmt(mean(r['citation_recall'] for r in cites) if cites else None)} | n={len(cites)} | – |")
+        lines.append(f"| Citation precision / recall (쪽 단위) | {fmt(precision)} / {fmt(recall)} | {cite_count} | – |")
         lines.append(f"| Citation Coverage (숫자 문장 중 인용 붙은 비율) | {fmt(mean(coverage) if coverage else None)} | "
                      f"n={len(coverage)} | – |")
         outcomes = defaultdict(int)
@@ -230,6 +257,9 @@ def score_exp04(run_dir: Path, questions: dict) -> tuple[list[str], dict]:
         lines.append("")
         out[arm] = dict(questions=nq, repeats=repeats, tasks=task_out,
                         **{name: dict(value=v, ci=ci) for name, (v, ci) in summary.items()})
+        if extended:
+            out[arm].update(citation_precision=precision, citation_recall=recall,
+                            citation_coverage=mean(coverage) if coverage else None)
     return lines, out
 
 
@@ -324,8 +354,9 @@ def score_exp03(run_dir: Path, pairs: dict) -> tuple[list[str], dict]:
 
 
 # ---------------------------------------------------------------- 실험 01
-def score_exp01(run_dir: Path, cells: list[dict], questions: dict) -> tuple[list[str], dict]:
-    arms = _arms(run_dir, "exp01_tables")
+def score_exp01(run_dir: Path, cells: list[dict], questions: dict, *, arms=None, extended=False) -> tuple[list[str], dict]:
+    if arms is None:
+        arms = _arms(run_dir, "exp01_tables")
     if not arms or not cells:
         return [], {}
     lines = [f"## 실험 01. 표 구조 보존 (정답 셀 {len(cells)}개)", "",
@@ -336,12 +367,26 @@ def score_exp01(run_dir: Path, cells: list[dict], questions: dict) -> tuple[list
     table_questions = [q for q in questions.values() if q.get("evidence_type") in ("table", "scanned_table", "chart")]
     for arm in [a for a in ("b0", "b1", "ours") if a in arms] + [a for a in arms if a not in ("b0", "b1", "ours")]:
         dumps = {row["doc"]: row for row in arms[arm]}
-        scored = [dict(score_table_cell(c, dumps[c["doc"]]), qid=c["cid"]) for c in cells if c["doc"] in dumps]
-        structured = any(dumps[d].get("cells") for d in dumps)
+        if extended:
+            pages = result_pages(dumps)
+            missing = [c for c in cells if (c["doc"], c["page"]) not in pages]
+            eligible = [c for c in cells if (c["doc"], c["page"]) in pages]
+        else:
+            # 기존 실험은 문서 결과가 있으면 쪽이 빠진 셀도 분모에 포함한다.
+            eligible = [c for c in cells if c["doc"] in dumps]
+        scored = [dict(score_table_cell(c, dumps[c["doc"]]), qid=c["cid"]) for c in eligible]
+        structured = (extended and arm != "b0") or any(dumps[d].get("cells") for d in dumps)
         found = [s for s in scored if s["value_in_cells"]]
         units = [s for s in scored if s["unit_expected"]]
-        egr = [evidence_group_recall(q, dumps[q["doc_ids"][0]].get("chunks")) for q in table_questions
-               if q.get("doc_ids") and q["doc_ids"][0] in dumps]
+        egr = []
+        for q in table_questions:
+            if not q.get("doc_ids") or q["doc_ids"][0] not in dumps:
+                continue
+            doc = q["doc_ids"][0]
+            if extended and any((ev.get("doc", doc), page) not in pages for ev in q.get("evidence") or []
+                                for page in ev.get("pages") or [ev.get("page")] if page):
+                continue
+            egr.append(evidence_group_recall(q, dumps[doc].get("chunks")))
         egr = [v for v in egr if v is not None]
         na = "N/A (구조 없음)"
         lines.append("| " + " | ".join([
@@ -359,8 +404,25 @@ def score_exp01(run_dir: Path, cells: list[dict], questions: dict) -> tuple[list
             kinds[s["table_kind"]].append(s["cell_lenient"] if structured else s["value_in_text"])
         out[arm] = dict(n=len(scored), by_kind={k: mean(v) for k, v in kinds.items()},
                         review_required_accuracy=rate([s for s in found if s["review_required"]], lambda s: s["cell_lenient"]))
+        if extended:
+            failed = [s for s in scored if not s["value_in_cells" if structured else "value_in_text"]]
+            out[arm].update(missing_count=len(missing), failure_count=len(failed),
+                            missing_doc_ids=sorted({c["doc"] for c in missing if c["doc"] not in dumps}),
+                            missing_pages=[dict(doc=doc, page=page) for doc, page in
+                                           sorted({(c["doc"], c["page"]) for c in missing})])
+            out[arm].update(value_recall_text=rate(scored, lambda s: s["value_in_text"]),
+                            value_recall_cells=rate(scored, lambda s: s["value_in_cells"]) if structured else None,
+                            cell_strict=rate(scored, lambda s: s["cell_strict"]) if structured else None,
+                            cell_lenient=rate(scored, lambda s: s["cell_lenient"]) if structured else None,
+                            header_strict=rate(found, lambda s: s["cell_strict"]),
+                            header_lenient=rate(found, lambda s: s["cell_lenient"]),
+                            unit_accuracy=rate(units, lambda s: s["unit_state"] == "correct") if structured else None,
+                            evidence_group_recall=mean(egr) if egr else None)
     lines.append("")
     for arm, data in out.items():
+        if "missing_count" in data:
+            lines.append(f"- {arm} 표 셀 {data['n']}개 채점, 결과 누락 {data['missing_count']}개, "
+                         f"값 추출 실패 {data['failure_count']}개")
         lines.append(f"- {arm} 표 종류별 ({'Cell lenient' if arm != 'b0' else 'Value in text'}): "
                      + ", ".join(f"{k} {fmt(v)}" for k, v in sorted(data["by_kind"].items()))
                      + (f" / 이미지 판독 셀 정확도 {fmt(data['review_required_accuracy'])}" if data.get("review_required_accuracy") is not None else ""))
@@ -368,29 +430,62 @@ def score_exp01(run_dir: Path, cells: list[dict], questions: dict) -> tuple[list
     return lines, out
 
 
+def score_figures(arms: dict, targets: dict) -> tuple[list[str], dict]:
+    if not arms or not targets:
+        return [], {}
+    lines = ["## 실험 01. 시각 요소와 OCR", "",
+             "| 비교군 | 채점 쪽 수 | 결과 누락 | 추출 실패 | 블록 생성률 | 실패율 | 키워드 포함률 | 개체명 포함률 |",
+             "|---|---|---|---|---|---|---|---|"]
+    out = {}
+    for arm, rows in arms.items():
+        data = score_visuals(targets, {row["doc"]: row for row in rows})
+        out[arm] = data
+        lines.append(f"| {arm} | {data['n']} | {data['missing_count']} | {data['failure_count']} | "
+                     f"{fmt(data['block_coverage'])} | {fmt(data['failure_rate'])} | "
+                     f"{fmt(data['keyword_coverage'])} | {fmt(data['entity_coverage'])} |")
+    lines.append("")
+    for arm, data in out.items():
+        lines.append(f"- {arm} 유형별 블록 생성률 " + ", ".join(
+            f"{kind} {fmt(item['block_coverage'])} (n={item['n']})" for kind, item in data["by_type"].items()))
+    return lines + [""], out
+
+
 # ---------------------------------------------------------------- CLI
 def main(argv=None) -> int:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("command", choices=("all", "retrieval", "agent", "verification", "tables", "claim-sheet"))
+    p = EvalParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("command", choices=("all", "retrieval", "agent", "verification", "tables", "figures", "claim-sheet"))
     p.add_argument("run_dir")
-    p.add_argument("--questions", default=str(EVAL_DIR / "labels" / "questions.jsonl"))
-    p.add_argument("--claims", default=str(EVAL_DIR / "labels" / "claims.jsonl"))
-    p.add_argument("--cells", default=str(EVAL_DIR / "labels" / "table_cells.jsonl"))
+    p.add_inputs()
     args = p.parse_args(argv)
     run_dir = Path(args.run_dir)
+    recorded = check_run_identity(run_dir, args.pack, args.docs)
     questions = {q["qid"]: q for q in read_jsonl(args.questions)} if Path(args.questions).exists() else {}
     pairs = {c["pid"]: c for c in read_jsonl(args.claims)} if Path(args.claims).exists() else {}
     cells = read_jsonl(args.cells) if Path(args.cells).exists() else []
     if args.command == "claim-sheet":
         make_claim_sheet(run_dir, questions)
         return 0
-    sections = {"tables": lambda: score_exp01(run_dir, cells, questions),
-                "retrieval": lambda: score_exp02(run_dir, questions),
+    docs = manifest_entries(args.docs)
+    figures = read_jsonl(args.figures) if Path(args.figures).exists() else []
+    targets = visual_targets(docs, figures)
+    extended = bool(args.pack or targets)
+    arms = _arms(run_dir, "exp01_tables") if extended or args.command in ("all", "tables", "figures") else {}
+    sections = {"tables": lambda: score_exp01(run_dir, cells, questions, arms=arms, extended=bool(args.pack)),
+                "figures": lambda: score_figures(arms, targets),
+                "retrieval": lambda: score_exp02(run_dir, questions, args.docs),
                 "verification": lambda: score_exp03(run_dir, pairs),
-                "agent": lambda: score_exp04(run_dir, questions)}
+                "agent": lambda: score_exp04(run_dir, questions, extended=extended)}
     chosen = list(sections) if args.command == "all" else [args.command]
+    if args.command == "tables" and targets:
+        chosen.append("figures")
     meta = json.loads((run_dir / "meta.json").read_text(encoding="utf-8")) if (run_dir / "meta.json").exists() else {"runs": []}
     lines = [f"# 평가 결과: {run_dir.name}", ""]
+    identity = {}
+    if extended:
+        present = _result_doc_ids(run_dir, arms, questions, pairs, docs, strict=bool(args.pack))
+        identity = dict(pack_name=recorded["pack_name"], pack_dir=recorded["pack_dir"], doc_ids=present)
+        lines += [f"- pack_name: {identity['pack_name']}", f"- pack_dir: {identity['pack_dir']}",
+                  f"- doc_ids: {', '.join(present)}", ""]
     for run in meta["runs"]:
         model = run.get("model") or {}
         lines.append(f"- {run['experiment']} / {run.get('name')}: 엔진 `{(run.get('engine_commit') or '?')[:12]}`, "
@@ -412,9 +507,12 @@ def main(argv=None) -> int:
     report = run_dir / ("report.md" if args.command == "all" else f"report_{args.command}.md")
     report.write_text("\n".join(lines) + "\n", encoding="utf-8")
     scores["scorer_version"] = SCORER_VERSION
-    (run_dir / "scores.json").write_text(json.dumps(scores, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    output = json.dumps({**identity, **scores}, ensure_ascii=False, indent=2, default=str)
+    (run_dir / "scores.json").write_text(output, encoding="utf-8")
+    if extended:
+        (run_dir / "summary.json").write_text(output, encoding="utf-8")
     print("\n".join(lines))
-    print(f"\n→ {report}", file=sys.stderr)
+    print(f"\n→ {display_path(report) if extended else report}", file=sys.stderr)
     return 0
 
 

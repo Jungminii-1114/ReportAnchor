@@ -1,0 +1,24 @@
+{"cid": "H2-C001", "doc": "H2", "page": 3, "row": ["서울"], "col": ["건수"], "value": "8,334 (27.4%)", "unit": "건", "table_kind": "native", "source": "molit_jeonse_full.pdf p.3"}
+{"cid": "H2-C002", "doc": "H2", "page": 3, "row": ["경기"], "col": ["건수"], "value": "6,657 (21.9%)", "unit": "건", "table_kind": "native", "source": "molit_jeonse_full.pdf p.3"}
+{"cid": "H2-C003", "doc": "H2", "page": 3, "row": ["대전"], "col": ["건수"], "value": "3,569 (11.7%)", "unit": "건", "table_kind": "native", "source": "molit_jeonse_full.pdf p.3"}
+{"cid": "H2-C004", "doc": "H2", "page": 3, "row": ["인천"], "col": ["건수"], "value": "3,341 (11.0%)", "unit": "건", "table_kind": "native", "source": "molit_jeonse_full.pdf p.3"}
+{"cid": "H2-C005", "doc": "H2", "page": 3, "row": ["부산"], "col": ["건수"], "value": "3,328 (10.9%)", "unit": "건", "table_kind": "native", "source": "molit_jeonse_full.pdf p.3"}
+{"cid": "H2-C006", "doc": "H2", "page": 4, "row": ["다세대"], "col": ["건수"], "value": "9,209 (30.3%)", "unit": "건", "table_kind": "native", "source": "molit_jeonse_full.pdf p.4"}
+{"cid": "H2-C007", "doc": "H2", "page": 4, "row": ["오피스텔"], "col": ["건수"], "value": "6,316 (20.8%)", "unit": "건", "table_kind": "native", "source": "molit_jeonse_full.pdf p.4"}
+{"cid": "H3-C001", "doc": "H3", "page": 8, "row": ["서버"], "col": ["수량"], "value": "34", "unit": null, "table_kind": "native", "source": "kihasa_rfp_2026.pdf p.8"}
+{"cid": "H3-C002", "doc": "H3", "page": 8, "row": ["보안장비"], "col": ["수량"], "value": "9", "unit": null, "table_kind": "native", "source": "kihasa_rfp_2026.pdf p.8"}
+{"cid": "H3-C003", "doc": "H3", "page": 8, "row": ["백업", "스토리지"], "col": ["수량"], "value": "7", "unit": null, "table_kind": "native", "source": "kihasa_rfp_2026.pdf p.8"}
+{"cid": "H3-C004", "doc": "H3", "page": 8, "row": ["상용SW"], "col": ["수량"], "value": "12", "unit": null, "table_kind": "native", "source": "kihasa_rfp_2026.pdf p.8"}
+{"cid": "H3-C005", "doc": "H3", "page": 8, "row": ["합계"], "col": ["수량"], "value": "62", "unit": null, "table_kind": "native", "source": "kihasa_rfp_2026.pdf p.8"}
+{"cid": "H4-C001", "doc": "H4", "page": 10, "row": ["지니계수"], "col": ["2024년"], "value": "0.325", "unit": null, "table_kind": "native", "source": "kostat_household_2026.pdf p.10"}
+{"cid": "H4-C002", "doc": "H4", "page": 10, "row": ["지니계수"], "col": ["2025년"], "value": "0.327", "unit": null, "table_kind": "native", "source": "kostat_household_2026.pdf p.10"}
+{"cid": "H4-C003", "doc": "H4", "page": 10, "row": ["소득5분위배율"], "col": ["2024년"], "value": "5.78", "unit": "배", "table_kind": "native", "source": "kostat_household_2026.pdf p.10"}
+{"cid": "H4-C004", "doc": "H4", "page": 10, "row": ["소득5분위배율"], "col": ["2025년"], "value": "5.80", "unit": "배", "table_kind": "native", "source": "kostat_household_2026.pdf p.10"}
+{"cid": "H4-C005", "doc": "H4", "page": 10, "row": ["상대적빈곤율"], "col": ["2024년"], "value": "15.3", "unit": "%", "table_kind": "native", "source": "kostat_household_2026.pdf p.10"}
+{"cid": "H4-C006", "doc": "H4", "page": 10, "row": ["상대적빈곤율"], "col": ["2025년"], "value": "15.2", "unit": "%", "table_kind": "native", "source": "kostat_household_2026.pdf p.10"}
+{"cid": "H4-C007", "doc": "H4", "page": 10, "row": ["은퇴연령층(66세이상) 상대적빈곤율"], "col": ["2024년"], "value": "37.7", "unit": "%", "table_kind": "native", "source": "kostat_household_2026.pdf p.10"}
+{"cid": "H4-C008", "doc": "H4", "page": 10, "row": ["은퇴연령층(66세이상) 상대적빈곤율"], "col": ["2025년"], "value": "38.6", "unit": "%", "table_kind": "native", "source": "kostat_household_2026.pdf p.10"}
+{"cid": "H6-C001", "doc": "H6", "page": 2, "row": ["명령어"], "col": ["DIALOG"], "value": "Expand", "unit": null, "table_kind": "scanned", "source": "kosci_1996_db.pdf p.2"}
+{"cid": "H6-C002", "doc": "H6", "page": 2, "row": ["명령어"], "col": ["Data-Star"], "value": "..root", "unit": null, "table_kind": "scanned", "source": "kosci_1996_db.pdf p.2"}
+{"cid": "H6-C003", "doc": "H6", "page": 2, "row": ["명령어"], "col": ["ORBIT"], "value": "Neighbor", "unit": null, "table_kind": "scanned", "source": "kosci_1996_db.pdf p.2"}
+{"cid": "H6-C004", "doc": "H6", "page": 2, "row": ["명령어"], "col": ["KINITI-IR"], "value": "..Root", "unit": null, "table_kind": "scanned", "source": "kosci_1996_db.pdf p.2"}
