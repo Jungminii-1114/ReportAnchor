@@ -8,6 +8,10 @@
 
 > Find the evidence a review needs, inspect it in the original report, and distinguish supported findings from unresolved conditions.
 
+![ReportAnchor workspace: document library on the left, the source PDF with the cited table row highlighted on page 109 in the center, and the answer with citations and the calculation on the right](docs/images/readme-app-overview.webp)
+
+*Asked for the 2024–2025 difference in operating expenses, ReportAnchor cites both values, code computes 4,566 − 4,532 = 34, and the cited table row is highlighted in the source PDF.*
+
 **Development status:** The default `master` branch combines the RAG engine (`T-01` Document QA, `T-02` Criteria Review, `T-03` Comparative Analysis, `T-04` Claim Verification, `T-05` Document Summary; BM25 + source context + N-03 verification), the `NW` VLM/Docling table extraction pipeline, the local web app (`prototype/` — React 19 + FastAPI + N-10 single-entry router), an optional Zoro-1 decision-support pilot (off by default), and architecture docs (`docs/`, `design/`).
 
 See the [current JM contracts and migration notes](docs/js-contract-migration.md) for schema and API details, and the [VLM integration guide](docs/vlm-integration.md) for how extracted tables and figures reach retrieval, verification, and the web library.
@@ -47,16 +51,27 @@ ReportAnchor connects **repeated evidence search, source rechecking, explicit re
 - **Model connection settings:** Choose local Ollama, an allowed intranet server, or (for public documents only) Ollama Cloud in Settings. A Cloud API key entered there is checked against the service, then stored in the operating system's credential vault (macOS Keychain, Windows Credential Manager), never in a file or the database.
 - **Zoro-1 decision-support pilot (optional, off by default):** For T-03 budget comparisons against an upper or lower bound, code computes the allowed scenarios and holds the result when evidence or the request is incomplete. A code rule then lists the pieces of information worth requesting next (essential costs, reducible items, the itemized change reason), ordered by the size of the gap and whether the document states a reason, without picking a single one. The pilot first used a local [Zoro-1](https://huggingface.co/trillionlabs/Zoro-1) model for this choice, but it did no better than a simple rule against reference labels, so the model path is kept only for offline evaluation. See the [pilot PRD](docs/zoro-pilot-prd.md) and [implementation notes](docs/zoro-pilot-implementation.md).
 
-![ReportAnchor retrieval results beside the source PDF](docs/images/rag-demo-source-context.png)
+<table>
+<tr>
+<td width="50%"><img src="docs/images/readme-claim-refuted.png" alt="Claim verification: the statement that 2025 operating expenses are 4,466 million KRW is marked as contradicted, with the page 109 source line showing 4,566"></td>
+<td width="50%"><img src="docs/images/readme-insufficient-evidence.png" alt="A question about the 2030 KISTEP budget returns 'insufficient evidence' instead of an invented answer"></td>
+</tr>
+<tr>
+<td><em>T-04 claim verification: a changed figure (4,466) is contradicted by the source (4,566).</em></td>
+<td><em>No evidence in the document, no answer: the request is held as insufficient evidence.</em></td>
+</tr>
+</table>
 
-*This screenshot shows the N-01/N-02 inspection view. Green PDF highlights indicate referenced source block regions.*
+![ReportAnchor relationship map: passages of the selected PDF connected by related, contrast, and influence links, with the passage list on the right](docs/images/readme-relationship-map.webp)
 
-<img width="2880" height="1800" alt="reportanchor-decision-card" src="https://github.com/user-attachments/assets/d30c3cae-fd09-4f38-b7c2-3b9dfc962a27" />
+*Relationship map (chunk-graph plugin). It links passages of the selected documents by related, contrast, and influence relations; select a passage to open its source.*
 
 
 ### MVP Architecture
 
 The agent follows **request intake and routing (N-10) → one task-specific fixed workflow (T-01 – T-05) → verified result delivery (N-11)**.
+
+![Request flow: N-10 routes a question to one of T-01 to T-05 or asks back; every task passes N-03 source verification, which shows matching evidence, corrects a contradicted claim once, or withholds the answer](docs/images/readme-routing.webp)
 
 | Task | Intended request | Target output |
 | --- | --- | --- |
@@ -65,6 +80,12 @@ The agent follows **request intake and routing (N-10) → one task-specific fixe
 | **T-03 · Comparative Analysis** | Compare documents, periods, or indicators | Grounded comparison summary, collapsible formula, and `[1]`, `[2]` citations |
 | **T-04 · Claim Verification** | Check a user-written statement against the source | Per-statement verdict with supporting or contradicting `[1]`, `[2]` citations |
 | **T-05 · Document Summary** | Get an overview of a whole document | Per-document purpose, structure, and key points with page-linked excerpts and page coverage |
+
+#### Deployment and model connection
+
+![Pipeline and deployment: PDF extraction, indexing and retrieval (BM25 by default, sqlite-vec optional), review and N-03 verification, and the FastAPI/React web app; answers go through one Ollama /api/chat endpoint that can be a local PC, an allow-listed intranet GPU server, or Ollama Cloud for public documents](docs/images/readme-deployment.webp)
+
+Switching between a local PC, an intranet server, and Ollama Cloud is a settings change, not a code change. Real intranet connections, concurrent users, and access control have not been verified.
 
 Design references: [Query Agent MVP](docs/query-agent-mvp.md) and [document pipeline](docs/document-pipeline.md). Current code contracts and remaining nodes are documented in the [RAG development guide](rag/retrieval/README.md).
 
@@ -108,6 +129,8 @@ For public-document cloud experiments, set `REPORTANCHOR_ALLOW_CLOUD=1`, then op
 The decision-support pilot stays off unless you set `REPORTANCHOR_BUDGET_PILOT=1` and `REPORTANCHOR_BUDGET_PILOT_PDF_SHAS` (the older `REPORTANCHOR_ZORO_BUDGET_PILOT` and `REPORTANCHOR_ZORO_PUBLIC_PDF_SHAS` names still work); it uses code rules and needs no Zoro-1 server. The `REPORTANCHOR_ZORO_*` variables in `.env.example` (server URL, model ID, revision) are only for the offline evaluation scripts. A local server for Apple Silicon is in [`scripts/zoro_local_server.py`](scripts/zoro_local_server.py); see the [implementation notes](docs/zoro-pilot-implementation.md).
 
 If you use a local Ollama instance (`http://127.0.0.1:11434`) or search-only mode, you can skip this step and select your model inside the web app's Settings dialog.
+
+<img src="docs/images/readme-model-settings.png" alt="AI model settings dialog: choose local Ollama or Ollama Cloud; the current selection is deepseek-v4.1-flash on the cloud" width="640">
 
 ### 4. One-Click Install & Launch (Windows & macOS)
 
