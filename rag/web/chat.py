@@ -38,8 +38,8 @@ _DOCUMENT_REFERENCE = re.compile(
 # Numbers, changes, comparisons and criteria come from the selected documents, whatever the metric is called.
 _FACT_LOOKUP = re.compile(
     r"(?<!\d)(?:19|20)\d{2}\s*년|[’'‘]\d{2}\s*년|얼마|몇\s*(?:원|백만\s*원|억|건|명|개|퍼센트|%|배)"
-    r"|\d[\d,.]*\s*(?:원|백만\s*원|억|%|퍼센트|건|명)|총액|금액|예산|증감|증가|감소|늘었|줄었|비율|퍼센트"
-    r"|비교|차이|차액|기준|충족|이상|이하|초과|미만"
+    r"|\d[\d,.]*\s*(?:원|백만\s*원|억|%|퍼센트|건|명)|증감|증가|감소|늘었|줄었|비율|퍼센트"
+    r"|비교|차이|기준|충족|이상|이하|초과|미만"
 )
 # Routes that always need retrieval and verification; only a plain "qa" route may turn out to be small talk.
 _DOCUMENT_ROUTES = {"search", "criteria_review", "clarification", "comparison", "claim_verification"}

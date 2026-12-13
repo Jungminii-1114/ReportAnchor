@@ -31,7 +31,8 @@ const compiled = { exports: {} };
 new Function('module', 'require', outputFiles[0].text)(compiled, createRequire(import.meta.url));
 const {
   fetchChunkGraphStatus, fetchChunkGraph, ChunkGraphOverlay, Inspector, GraphMap,
-  layout, matches, filterGraph, zoomBy, zoomLevel, labelVisible, initialView, focusTarget,
+  layout, matches, filterGraph, zoomBy, zoomLevel, labelVisible, initialView, focusTarget, placeLabel,
+  reverseDepth, selectionAfterToggle, visibleLabels,
   identity, dragRotation, rotate3D, project3D, faceForward, projectPath, sampleArc,
 } = compiled.exports;
 
@@ -181,6 +182,41 @@ test('depth slice includes the boundary and only permits front-facing exceptions
   }
 });
 
+test('moving the slider right reveals more labels and preserves the default threshold', () => {
+  const normal = { selected: false, matched: false };
+  const depths = Array.from({ length: 101 }, (_, index) => index / 100);
+  assert.equal(reverseDepth(0.05), 0.80);
+  assert.equal(reverseDepth(0.80), 0.05);
+  assert.equal(reverseDepth(0.47), initialView.labelSliceDepth);
+  let previous = 0;
+  for (let step = 5; step <= 80; step++) {
+    const threshold = reverseDepth(step / 100);
+    const count = depths.filter(z => labelVisible(z, threshold, normal)).length;
+    assert.ok(count >= previous);
+    previous = count;
+  }
+});
+
+test('only titles shown together lose shared prefixes and identical titles lead with pages', () => {
+  const [first, second, third, fourth] = layout(graph, 'chunk').vertices;
+  first.title = '분기 실적 보고서 매출';
+  second.title = '분기 실적 보고서 비용';
+  third.title = '요약';
+  fourth.title = '요약';
+  const titles = visibleLabels([first, second, third, fourth]);
+  assert.equal(titles.get(first), '매출');
+  assert.equal(titles.get(second), '비용');
+  assert.equal(titles.get(third), 'p.' + third.members[0].page);
+  assert.equal(titles.get(fourth), 'p.' + fourth.members[0].page);
+  assert.equal(visibleLabels([first]).get(first), '분기 실적 보고…');
+  assert.equal(visibleLabels([third]).get(third), '요약');
+  first.title = '분기 실적 보고서 항목 11';
+  second.title = '분기 실적 보고서 항목 12';
+  assert.deepEqual([...visibleLabels([first, second]).values()], ['항목 11', '항목 12']);
+  const samePage = { ...third, id: 'other' };
+  assert.equal(new Set(visibleLabels([third, samePage]).values()).size, 2);
+});
+
 test('the SVG omits text for distant dots and counts the labels actually rendered', () => {
   const items = Array.from({ length: 6 }, (_, i) => chunk(String(i), 'one', String(i), i, '금액' + i));
   const groups = items.map(node => ({ id: node.id, label: '주제' + node.id, count: 1 }));
@@ -190,9 +226,12 @@ test('the SVG omits text for distant dots and counts the labels actually rendere
   const markup = render(null, '');
   assert.equal(markup.match(/class="cg-dot"/g).length, 6);
   assert.equal(markup.match(/<text /g).length, 2);
-  assert.match(markup, /글자 표시 2 \/ 6/);
-  assert.match(markup, /글자 깊이/);
-  assert.match(markup, /min="0.05" max="0.80" step="0.01" value="0.38"/);
+  assert.match(markup, /보이는 이름 2 \/ 6/);
+  assert.match(markup, /이름 표시 깊이/);
+  assert.match(markup, /묶음/);
+  assert.match(markup, /구간 1개/);
+  assert.match(markup, /aria-valuetext="보이는 이름 2 \/ 6"/);
+  assert.match(markup, /min="0.05" max="0.80" step="0.01" value="0.47"/);
   assert.doesNotMatch(markup, /cg-guides|radialGradient|stroke-dasharray/, 'no sphere backdrop, grid or slice ring');
   assert.equal(markup.match(/<circle /g).length, 12, 'only node hit areas and dots are drawn');
   const exceptions = render({ node: items[2] }, '금액5');
@@ -200,6 +239,27 @@ test('the SVG omits text for distant dots and counts the labels actually rendere
   assert.match(exceptions, /<text [^>]*>주제2/);
   assert.doesNotMatch(exceptions, /<text [^>]*>주제5/);
   assert.match(render(null, '금액2'), /<text [^>]*>주제2/);
+});
+
+test('crowded labels stay inside the map beside a 360px inspector and omit blocked positions', () => {
+  const width = 960 - 48 - 360;
+  const height = 500;
+  const occupied = [];
+  for (const x of [0, -width / 2, width / 2]) {
+    for (const y of [0, -height / 2, height / 2]) {
+      assert.ok(placeLabel({ x, y }, occupied, width, height));
+    }
+  }
+  for (let i = 0; i < 3; i++) assert.ok(placeLabel({ x: 0, y: 0 }, occupied, width, height));
+  assert.equal(placeLabel({ x: 0, y: 0 }, occupied, width, height), undefined);
+  assert.equal(occupied.length, 12);
+  for (const [index, point] of occupied.entries()) {
+    assert.ok(Math.abs(point.x) + 64 + 8 <= width / 2);
+    assert.ok(Math.abs(point.y) + 22 + 8 <= height / 2);
+    for (const other of occupied.slice(index + 1)) {
+      assert.ok(Math.abs(point.x - other.x) >= 136 || Math.abs(point.y - other.y) >= 52);
+    }
+  }
 });
 
 test('filters remove dangling links and search highlights a matching group', () => {
@@ -211,6 +271,31 @@ test('filters remove dangling links and search highlights a matching group', () 
   const markup = renderToStaticMarkup(createElement(GraphMap, { graph, selection: null, query: '15억원' }));
   assert.match(markup, /cg-match/);
   assert.match(markup, /marker-end=/);
+});
+
+test('relation counts include disabled types but exclude connections outside the document', () => {
+  const local = { ...comparison, target: 'c' };
+  const scoped = filterGraph({ ...graph, edges: [...graph.edges, local] }, 'one', ['related']);
+  assert.deepEqual(scoped.counts, { related: 0, contrast: 1, influence: 0 });
+  assert.deepEqual(scoped.edges, []);
+  assert.deepEqual(filterGraph(graph, '', []).counts, { related: 1, contrast: 1, influence: 1 });
+  const render = (component, data) => renderToStaticMarkup(createElement(component, {
+    graph: data, query: '', selection: null,
+  }));
+  assert.match(render(GraphMap, scoped), /role="status">선택한 관계에 해당하는 연결이 없습니다\./);
+  assert.doesNotMatch(render(GraphMap, graph), /선택한 관계에 해당하는 연결/);
+  assert.match(render(Inspector, scoped), /구간 2개 · 보이는 연결 0개/);
+  assert.match(render(Inspector, graph), /구간 4개 · 보이는 연결 3개/);
+});
+
+test('relation toggles retain nodes and visible inspector edges and clear hidden edges', () => {
+  const node = { node: nodes[0] };
+  const edge = { edges: [comparison] };
+  assert.equal(selectionAfterToggle(null, ['related']), null);
+  assert.equal(selectionAfterToggle(node, []), node);
+  assert.equal(selectionAfterToggle(edge, ['contrast']), edge);
+  assert.equal(selectionAfterToggle(edge, ['related']), null);
+  assert.deepEqual(selectionAfterToggle({ edges: graph.edges }, ['contrast']), edge);
 });
 
 test('inspector escapes chunk text and shows both highlighted excerpts and source links', () => {
@@ -225,8 +310,25 @@ test('inspector escapes chunk text and shows both highlighted excerpts and sourc
   assert.doesNotMatch(markup, /<img/);
   assert.match(markup, /&lt;img/);
   const detail = render({ node: nodes[0] });
-  assert.match(detail, /원문 p.1으로 이동/);
+  assert.match(detail, /원문 p\.1 이동/);
   assert.match(detail, /연결된 근거 2개/);
+});
+
+test('comparison headers precede table rows and the region image opens from a named button', () => {
+  const first = { ...nodes[0], kind: 'table', region_image_url: '/region?chunk_id=a',
+    snippet: '단위 원\n| 항목 | 금액 |\n| --- | ---: |\n| 운영비 | 15억원 |\n출처 <script>' };
+  const second = { ...nodes[1], kind: 'table', snippet: '항목    금액\n운영비  24억원' };
+  const markup = renderToStaticMarkup(createElement(Inspector, {
+    graph: { ...graph, nodes: [first, second] }, query: '', selection: { edges: [comparison] },
+  }));
+  const cards = markup.split('<article class="cg-source">').slice(1);
+  assert.equal(cards.length, 2);
+  for (const card of cards) assert.match(card, /^<header><button[^>]*>원문 p\.\d+ 보기.*<\/header><blockquote/);
+  assert.match(cards[0], /단위 원.*<table>.*<th scope="col">금액<\/th>/);
+  assert.match(cards[0], /<td>운영비<\/td><td><mark>15억원<\/mark><\/td>.*출처 &lt;script&gt;/);
+  assert.match(cards[0], /<button[^>]*aria-label="보고서 one 1쪽 원문 영역 확대"[^>]*aria-haspopup="dialog"/);
+  assert.match(cards[0], /원문 p\.1 이동/);
+  assert.match(cards[1], /<blockquote class="cg-rows">항목    금액\n운영비  <mark>24억원<\/mark>/);
 });
 
 test('opening a cluster centers one of its own sections even after contrast pulls them apart', () => {
@@ -247,4 +349,15 @@ test('opening a cluster centers one of its own sections even after contrast pull
     const point = project3D(centered, 300);
     assert.ok(Math.abs(point.x) < 1 && Math.abs(point.y) < 1, 'the target lands at the viewport center');
   }
+});
+
+test('fallback labels stay unique across different shared-prefix groups', () => {
+  const vertices = layout(graph, 'chunk').vertices.slice(0, 4);
+  const titles = ['분기 실적 보고서 매출', '분기 실적 보고서 비용', '연간 실적 보고서 매출', '연간 실적 보고서 비용'];
+  vertices.forEach((vertex, index) => {
+    vertex.title = titles[index];
+    vertex.members = [{ ...vertex.members[0], page: 1 }];
+  });
+  const labels = [...visibleLabels(vertices).values()];
+  assert.equal(new Set(labels).size, 4, labels.join(', '));
 });

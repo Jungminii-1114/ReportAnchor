@@ -1,6 +1,6 @@
 import type {
   ChunkDetail, CompactSessionResult, CreateSessionRequest, DocumentDetail, DocumentItem, DocumentsResponse,
-  Job, JobAccepted, ModelChoices, ModelConfig, ModelConnections, ModelRequest, PageLayout, Provider,
+  Job, JobAccepted, ModelChoices, ModelConfig, ModelConnections, ModelRequest, PageLayout, PageTextLayer, PageTextLine, Provider,
   QueryAccepted, QueryRequest, Session, SessionDetails, UpdateSessionRequest,
 } from './contracts';
 
@@ -78,6 +78,75 @@ function sessionPath(sessionId: string) {
   return `/sessions/${encodeURIComponent(sessionId)}`;
 }
 
+const TEXT_LAYER_CACHE_LIMIT = 64;
+const textLayerCache = new Map<string, PageTextLayer>();
+const pendingTextLayers = new Map<string, {
+  controller: AbortController;
+  promise: Promise<PageTextLayer>;
+  readers: number;
+}>();
+
+function validTextLine(line: PageTextLine) {
+  return line && typeof line.text === 'string' && line.text.trim().length > 0
+    && [line.x, line.y, line.w, line.h].every(value => Number.isFinite(value) && value >= 0 && value <= 1)
+    && line.x < 1 && line.y < 1 && line.w > 0 && line.h > 0
+    && Number.isInteger(line.angle) && Math.abs(line.angle) <= 360;
+}
+
+async function fetchTextLayer(id: string, page: number, signal: AbortSignal): Promise<PageTextLayer> {
+  const layer = await json<PageTextLayer>(`${documentPath(id)}/pages/${page}/text-layer`, { signal });
+  if (layer?.document_id !== id || layer.page !== page || !Array.isArray(layer.lines)
+    || !Number.isFinite(layer.width) || layer.width <= 0 || !Number.isFinite(layer.height) || layer.height <= 0) {
+    throw new Error('Invalid page text layer');
+  }
+  return { ...layer, lines: layer.lines.filter(validTextLine) };
+}
+
+async function pageTextLayer(id: string, page: number, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const key = `${id}:${page}`;
+  const cached = textLayerCache.get(key);
+  if (cached) {
+    textLayerCache.delete(key);
+    textLayerCache.set(key, cached);
+    return cached;
+  }
+
+  let request = pendingTextLayers.get(key);
+  if (!request) {
+    const controller = new AbortController();
+    const promise = fetchTextLayer(id, page, controller.signal).then(layer => {
+      controller.signal.throwIfAborted();
+      textLayerCache.set(key, layer);
+      if (textLayerCache.size > TEXT_LAYER_CACHE_LIMIT) {
+        const oldest = textLayerCache.keys().next().value;
+        if (oldest !== undefined) textLayerCache.delete(oldest);
+      }
+      return layer;
+    }).finally(() => {
+      if (!controller.signal.aborted) pendingTextLayers.delete(key);
+    });
+    request = { controller, promise, readers: 0 };
+    pendingTextLayers.set(key, request);
+  }
+
+  // 같은 지면을 기다리는 마지막 뷰어가 떠날 때만 공유 요청을 취소한다.
+  request.readers++;
+  if (!signal) return request.promise;
+  return new Promise<PageTextLayer>((resolve, reject) => {
+    const abort = () => {
+      reject(signal.reason);
+      request.readers--;
+      if (!request.readers && pendingTextLayers.get(key) === request) {
+        pendingTextLayers.delete(key);
+        request.controller.abort();
+      }
+    };
+    signal.addEventListener('abort', abort, { once: true });
+    request.promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+  });
+}
+
 export const api = {
   health: (signal?: AbortSignal) => checkedFetch('/health', { signal }),
   documents: (signal?: AbortSignal) => json<DocumentsResponse>('/documents', { signal }),
@@ -112,6 +181,7 @@ export const api = {
   },
   pageText: (id: string, page: number, signal?: AbortSignal) =>
     json<{ document_id: string; page: number; text: string }>(`${documentPath(id)}/pages/${page}/text`, { signal }),
+  pageTextLayer,
   pageLayouts: (id: string, signal: AbortSignal) => json<PageLayout[]>(`${documentPath(id)}/page-layouts`, { signal }),
   chunk: (id: string, chunkId: string, signal?: AbortSignal) =>
     json<ChunkDetail>(`${documentPath(id)}/chunks/${encodeURIComponent(chunkId)}`, { signal }),

@@ -154,7 +154,9 @@ class DocumentQAWorkflow:
 
     def _retrieve(self, state):
         task = state["task"]
-        result = retrieve_evidence(RetrievalRequest(task.request_ref, task.question,
+        hint = task.search_hint if isinstance(task.search_hint, str) and task.search_hint.strip() else None
+        query = f"{task.question} {hint.strip()}" if hint else task.question
+        result = retrieve_evidence(RetrievalRequest(task.request_ref, query,
             task.document_scope, task.retrieval_profile), self.retriever, top_k=self.top_k)
         result = _checked(result, RetrievalCandidates, task.request_ref)
         if result.status != "error" and not isinstance(result.data.candidates, list):

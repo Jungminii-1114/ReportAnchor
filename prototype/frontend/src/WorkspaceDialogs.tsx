@@ -39,7 +39,7 @@ export type CompactionDialogContent = { pending: string } | { message: string; e
 
 export function CompactionDialog({ content, onClose }: { content: CompactionDialogContent; onClose: () => void }) {
   const compaction = 'compaction' in content ? content.compaction : null;
-  return <Dialog title="대화 컨텍스트 압축" onClose={onClose}>
+  return <Dialog title="이전 대화 압축" onClose={onClose}>
     <div className="dialog-body compaction-details">
       {'pending' in content ? <p role="status">{content.pending}</p> : 'message' in content ?
         <p role={content.error ? 'alert' : 'status'}>{content.message}</p> : <>

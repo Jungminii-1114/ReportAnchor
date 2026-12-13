@@ -67,6 +67,10 @@ class ModelManager:
         self._profiles: dict[str, ModelConfig] = {}
         self._saved_key: str | None = None
         self.vault = CredentialVault()
+        # `think`를 거부한 (서버, 모델). 다음 호출부터 재전송 없이 1회 시도로 보낸다.
+        self._think_rejected: set[tuple[str, str]] = set()
+        # 스레드(=요청 작업)별 실제 HTTP 시도 수. 재전송도 예산에 포함한다.
+        self._attempts = threading.local()
         allowed = set()
         for h in (*DEFAULT_ALLOWED_OLLAMA_HOSTS, *settings.extra_allowed_ollama_hosts):
             try:
@@ -266,6 +270,16 @@ class ModelManager:
         ))
 
     # ---- 호출 ----
+    def _count_attempt(self) -> None:
+        self._attempts.count = getattr(self._attempts, "count", 0) + 1
+
+    def http_attempts(self) -> int:
+        """현재 스레드가 보낸 /api/chat HTTP 시도 수(`think` 재전송 포함)."""
+        return getattr(self._attempts, "count", 0)
+
+    def reset_http_attempts(self) -> None:
+        self._attempts.count = 0
+
     def chat(self, messages: list[dict[str, str]], *, json_mode: bool = True,
              response_format: dict[str, Any] | str | None = None, num_ctx: int | None = None,
              timeout: float | None = None, cfg: ModelConfig | None = None) -> str:
@@ -279,7 +293,7 @@ class ModelManager:
         if origin not in self.allowed or not self._provider_allowed(cfg.provider, origin, cfg.model):
             raise ModelError("blocked", "허용되지 않은 AI 서버 주소 또는 실행 모드입니다.")
         payload: dict[str, Any] = {"model": cfg.model, "messages": messages, "stream": False}
-        if not self.settings.llm_think:
+        if not self.settings.llm_think and (origin, cfg.model) not in self._think_rejected:
             # 추론형 모델의 사고(thinking) 토큰 폭주를 막는다(실측: N-03 108초 → 수 초).
             payload["think"] = False
         headers = {"Content-Type": "application/json"}
@@ -306,10 +320,15 @@ class ModelManager:
                 follow_redirects=False,  # 허용 주소 밖으로의 리다이렉트 차단
                 trust_env=cfg.provider == "cloud",
             ) as c:
+                self._count_attempt()
                 r = c.post(origin + "/api/chat", json=payload, headers=headers)
                 if "think" in payload and _rejects_think(r):
                     # 구버전 Ollama·비추론 모델이 `think` 필드를 거부하면 빼고 1회만 다시 보낸다.
+                    # 거부를 기억해 이후 호출은 재전송 없이 보낸다. 재전송도 시도 수에 센다.
+                    with self._lock:
+                        self._think_rejected.add((origin, cfg.model))
                     payload.pop("think")
+                    self._count_attempt()
                     r = c.post(origin + "/api/chat", json=payload, headers=headers)
         except httpx.TimeoutException:
             raise ModelError("timeout", "AI 서버 응답 시간이 초과되었습니다.") from None

@@ -2,7 +2,9 @@ import { useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, use
 import type { KeyboardEvent } from 'react';
 import { Minus, Plus, RotateCcw } from 'lucide-react';
 import { IconButton } from '../../Controls';
-import { focusTarget, initialView, labelVisible, layout, levels, matches, zoomBy, zoomLevel } from './layout';
+import {
+  focusTarget, initialView, labelVisible, layout, levels, matches, reverseDepth, shortLabel, visibleLabels, zoomBy, zoomLevel,
+} from './layout';
 import type { Vertex } from './layout';
 import { dragRotation, faceForward, project3D, projectPath, rotate3D } from './sphere';
 import type { Vector } from './sphere';
@@ -24,21 +26,26 @@ function activate(event: KeyboardEvent, action: () => void) {
   }
 }
 
-function shortLabel(text: string, limit: number) {
-  return text.length > limit ? text.slice(0, limit - 1) + '…' : text;
-}
+const labelWidth = 128;
+const labelHeight = 44;
+const gap = 8;
 
-// Prefer a short label directly above the dot. Try nearby rows in crowded patches.
-function placeLabel(point: Point, occupied: Point[], width: number, height: number) {
-  const limit = Math.max(0, width / 2 - 64);
-  const x = Math.max(-limit, Math.min(limit, point.x));
-  const candidates = [-31, 31, -77, 77].map(offset => ({ x, y: point.y + offset }))
-    .filter(candidate => Math.abs(candidate.y) < height / 2 - 20);
-  const position = candidates.find(candidate =>
-    occupied.every(other => Math.abs(other.x - candidate.x) >= 124 || Math.abs(other.y - candidate.y) >= 44))
-    ?? candidates[0] ?? { x, y: point.y };
-  occupied.push(position);
-  return { x: position.x - point.x, y: position.y - point.y };
+// Reserve space in screen coordinates, including the selected label's thicker outline.
+export function placeLabel(point: Point, occupied: Point[], width: number, height: number) {
+  const maxX = (width - labelWidth) / 2 - gap;
+  const maxY = (height - labelHeight) / 2 - gap;
+  if (maxX < 0 || maxY < 0) return;
+  const x = Math.max(-maxX, Math.min(maxX, point.x));
+  const near = labelHeight / 2 + 12;
+  const far = near + labelHeight + gap;
+  for (const offset of [-near, near, -far, far]) {
+    const y = Math.max(-maxY, Math.min(maxY, point.y + offset));
+    if (Math.abs(y - point.y) < labelHeight / 2 + 10) continue;
+    if (occupied.some(other => Math.abs(other.x - x) < labelWidth + gap
+      && Math.abs(other.y - y) < labelHeight + gap)) continue;
+    occupied.push({ x, y });
+    return { x: x - point.x, y: y - point.y };
+  }
 }
 
 export function GraphMap({ graph, query, selection, onSelect }: MapProps) {
@@ -169,13 +176,17 @@ export function GraphMap({ graph, query, selection, onSelect }: MapProps) {
   const priority = (node: typeof nodes[number]) => Number(node.selected) * 2 + Number(node.matched);
   const labeled = nodes.filter(node => node.labeled).sort((a, b) => priority(b) - priority(a) || b.point.z - a.point.z);
   for (const { vertex, point } of labeled) {
-    labels.set(vertex, placeLabel(point, occupied, size.width, size.height));
+    const offset = placeLabel(point, occupied, size.width, size.height);
+    if (offset) labels.set(vertex, offset);
   }
+  const titles = visibleLabels([...labels.keys()]);
+  const labelCount = `보이는 이름 ${labels.size} / ${vertices.length}`;
   // Paint priority labels last without changing tab order as the sphere rotates.
   if (selectedIds.size || hits.size) nodes.sort((a, b) => priority(a) - priority(b));
 
   return <div className="cg-canvas">
-    <svg ref={svg} aria-label="청크 관계 지도" role="group"
+    {!graph.edges.length && <p className="cg-empty" role="status">선택한 관계에 해당하는 연결이 없습니다.</p>}
+    <svg ref={svg} aria-label="구간 관계 지도" role="group"
       onPointerDown={event => {
         if (!event.isPrimary || event.button !== 0) return;
         cancelAnimationFrame(animation.current);
@@ -243,8 +254,9 @@ export function GraphMap({ graph, query, selection, onSelect }: MapProps) {
             {offset && <>
               <line x2={offset.x} y2={offset.y} />
               <g transform={`translate(${offset.x} ${offset.y})`}>
-                <rect x="-60" y="-20" width="120" height="40" rx={level === 'cluster' ? 20 : 10} />
-                <text y="-2">{shortLabel(vertex.title, 9)}
+                <rect x={-labelWidth / 2} y={-labelHeight / 2} width={labelWidth} height={labelHeight}
+                  rx={level === 'cluster' ? labelHeight / 2 : 10} />
+                <text y="-2">{titles.get(vertex)}
                   <tspan x="0" y="13" className="cg-caption">{level === 'chunk'
                     ? shortLabel(vertex.members[0].doc_title, 6) + ' · p.' + vertex.members[0].page
                     : shortLabel(vertex.detail, 11)}</tspan>
@@ -268,14 +280,14 @@ export function GraphMap({ graph, query, selection, onSelect }: MapProps) {
         }}><RotateCcw size={17} /></IconButton>
       </div>
       <div className="cg-depth">
-        <label>글자 깊이
-          <input type="range" min="0.05" max="0.80" step="0.01" value={labelSliceDepth}
+        <label>이름 표시 깊이
+          <input type="range" aria-valuetext={labelCount} min="0.05" max="0.80" step="0.01" value={reverseDepth(labelSliceDepth)}
             onChange={event => {
-              const depth = event.target.valueAsNumber;
+              const depth = reverseDepth(event.target.valueAsNumber);
               setView(current => ({ ...current, labelSliceDepth: depth }));
             }} />
         </label>
-        <span>글자 표시 {labels.size} / {vertices.length}</span>
+        <span>{labelCount}</span>
       </div>
     </div>
   </div>;

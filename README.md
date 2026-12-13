@@ -70,6 +70,10 @@ Design references: [Query Agent MVP](docs/query-agent-mvp.md) and [document pipe
 
 ## How to install
 
+### Docker Compose
+
+See the [Docker guide (한국어)](docs/docker.md) for startup, Ollama connections, hybrid retrieval, and data backup and restore.
+
 ### 1. Prerequisites (One-Time Setup)
 
 You do **not** need to install Python manually — `uv` downloads and manages **Python 3.13 (`>=3.13.9`)** automatically.

@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, isAbort } from './api';
+import type { PageTextLayer } from './contracts';
+import { layoutTextLines, textScaleX } from './pdfTextLayer';
 
 export interface PdfViewerProps {
   documentId: string;
@@ -9,6 +11,7 @@ export interface PdfViewerProps {
   highlight: boolean;
   /** 서버 렌더 배율. 생략하면 기존 1.5 */
   scale?: number;
+  selectable?: boolean;
   onFocusRegion?: (fraction: number) => void;
 }
 
@@ -38,12 +41,68 @@ export async function decodeImage(url: string): Promise<boolean> {
   }
 }
 
-export function PdfViewer({ documentId, page, chunkId, highlight, highlightBlockIds, scale = 1.5, onFocusRegion }: PdfViewerProps) {
+const TextLayer = memo(function TextLayer({ layer }: { layer: PageTextLayer }) {
+  const root = useRef<HTMLDivElement>(null);
+  const lines = layoutTextLines(layer);
+
+  useLayoutEffect(() => {
+    const element = root.current;
+    if (!element) return;
+    const spans = Array.from(element.querySelectorAll<HTMLSpanElement>('.pdf-text-line'));
+    function fit() {
+      // 회전과 scaleX가 반영되기 전의 CSS 너비를 모두 읽은 뒤 한꺼번에 적용한다.
+      const scales = spans.map(span => textScaleX(
+        parseFloat(getComputedStyle(span).width),
+        parseFloat(getComputedStyle(span.parentElement!).width),
+      ));
+      spans.forEach((span, index) => {
+        span.style.transform = `scaleX(${scales[index]})`;
+      });
+    }
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fit);
+    if (observer) observer.observe(element);
+    else fit();
+    document.fonts?.addEventListener('loadingdone', fit);
+    return () => {
+      observer?.disconnect();
+      document.fonts?.removeEventListener('loadingdone', fit);
+    };
+  }, [layer]);
+
+  if (!lines.length) return null;
+  // 스크린 리더에는 지면 대체 텍스트와 기존 원문 텍스트 보기를 제공한다.
+  return <div ref={root} className="pdf-text-layer" aria-hidden="true"
+    style={{ aspectRatio: `${layer.width} / ${layer.height}` }}>
+    {lines.map(({ style, text }, index) => <div className="pdf-text-box" style={style} key={index}>
+      <span className="pdf-text-line">{text}</span>
+    </div>)}
+  </div>;
+});
+
+export function PdfPageFrame({ url, page, layer }: { url: string; page: number; layer?: PageTextLayer }) {
+  return <div className="pdf-page-frame">
+    <img className="pdf-page" src={url} alt={`${page}쪽 PDF 지면`} draggable={false} />
+    {layer && <TextLayer layer={layer} />}
+  </div>;
+}
+
+export function PdfViewer({ documentId, page, chunkId, highlight, highlightBlockIds, scale = 1.5,
+  selectable = true, onFocusRegion }: PdfViewerProps) {
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<PageResult | null>(null);
+  const [textLayer, setTextLayer] = useState<PageTextLayer>();
   const shown = useRef<string | null>(null);
   const baseKey = JSON.stringify([documentId, page, chunkId, highlight, highlightBlockIds, attempt]);
   const key = `${baseKey}@${scale}`;
+
+  useEffect(() => {
+    if (!selectable) return;
+    const controller = new AbortController();
+    api.pageTextLayer(documentId, page, controller.signal).then(layer => {
+      if (!controller.signal.aborted) setTextLayer(layer);
+    }).catch(() => { /* 텍스트를 가져오지 못해도 지면 이미지는 그대로 표시한다. */ });
+    return () => controller.abort();
+  }, [documentId, page, selectable]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -90,5 +149,6 @@ export function PdfViewer({ documentId, page, chunkId, highlight, highlightBlock
     <p role="status">지면을 불러오지 못했습니다.</p>
     <button className="tonal-button" onClick={() => setAttempt(attempt + 1)}>다시 시도</button>
   </div>;
-  return <img className="pdf-page" src={current.url} alt={`${page}쪽 PDF 지면`} draggable={false} />;
+  const layer = selectable && textLayer?.document_id === documentId && textLayer.page === page ? textLayer : undefined;
+  return <PdfPageFrame url={current.url} page={page} layer={layer} />;
 }

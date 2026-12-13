@@ -7,6 +7,7 @@ import re
 
 from rag.contracts import EvidenceItem, is_table_figure_layer
 from rag.nodes._table_evidence import table_year_rows, two_digit_century
+from rag.web.document_scope import match_document_names
 
 _FOUR_DIGIT = re.compile(r"(?<![\d,.])((?:19|20)\d{2})\s*년")
 _TWO_DIGIT = re.compile(r"[’'‘](\d{2})(?=\s*(?:년|예산|실적))")
@@ -453,12 +454,89 @@ def _direction_withhold_reason(fact: str, texts: list[str]) -> str | None:
     return None
 
 
-def withhold_reason(claim_text: str, items: list[EvidenceItem]) -> str | None:
+_PAGE_REFERENCE = re.compile(
+    r"(?<![a-z0-9])(?P<pdf>PDF\s*)?(?P<prefix>p\.?\s*)?"
+    r"(?P<start>[1-9][0-9]{0,3})(?:\s*-\s*(?P<end>[1-9][0-9]{0,3}))?"
+    r"(?(prefix)(?![a-z0-9%년])(?:\s*(?:쪽|페이지))?|\s*(?:쪽|페이지))",
+    re.IGNORECASE,
+)
+_PAGE_COUNT = re.compile(r"\s*(?:짜리|(?:의\s*)?분량)")
+
+
+def _original_pages(item: EvidenceItem) -> set[int]:
+    """이웃 문맥의 expanded_source_refs는 인용한 쪽이 아니다."""
+    pages = set()
+    for ref in item.source_refs:
+        locator = ref.get("source_locator")
+        if not isinstance(locator, dict):
+            locator = {}
+        page = locator.get("pdf_page")
+        if type(page) is int and page > 0:
+            pages.add(page)
+        multiple = locator.get("pdf_pages", ref.get("pdf_pages"))
+        if isinstance(multiple, (list, tuple)):
+            pages.update(number for number in multiple if type(number) is int and number > 0)
+    return pages
+
+
+def evidence_location(item: EvidenceItem, document_names: dict[str, list[str]] | None) -> dict:
+    names = (document_names or {}).get(item.document_id)
+    location = {"pdf_pages": sorted(_original_pages(item))}
+    if names:
+        location["title"] = names[0][:40]
+    return location
+
+
+def scope_page_withhold_reason(
+    claim_text: str, items: list[EvidenceItem], *,
+    document_names: dict[str, list[str]] | None = None,
+    page_labels: dict[tuple[str, int], str] | None = None,
+) -> tuple[str, str] | None:
+    """문서와 쪽을 원래 인용 위치에 대조한다. 인쇄 쪽 번호를 추측해 확정하지 않는다."""
+    cited = {item.document_id for item in items}
+    named = set()
+    if document_names:
+        for spelling, owners in match_document_names(claim_text, document_names):
+            if owners.isdisjoint(cited):
+                return "scope_mismatch", f"인용한 근거에 {spelling} 문서가 없습니다."
+            named.update(owners)
+
+    references = [match for match in _PAGE_REFERENCE.finditer(claim_text)
+                  if not _PAGE_COUNT.match(claim_text, match.end())]
+    if not references:
+        return None
+    locations = {
+        (item.document_id, page)
+        for item in items if not named or item.document_id in named
+        for page in _original_pages(item)
+    }
+    labels = page_labels or {}
+    ambiguous = None
+    for match in references:
+        start = int(match["start"])
+        end = int(match["end"] or start)
+        if any(start <= page <= end for _, page in locations):
+            continue
+        if not match["pdf"]:
+            if any(labels.get(location) == str(start) for location in locations):
+                continue
+            # 같은 문서에서 해당 라벨이 이미 다른 쪽에 있으면 표지 오프셋으로 보지 않는다.
+            labeled_docs = {doc for (doc, _), label in labels.items() if label == str(start)}
+            if any(1 <= page - start <= 12 and doc not in labeled_docs and not labels.get((doc, page))
+                   for doc, page in locations):
+                ambiguous = "page_ambiguous", f"{match[0]}의 인쇄 쪽과 PDF 쪽의 대응을 확인할 수 없습니다."
+                continue
+        return "page_mismatch", f"주장에 적힌 {match[0]}에서 인용한 원문을 확인할 수 없습니다."
+    return ambiguous
+
+
+def withhold_reason(claim_text: str, items: list[EvidenceItem], *,
+                    allow_whole_document: bool = False) -> str | None:
     """지지 판정을 유지할 수 없는 이유. 문제가 없으면 None."""
     fact = asserted_fact(claim_text)
     if is_request_not_statement(fact):
         return "질문이나 요청 문장을 주장으로 옮긴 것이라 사실로 확정할 수 없다."
-    if _WHOLE_DOCUMENT.search(fact):
+    if not allow_whole_document and _WHOLE_DOCUMENT.search(fact):
         return "검색한 일부 근거로 문서 전체에 대한 주장을 확정할 수 없다."
     if reason := table_amount_withhold_reason(fact, items):
         return reason

@@ -1,6 +1,7 @@
 """Local Ollama embeddings, per-document caching, and cosine search."""
 
 from collections import defaultdict
+from contextvars import ContextVar
 from copy import deepcopy
 import hashlib
 from io import BytesIO
@@ -107,6 +108,9 @@ class OllamaEmbeddingClient:
     def embed(self, texts: list[str]) -> np.ndarray:
         vectors, _ = self._embed(texts)
         return vectors
+
+    def embed_queries(self, queries: list[str]) -> np.ndarray:
+        return self.embed(queries)
 
     def _embed(
         self, texts: list[str], *, expected_identity: str | None = None,
@@ -310,6 +314,7 @@ class DenseRetriever:
             store, cache = cache, None
         self.indexed_scope = indexed_scope
         self._embedder = embedder
+        self._query_cache = ContextVar("dense_query_cache", default=None)
         self._cache = cache
         self._store = store
         self._vectors = None
@@ -391,6 +396,29 @@ class DenseRetriever:
                    hit.score) for hit in hits]
         return ranked, self._index_ref(model_identity)
 
+    def prime_queries(self, questions: list[str]) -> None:
+        """Embed one request at a time, retaining the model digest for corpus lookup."""
+        queries = list(dict.fromkeys(question for question in questions if question.strip()))
+        if not queries or not self.chunks:
+            self.clear_query_cache()
+            return
+        model = self.embed_model
+        try:
+            if isinstance(self._embedder, OllamaEmbeddingClient):
+                vectors, identity = self._embedder._embed(queries)
+            else:
+                embed = getattr(self._embedder, "embed_queries", self._embedder.embed)
+                vectors, identity = embed(queries), None
+            matrix = _embedding_matrix(vectors, len(queries))
+        except (EmbeddingError, OSError, httpx.HTTPError, ValueError) as error:
+            # Let each search report the failure (or use Hybrid's existing BM25 fallback).
+            self._query_cache.set({(model, query): str(error) for query in queries})
+            return
+        self._query_cache.set({(model, query): (row, identity) for query, row in zip(queries, matrix)})
+
+    def clear_query_cache(self) -> None:
+        self._query_cache.set(None)
+
     def search(
         self, question: str, top_k: int = 5, *, allowed: set[tuple[str, str]] | None = None,
     ) -> list[dict]:
@@ -407,26 +435,28 @@ class DenseRetriever:
                    if allowed is None or _chunk_identity(chunk) in allowed]
         if not indices:
             return [], {"index_refs": self.index_refs()}
-        if self._store is not None:
-            if isinstance(self._embedder, OllamaEmbeddingClient):
-                query_vectors, model_identity = self._embedder._embed([question])
-            else:
-                query_vectors, model_identity = self._embedder.embed([question]), None
+        cached = (self._query_cache.get() or {}).get((self.embed_model, question))
+        if isinstance(cached, str):
+            raise EmbeddingError(cached)
+        snapshot = None
+        if cached is not None:
+            query, model_identity = cached
+        elif isinstance(self._embedder, OllamaEmbeddingClient):
+            query_vectors, model_identity = self._embedder._embed([question])
             query = _embedding_matrix(query_vectors, 1)[0]
+        else:
+            model_identity = None
+            if self._store is None:
+                snapshot = self._index_snapshot()
+            query = _embedding_matrix(self._embedder.embed([question]), 1)[0]
+        if self._store is not None:
             scopes = sorted({_chunk_identity(self.chunks[index]) for index in indices})
             try:
                 ranked, index_ref = self._store_search(query, top_k, scopes, model_identity)
             except VectorStoreError as error:
                 raise EmbeddingError(f"벡터 저장소를 사용할 수 없습니다: {error}") from error
         else:
-            if isinstance(self._embedder, OllamaEmbeddingClient):
-                # Reuse only corpus vectors verified for the model that embedded this query.
-                query_vectors, model_identity = self._embedder._embed([question])
-                vectors, index_ref = self._index_snapshot(model_identity)
-            else:
-                vectors, index_ref = self._index_snapshot()
-                query_vectors = self._embedder.embed([question])
-            query = _embedding_matrix(query_vectors, 1)[0]
+            vectors, index_ref = snapshot or self._index_snapshot(model_identity)
             if vectors.shape[1] != query.size:
                 raise EmbeddingError("질문과 청크의 임베딩 차원이 다릅니다.")
             scores = vectors[indices] @ query

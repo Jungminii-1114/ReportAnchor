@@ -42,7 +42,7 @@ export interface Edge {
   weight: number;
   directed: boolean;
   reason: string;
-  contrast_details?: { subject: string; left: string[]; right: string[] };
+  contrast_details?: { subject: string; left: string[]; right: string[]; metric?: string; unit?: string };
 }
 
 export interface Graph {

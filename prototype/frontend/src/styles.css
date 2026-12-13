@@ -204,12 +204,35 @@ svg { flex: none; stroke-width: 1.75; }
 .continuous-desk { position: relative; overflow-anchor: none; }
 .continuous-paper { aspect-ratio: 595 / 842; }
 .continuous-paper + .continuous-paper { margin-block-start: 18px; }
+.continuous-paper .pdf-page-frame { height: 100%; }
 .continuous-paper .pdf-page { height: 100%; object-fit: contain; }
 .continuous-paper .paper-placeholder { height: 100%; aspect-ratio: auto; }
 /* 지면 배율: 폭만 바꾸고 높이는 aspectRatio가 따라온다. 확대하면 가로 스크롤이 생긴다. */
 .continuous-desk .continuous-paper { width: calc(min(100%, var(--paper-width)) * var(--pdf-zoom, 1)); max-width: none; }
 .continuous-desk[data-zoomed] { scrollbar-gutter: stable; }
-.pdf-page { display: block; width: 100%; height: auto; }
+.pdf-page-frame { position: relative; width: 100%; container-type: inline-size; }
+.pdf-page { display: block; width: 100%; height: auto; user-select: none; -webkit-user-drag: none; }
+/* 지면 크기 정보를 불러오기 전에도 이미지의 object-fit: contain 영역에 맞춘다. */
+.pdf-text-layer {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  max-width: 100%;
+  max-height: 100%;
+  container-type: inline-size;
+  overflow: hidden;
+}
+.pdf-text-box { position: absolute; line-height: 1; transform-origin: center; }
+.pdf-text-line {
+  display: block;
+  width: max-content;
+  white-space: pre;
+  transform-origin: left center;
+  color: transparent;
+  user-select: text;
+  cursor: text;
+}
+.pdf-text-line::selection { background: rgba(29, 108, 224, 0.28); color: transparent; }
 .paper-placeholder { display: grid; justify-items: center; align-content: center; gap: 8px; aspect-ratio: 600 / 760; padding: 16px; text-align: center; color: var(--on-surface-variant); }
 .reader-empty { display: grid; gap: 12px; justify-items: center; text-align: center; color: var(--on-surface-variant); }
 .reader-bar { display: flex; align-items: center; flex: 0 0 var(--header-size); padding: 0 8px; }
@@ -228,6 +251,14 @@ svg { flex: none; stroke-width: 1.75; }
 .review-header { padding: 0 10px 0 20px; }
 .review-header h1 { font-size: 16px; font-weight: 650; }
 .review-actions { display: flex; }
+.review-actions .popup-content { width: min(288px, calc(100vw - 16px)); }
+.review-actions .popup-content small, .review-actions fieldset p {
+  display: block;
+  color: var(--on-surface-variant);
+  font-size: 12px;
+  word-break: keep-all;
+}
+.review-actions fieldset p { padding: 0 12px 4px; }
 .popup-content .evidence-switch { justify-content: space-between; }
 .evidence-switch input[role='switch'] {
   appearance: none; position: relative; width: 34px; height: 20px; cursor: pointer;
@@ -288,6 +319,19 @@ svg { flex: none; stroke-width: 1.75; }
 .answer-formula > p + p { margin-top: 4px; }
 .evidence-notice, .thread-notice { color: var(--on-surface-variant); font-size: 12px; overflow-wrap: anywhere; }
 .evidence-notice { margin: 6px 0 0 8px; }
+.scope-notice { margin: 0 0 6px 8px; color: var(--on-surface-variant); font-size: 12px; overflow-wrap: anywhere; }
+.claim-count { color: var(--on-surface-variant); }
+.claim-note { color: var(--on-surface-variant); font-size: 12px; }
+.claim-atoms { display: grid; gap: 4px; margin: 6px 0 0; padding-inline-start: 12px; border-inline-start: 2px solid var(--primary-container); font-size: 13px; }
+.claim-atom-verdict { color: var(--primary); font-weight: 600; }
+.claim-atom-verdict.verdict-contradicted { color: var(--error); }
+.claim-atom-verdict.verdict-insufficient, .claim-atom-verdict.verdict-error { color: var(--on-surface-variant); }
+.answer-checklist [data-single-occurrence] { color: color-mix(in srgb, var(--primary) 45%, var(--on-surface-variant)); }
+.summary-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.summary-table th, .summary-table td { padding: 6px 8px; border-block-end: 1px solid var(--surface-container-highest); text-align: start; vertical-align: top; overflow-wrap: anywhere; }
+.summary-table th { color: var(--on-surface-variant); font-weight: 600; }
+.summary-table td:first-child { width: 56px; color: var(--on-surface-variant); font-family: var(--font-meta); font-size: 12px; white-space: nowrap; }
+.summary-excerpts { margin-top: 0; }
 .thread-notice { padding-inline: 8px; }
 .inline-citation { line-height: 0; }
 .cite-pill {
@@ -300,7 +344,7 @@ svg { flex: none; stroke-width: 1.75; }
   color: var(--on-container);
   font: 600 11px/1 var(--font-meta);
 }
-.answer-disclosure { margin-top: 4px; }
+.answer-disclosure { margin-top: 4px; scroll-margin-bottom: 112px; }
 .answer-disclosure > summary {
   width: fit-content;
   min-height: 32px;
@@ -333,7 +377,8 @@ svg { flex: none; stroke-width: 1.75; }
 .table-context { margin-bottom: 8px; font-size: 12px; }
 .table-context dt, .document-info dt { color: var(--on-surface-variant); }
 .table-context dd, .document-info dd { min-width: 0; overflow-wrap: anywhere; }
-.pending-answer { color: var(--on-surface-variant); }
+.pending-answer { color: var(--on-surface-variant); overflow-wrap: anywhere; }
+.pending-answer small { margin-inline-start: 8px; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .composer-wrap { padding: 8px 20px clamp(12px, 4.55vh, 44px); }
 .composer {
   display: flex;
@@ -344,7 +389,15 @@ svg { flex: none; stroke-width: 1.75; }
   background: var(--surface-container-high);
 }
 .composer textarea { display: block; width: 100%; min-width: 0; min-height: var(--hit-size); max-height: 128px; field-sizing: content; resize: none; padding: 10px; border-radius: var(--radius-small); background: transparent; }
-.composer-hint { padding: 0 8px 4px; color: var(--on-surface-variant); font-size: 12px; }
+.composer-hint {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 8px;
+  padding: 0 8px 4px;
+  color: var(--on-surface-variant);
+  font-size: 12px;
+}
+.composer-hint .truncate { flex: 1; min-width: 0; }
 .send-button { border-radius: 50%; }
 .upload-progress { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0 20px 4px; padding: 8px 12px; border-radius: var(--radius-small); background: var(--surface-container); font-size: 12px; }
 .upload-progress progress { flex: 1; min-width: 64px; height: 8px; }

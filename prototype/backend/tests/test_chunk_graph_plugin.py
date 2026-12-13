@@ -53,8 +53,8 @@ def test_similarity_alone_never_creates_influence():
 
 
 @pytest.mark.parametrize(("left", "right"), [
-    ("2023년 10억원", "2024년 12억원"), ("50%", "50명"), ("10억 원", "20억 원"), ("세전", "세후"),
-    ("단위 백만원", "단위 천원"),
+    ("2023년 10억원", "2024년 12억원"), ("10억 원", "20억 원"),
+    ("1억원", "120백만원"), ("US$1,821.9", "2,000달러"),
 ])
 def test_contrast_values_are_visible_and_nearby(left, right):
     graph = client_for({"a": ["운영비는 " + left], "b": ["운영비 " + right]}).get(PATH).json()
@@ -62,6 +62,8 @@ def test_contrast_values_are_visible_and_nearby(left, right):
     assert edge["type"] == "contrast"
     details = edge["contrast_details"]
     assert details["subject"] == "운영비"
+    assert details["metric"] == "운영비"
+    assert details["unit"]
     assert details["left"][0] in left and details["right"][0] in right
     first, second = graph["nodes"]
     assert first["id"] != second["id"]
@@ -71,11 +73,43 @@ def test_contrast_values_are_visible_and_nearby(left, right):
     assert first["region_image_url"] == "/api/documents/a/pages/1/region?chunk_id=row+%261"
 
 
+@pytest.mark.parametrize(("metric", "left", "right", "unit"), [
+    ("체재기간", "6.5일", "6.3일", "일"),
+    ("방문율", "12.3%", "10.1%", "%"),
+    ("증감률", "2.0%p", "1.5%p", "%p"),
+    ("체재일수", "7박", "6박", "박"),
+    ("조사기간", "1분기", "2분기", "분기"),
+    ("지출액", "US$1,821.9", "US$1,800", "US$"),
+    ("체재 기간", "6.5일", "6.3일", "일"),
+])
+def test_contrast_names_the_metric_and_both_measurements(metric, left, right, unit):
+    graph = client_for({"a": [f"{metric}은 {left}", f"{metric} {right}"]}).get(PATH).json()
+    edge, = graph["edges"]
+    assert edge["type"] == "contrast"
+    assert edge["reason"] == f"{metric}: {left} vs {right}"
+    assert edge["contrast_details"] == dict(subject=metric.split()[-1], metric=metric, unit=unit,
+                                           left=[left], right=[right])
+
+
 @pytest.mark.parametrize(("left", "right"), [
     ("서울 지하철 승객 80명", "서울 도서관 예산 30억원"),
     ("서울 80명", "서울 30억원"),
     ("서울 승객 80명, 예산 10억원", "서울 승객 80명, 수익 30억원"),
     ("운영비 현황. 방문자 30명", "운영비 현황. 직원 40명"),
+    ("기간 | 1 | 2 | 3", "기간 6.3일"),
+    ("기간 1", "기간 6.3일"),
+    ("기간 1월", "기간 6.3일"),
+    ("기간 1일정", "기간 6.3일"),
+    ("기간 12", "기간 13"),
+    ("조사 기간 10일", "체재 기간 6.3일"),
+    ("운영비 50%", "운영비 50명"),
+    ("운영비 세전", "운영비 세후"),
+    ("운영비 단위 백만원", "운영비 단위 천원"),
+    ("운영비 US$1,821.9", "운영비 1,821백만원"),
+    ("운영비 1억 원", "운영비 100백만원"),
+    ("운영비 1.5백만원", "운영비 1,500,000원"),
+    ("운영비 US$1,821.90", "운영비 1821.9달러"),
+    ("운영비 2023년 10억원", "운영비 2024년 10억원"),
 ])
 def test_contrast_requires_different_values_for_the_same_metric(left, right):
     graph = client_for({"a": [left, right]}).get(PATH).json()
@@ -85,7 +119,7 @@ def test_contrast_requires_different_values_for_the_same_metric(left, right):
 def test_contrast_highlights_only_the_values_bound_to_the_shared_metric():
     graph = client_for({"a": ["서울 승객 80명 예산 10억원", "서울 승객 90명 수익 30억원"]}).get(PATH).json()
     edge, = graph["edges"]
-    assert edge["contrast_details"] == dict(subject="승객", left=["80명"], right=["90명"])
+    assert edge["contrast_details"] == dict(subject="승객", metric="승객", unit="명", left=["80명"], right=["90명"])
 
 
 def influences(graph):
