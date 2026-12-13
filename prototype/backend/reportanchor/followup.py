@@ -29,7 +29,8 @@ _FORM_PATTERNS = (
 _SHORT_RE = re.compile(r"짧게|간단히|간략히|한\s*줄로|한두\s*문장|요점만|핵심만|\bshort(?:er)?\b|\bbrief\b", re.IGNORECASE)
 # 줄 수 지정: "3줄로", "세 문장으로", "핵심 3줄만". 줄 수는 1-10만 받는다.
 _LINE_COUNT_RE = re.compile(r"(?<![가-힣\d])(\d{1,2}|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)\s*(?:줄|문장)(?![가-힣]*(?:바꿈|간격))"
-                            r"(?:\s*(?:로|으로|만|이내|정도|안으로|안에|짜리))*")
+                            r"(?:\s*(?:로|으로|만|이내|정도|안으로|안에|짜리|컷))*")
+_ENGLISH_LINE_COUNT = re.compile(r"\b(10|[1-9])[\s-]*(?:lines?|sentences?)\b", re.IGNORECASE)
 _KOREAN_COUNTS = {"한": 1, "두": 2, "세": 3, "네": 4, "다섯": 5, "여섯": 6, "일곱": 7, "여덟": 8, "아홉": 9, "열": 10}
 # 줄이기 요청: "너무 길어", "줄여 줘". 길이 단서(short)로 읽는다.
 # "비용을 줄이는 법"처럼 내용을 묻는 말은 줄이기 요청이 아니다. 직전 답을 줄여 달라는 말만 받는다.
@@ -97,15 +98,13 @@ def negation_parts(question: str) -> tuple[str, str] | None:
     match = _NEGATION_RE.search(question)
     if not match or not question[:match.start()].strip() or not question[match.end():].strip():
         return None
-    if not re.search(r"아니라|아니고|말고", match.group(0)):
-        return None
     return question[:match.start()], question[match.end():]
 
 
-def line_count(question: str) -> int | None:
+def line_count(question: str, *, digits_only: bool = False) -> int | None:
     """"3줄로", "세 문장으로"처럼 요청한 줄 수(1-10). 없거나 범위 밖이면 None."""
-    match = _LINE_COUNT_RE.search(question)
-    if not match:
+    match = _LINE_COUNT_RE.search(question) or _ENGLISH_LINE_COUNT.search(question)
+    if not match or (digits_only and not match[1].isdigit()):
         return None
     word = match.group(1)
     count = int(word) if word.isdigit() else _KOREAN_COUNTS[word]
@@ -132,34 +131,28 @@ def merge_output_format(question: str, model_output_format: object) -> dict[str,
     return clean_output_format(result)
 
 
-def _bare_reaction(question: str, pattern: re.Pattern[str]) -> bool:
-    """반응 표현을 빼면 남는 내용이 거의 없는지. "H1에서 지원 대상이 무슨 뜻이야?"는 새 질문이다."""
-    text = pattern.sub(" ", question)
-    text = re.sub(r"(?:야|요|돼|되|네|다|어|해|하|겠|는데|은데|잖아|진짜|정말|너무|좀|이게|그게|저게|뭐|뭔|이|가|게)",
-                  " ", text)
-    return len(re.sub(r"[\s.,!?？\x7e]+", "", text)) <= 6
-
-
-def _format_only(question: str) -> bool:
+def _format_only(question: str, *, strict: bool = False) -> bool:
     """형식 단서를 빼면 남는 내용어가 거의 없는 짧은 요청인지. 새 질문을 형식 변경으로 오인하지 않는다."""
-    text = question
+    text = _ENGLISH_LINE_COUNT.sub(" ", question)
     for _, pattern in _FORM_PATTERNS:
         text = pattern.sub(" ", text)
     text = _SHORT_RE.sub(" ", _DETAILED_RE.sub(" ", _SHORTEN_RE.sub(" ", _LINE_COUNT_RE.sub(" ", text))))
     text = re.sub(r"너무|핵심(?:만|으로)?|요점|내용|중요한\s*것|길어|길다", " ", text)
-    text = re.sub(r"(?:다시|좀|더|한번|한\s*번|만|으로|로|해\s*줘|해줘|해\s*주세요|줘|주세요|정리|보여|바꿔|써|만들어|알려|부탁|요약)",
+    text = re.sub(r"(?:다시|좀|더|한\s*번|만|으로|로|해\s*줘|해\s*주세요|줘|주세요|정리|보여|바꿔|써|만들어|알려|부탁|요약)",
                   " ", text)
+    if strict:
+        return not re.search(r"\w", text)
     return len(re.sub(r"[\s.,!?\x7e]+", "", text)) <= 6
 
 
 # 반응·정정·형식 요청에 흔히 쓰는 말(이 말로 시작하는 어절은 새 질문의 내용어로 세지 않는다).
 _REACTION_STEMS = (
-    "무슨", "뭔", "뭐", "말", "소리", "뜻", "이해", "쉽게", "쉬운", "쉽", "다시", "설명", "풀어", "알기", "자세", "짧게",
+    "무슨", "뭔", "뭐", "말", "소리", "뜻", "이해", "쉬운", "쉽", "다시", "설명", "풀어", "알기", "자세",
     "줄여", "요약", "정리", "그게", "그거", "그건", "그걸", "이게", "이거", "이건", "저거", "문서", "자료", "파일", "답변",
-    "내용", "해줘", "해", "주세요", "줘", "얘기", "이야기", "아닌데", "아니", "아냐", "맞지", "맞아", "맞죠", "직전", "방금",
+    "내용", "해", "줘", "얘기", "이야기", "아니", "아냐", "맞지", "맞아", "맞죠", "직전", "방금",
     "위에", "앞에", "좀", "더", "다", "제발", "그냥", "있잖아", "초등학생", "어린이", "누구나",
-    "모르", "잘", "주실", "주세", "해주", "알려", "자꾸", "계속", "이러", "엉뚱", "핵심", "간단", "짧", "길", "표로",
-    "목록", "문장", "글머리", "한줄", "보여", "말고",
+    "모르", "잘", "주실", "주세", "알려", "자꾸", "계속", "이러", "엉뚱", "핵심", "간단", "짧", "길", "표로",
+    "목록", "문장", "글머리", "한줄", "보여",
 )
 _REACTION_WORD = re.compile(r"(?:세요|래요|줘요?|해요|할래|볼래|줄래)$|^(?:\d+|한|두|세|네|다섯)\s*(?:줄|문장|단락)")
 _PAGE_OR_FIGURE = re.compile(r"\d+\s*(?:쪽|페이지)|(?<![A-Za-z])p\.?\s*\d+", re.IGNORECASE)
@@ -169,7 +162,6 @@ _ASKS = re.compile(r"[?？]|맞(?:아|지|죠|나|는지|습니까)|뭐(?:야|�
 _TOPIC_WORD = re.compile(r"[가-힣A-Za-z0-9%]{2,}")
 _DOCUMENT_ID = re.compile(r"^[A-Za-z]{1,3}\d{1,3}(?:[가-힣]{0,3})$")
 _QUOTED_TEXT = re.compile(r'''"[^"\n]+"|'[^'\n]+'|“[^”\n]+”|‘[^’\n]+’|「[^」\n]+」|『[^』\n]+』''')
-_ENGLISH_LINE_COUNT = re.compile(r"\b(?:10|[1-9])[\s-]*(?:lines?|sentences?)\b", re.IGNORECASE)
 
 
 def has_new_question(question: str) -> bool:
@@ -188,16 +180,24 @@ def has_new_question(question: str) -> bool:
     return bool(words or _PAGE_OR_FIGURE.search(rest)) and bool(targeted)
 
 
+def counted_revision(question: str) -> bool:
+    """숫자로 줄 수만 지정한 요청은 N-10을 기다리지 않고 직전 요약에 적용한다."""
+    if line_count(question, digits_only=True) is None:
+        return False
+    if new_inquiry_signal(question) or has_new_question(question):
+        return False
+    return _format_only(_CORRECTION_LEAD.sub("", question), strict=True)
+
+
 def classify_followup(question: str, *, has_previous: bool) -> str:
-    """코드로 판단한 후속 종류. 직전 턴이 없으면 항상 none이다."""
+    """모델을 사용할 수 없을 때만 후속 종류를 추정한다."""
     if not has_previous or small_talk(question):
         return "none"
-    if _SCOPE_CORRECTION_RE.search(question):
-        # 정정과 함께 새 질문이 들어오면 되묻지 않고 새 질문으로 처리한다(범위는 질문의 문서 지칭으로 정한다).
-        return "none" if has_new_question(question) else "scope_correction"
     if has_new_question(question) or new_inquiry_signal(question):
-        # 구체적인 내용을 새로 묻는 말("30%가 무슨 뜻이야?", "2쪽 짧게")은 직전 답의 재배치·설명으로 삼키지 않는다.
+        # 문서 정정과 함께 쪽이나 수치를 지정해도 새 질문으로 처리한다.
         return "none"
+    if _SCOPE_CORRECTION_RE.search(question):
+        return "scope_correction"
     # 새 질문 내용이 없으면(위에서 걸렀다) 길게 말한 혼란·불만도 후속 반응이다.
     if _COMPLAINT_RE.search(question):
         return "complaint"
@@ -227,17 +227,16 @@ _FACT_ROUTES = ("T-01", "T-02", "T-03", "T-04")
 
 
 def accept_model_followup(model_kind: object, question: str, *, has_previous: bool,
-                          model_output_format: object = None, model_route: object = None) -> str:
-    """코드 판단을 우선하고, N-10이 추가로 인식한 후속 요청에서 새 사실 질문을 걸러낸다."""
-    code = classify_followup(question, has_previous=has_previous)
-    if not has_previous or small_talk(question) or len(question.strip()) > 120:
-        return code
-    if model_kind in ("format_change", "confusion", "complaint") and (
-            new_inquiry_signal(question) or model_route in _FACT_ROUTES):
-        # N-10 스스로 사실 조회 경로를 골랐으면 후속 표시와 모순이다: 새 질문으로 처리한다.
+                          model_output_format: object = None, model_route: object = None,
+                          effective_route: str | None = None) -> str:
+    """N-10이 선택한 후속 요청에서 새 사실 질문을 걸러낸다."""
+    if not has_previous or model_kind not in FOLLOWUP_KINDS or model_kind == "none":
         return "none"
-    if code != "none" or model_kind not in FOLLOWUP_KINDS or model_kind == "none":
-        return code
+    if small_talk(question) or len(question.strip()) > 120:
+        return "none"
+    if new_inquiry_signal(question) or model_route in _FACT_ROUTES or effective_route in _FACT_ROUTES:
+        # 모델의 원래 경로나 가드가 보정한 경로가 사실 조회이면 새 질문으로 처리한다.
+        return "none"
     if model_kind == "scope_correction":
         return "none" if has_new_question(question) else "scope_correction"
     if model_kind == "format_change" and clean_output_format(model_output_format) is None:

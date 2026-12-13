@@ -698,6 +698,21 @@ def _claim_note(entry: dict) -> str | None:
     return None
 
 
+def _claim_scope_example(docs: dict) -> str:
+    fallback = "선택한 문서의 특정 쪽 주장을 뽑아 검증해 줘"
+    if len(docs) != 1:
+        return fallback
+    key, doc = next(iter(docs.items()))
+    title = re.sub(r"\.pdf$", "", (doc.get("title") or "").strip(), flags=re.IGNORECASE)
+    # 업로드 파일 이름 앞에 붙은 문서 식별자는 예시에서 제외한다.
+    title = re.sub(r"^[A-Za-z]{1,3}\d{1,3}(?:[_\s.-]+|$)", "", title).strip()
+    if not title or title == key or title == doc.get("document_id"):
+        return fallback
+    count = doc.get("page_count")
+    page = "1쪽" if type(count) is int and count > 0 else "특정 쪽"
+    return f"‘{title}’ 문서 {page}의 주장을 뽑아 검증해 줘"
+
+
 def project_t04(result: dict, docs: dict) -> dict:
     engine_sources = result.get("sources") or []
     evidence = evidence_index(engine_sources, docs, by_claim=True)
@@ -752,7 +767,7 @@ def project_t04(result: dict, docs: dict) -> dict:
     citations = registry.citations()
     sources = cited_evidence(evidence_index(engine_sources, docs), {citation.chunk_id for citation in citations})
     if not items and status == "clarification":
-        summary = "주장을 뽑을 문서와 쪽을 알려 주세요. 예: 'H5 문서 3쪽의 주장을 뽑아 검증해 줘'"
+        summary = f"주장을 뽑을 문서와 쪽을 알려 주세요. 예: '{_claim_scope_example(docs)}'"
         answer = compose_text(summary)
     else:
         summary = f"주장 {len(items)}건을 원문과 대조했습니다." if items else "검증할 주장을 찾지 못했습니다."

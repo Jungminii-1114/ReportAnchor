@@ -14,15 +14,18 @@ from rag.contracts import (
     TargetBundle, TargetExtraction, UnitConversion,
 )
 from rag.nodes._criteria_support import MODEL_ERRORS, exact_keys, failure, model_failure, strict_json, text
+from rag.nodes.accounting_axes import (
+    BUDGET, DECLARED_UNITS, EXPENDITURE, NATURE_NAMES, NATURE_WORDS as _NATURE_WORDS,
+    PLAN_SCOPE, SCOPE_ALIASES, SCOPE_WORDS as _SCOPE, WON_SCALE, is_subtype, scope_axis as _scope_axis,
+)
 from rag.nodes.define_comparison import validate_spec
 from rag.nodes._table_evidence import source_table_year_rows
 
 _UNITS = {
-    "원": ("krw", 0), "천원": ("krw", 3), "백만원": ("krw", 6),
-    "억원": ("krw", 8), "억": ("krw", 8), "조원": ("krw", 12),
-    "달러": ("usd", 0), "USD": ("usd", 0), "백만달러": ("usd", 6),
-    "명": ("people", 0), "천명": ("people", 3), "건": ("count", 0),
-    "천건": ("count", 3), "%": ("percent", 0), "%p": ("percent_point", 0),
+    **DECLARED_UNITS,
+    "억": ("krw", 8), "조원": ("krw", 12),
+    "달러": ("usd", 0), "백만달러": ("usd", 6),
+    "천명": ("people", 3), "천건": ("count", 3), "%p": ("percent_point", 0),
 }
 # '백만 원'·'천 명'처럼 한글 단위 안에 띄어쓰기가 있어도 같은 단위로 읽는다(이슈 #59). 이름은 _unit_name으로 붙인다.
 _UNIT_PATTERN = "|".join(
@@ -32,11 +35,19 @@ _UNIT_PATTERN = "|".join(
 
 def _unit_name(text):
     return "".join(text.split()) if text else text
-_UNIT_LABEL = re.compile(r"단위\s*[:：]\s*(" + _UNIT_PATTERN + r")(?![\w%])")
+
+
+_UNIT_LABEL = re.compile(r"단위\s*[:：]\s*")
+# 단위 뒤에는 괄호 안의 설명 구절만 허용한다. 단일 표기나 비율은 다른 단위일 수 있다.
+_UNIT_DECLARATION = re.compile(
+    rf"(?P<unit>{_UNIT_PATTERN})\s*[)）]?\s*"
+    r"(?:[（(]\s*(?P<note>[^\W\d_]+(?:\s+[^\W\d_]+)+)\s*[)）]\s*[)）]?)?\s*"
+)
 _TABLE_HEADER_UNIT = re.compile(r"[（(]\s*(" + _UNIT_PATTERN + r")\s*[）)]")
 # 값·단위 뒤에 붙을 수 있는 조사. 그 밖의 글자가 붙으면 다른 단위나 단어로 본다.
 _PARTICLE = (r"(?:이었으며|이었다|이므로|입니다|이었고|이며|이고|이다|으로|에서|에|로|은|는|이|가|을|를|과|와|의)"
              r"(?:$|[^가-힣A-Za-z0-9])")
+_NOTE_UNIT = re.compile(rf"(?<!\w)(?:{_UNIT_PATTERN})(?=$|\s|{_PARTICLE})")
 _NUMBER = re.compile(
     r"(?<![\d.,+\-−△▲(])(?P<sign>[+\-−△▲]|\()?[ \t]*"
     r"(?P<value>\d{1,3}(?:,\d{3})+|\d+)(?P<fraction>\.\d+)?"
@@ -103,15 +114,6 @@ _SOURCE_YEAR = re.compile(
     r"(?<![\w\d])(?P<fiscal>FY\s*)?(?P<year>(?:19|20)\d{2}|[’'‘]?\d{2})\s*(?:년도|년)?"
     r"(?=[()（\s:：|/]|$)", re.I
 )
-_NATURE_WORDS = re.compile(r"추가경정(?:예산)?|추경(?:예산)?|수정예산|본예산|당초예산|정부안|요구안|결산|집행\s*실적|실적|전망|잠정|추정|계획|예산")
-_NATURE_CANON = {"추가경정": "추경", "추가경정예산": "추경", "추경예산": "추경",
-                 "수정예산": "추경", "당초예산": "본예산", "집행실적": "실적"}
-_SCOPE = re.compile(
-    r"(?:집계\s*범위|포함\s*범위)\s*[:：]\s*([^;|\n()]+)|"
-    r"기관\s*전체(?:\s*합계)?|연결(?:\s*기준)?|별도(?:\s*기준)?|"
-    r"부서\s+[A-Za-z가-힣0-9]+|(?:세부|하위)\s*항목|"
-    r"(?:지출|수입)\s*(?:계획|예산)(?![가-힣])"
-)
 _NOTE_MARK = re.compile(r"\*+|[※†‡]|주\s*\d+\)")
 # '4,532백만원1)'·'경상운영비¹⁾'처럼 번호로 단 각주. 같은 번호의 본문이 있어야 해소된다.
 _SUPERSCRIPT = re.compile(r"[⁰¹²³⁴-⁹]+")
@@ -135,15 +137,7 @@ def _compact(s):
 
 def _canonical_scope(s):
     compact = _compact(s)
-    if compact in {"지출계획", "지출예산", "수입계획", "수입예산"}:
-        return compact[:2]
-    if compact in {"기관전체", "기관전체합계"}:
-        return "기관전체"
-    return compact.removesuffix("기준") if compact in {"연결기준", "별도기준"} else compact
-
-
-# 더 좁은 이름은 '예산'의 한 종류일 수 있어 서로 다르다고 입증되지 않는다.
-_BUDGET_KINDS = {"본예산", "추경", "정부안", "요구안"}
+    return SCOPE_ALIASES.get(compact, compact)
 
 
 def _nature_relation(left, right):
@@ -152,19 +146,9 @@ def _nature_relation(left, right):
         return "unknown"
     if left == right:
         return "same"
-    if ("예산" in (left, right)) and ({left, right} - {"예산"} <= _BUDGET_KINDS):
+    if is_subtype(left, right) or is_subtype(right, left):
         return "unknown"
     return "different"
-
-
-def _scope_axis(scope):
-    if scope in ("지출", "수입"):
-        return "budget_account"
-    if scope in ("연결", "별도"):
-        return "consolidation"
-    if scope == "기관전체" or scope.startswith("부서") or scope in ("세부항목", "하위항목"):
-        return "organization"
-    return None
 
 
 def _scope_relation(left, right):
@@ -204,8 +188,8 @@ def _note_number(line):
 
 
 def _nature(s):
-    s = re.sub(r"(?:지출|수입)\s*계획(?![가-힣])", "", s)
-    values = {_NATURE_CANON.get(_compact(m[0]), _compact(m[0])) for m in _NATURE_WORDS.finditer(s)}
+    s = PLAN_SCOPE.sub("", s)
+    values = {NATURE_NAMES[_compact(m[0])] for m in _NATURE_WORDS.finditer(s)}
     return next(iter(values)) if len(values) == 1 else "unconfirmed"
 
 
@@ -405,18 +389,31 @@ def _local_metric(lines, index, metric):
     return None
 
 
-# NW 표 변환 결과의 열 머리: '예산(백만원) / ’25년'
+# NW 표 변환 결과의 열 머리: '표제(단위) / 연도'
 _PROJECTED_HEADER = re.compile(r"^(?P<caption>[^/:：\n]{0,40}?)\s*(?:\((?P<unit>" + _UNIT_PATTERN + r")\))?\s*/\s*(?P<column>[^/:：\n]{1,30})$")
 _PROJECTED_ROW = re.compile(r"^(?P<label>[^:：\n]{1,80}?)\s*[:：]\s*(?P<value>\S.*)$")
 _ROW_NUMBERING = re.compile(r"^\s*(?:[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+\.|\(\d{1,2}\)|\d{1,2}\.)\s*")
 
 
 def _local_unit(line):
-    match = _UNIT_LABEL.search(line.text)
-    if match:
-        return _unit_name(match[1])
+    parts = _UNIT_LABEL.split(line.text)
+    if len(parts) > 1:
+        if len(parts) != 2:
+            return None
+        declaration = _UNIT_DECLARATION.fullmatch(parts[1])
+        if not declaration or _NOTE_UNIT.search(declaration["note"] or ""):
+            return None
+        return _unit_name(declaration["unit"])
     header = _PROJECTED_HEADER.match(line.text.strip())
     return _unit_name(header["unit"]) if header and header["unit"] else None
+
+
+def _can_inherit_table_unit(column):
+    """연도, 확인된 단위와 비교 기준을 빼고 남은 표기를 표 전체 단위로 덮지 않는다."""
+    remainder = _SOURCE_YEAR.sub("", column)
+    for pattern in (_TABLE_HEADER_UNIT, _SCOPE, _NATURE_WORDS, _NON_ANNUAL, _ANNUAL, _NOTE_MARK):
+        remainder = pattern.sub("", remainder)
+    return not remainder.strip(" \t()（）,·")
 
 
 def _consecutive(first, second):
@@ -446,6 +443,8 @@ def _is_whole_value(line, token, following=""):
         tail = tail + "\n" + following if following else tail
     unit = _unit_name((token["unit"] or "").strip())
     if not unit and (_ATTACHED_TEXT.match(tail) or _SPACED_UNIT.match(tail)):
+        return False
+    if unit and re.match(r"\s*/\s*[가-힣A-Za-z%]", tail):
         return False
     if _RANGE_AFTER.match(tail) or _COMPOUND_AFTER.match(tail) or _is_change_amount(tail):
         return False
@@ -538,6 +537,11 @@ def _candidate_windows(item, target, spec):
             _MD_SEPARATOR.fullmatch(separator.text[a:b].strip()) for a, b in dividers
         ):
             continue
+        preceding = lines[index - 1] if index and _consecutive(lines[index - 1], header) else None
+        table_unit = _local_unit(preceding) if preceding else None
+        if preceding and _UNIT_LABEL.search(preceding.text) and table_unit is None:
+            # 단위가 명시됐지만 모호한 경우 열 머리만으로 확정하지 않는다.
+            continue
         for col, (a, b) in enumerate(cells):
             matches = [m for m in _years(header.text) if a <= m.start() and m.end() <= b]
             if len(matches) != 1 or _year(matches[0], periods, explicit) != target.period.value:
@@ -546,6 +550,18 @@ def _candidate_windows(item, target, spec):
                 continue
             if _CHANGE_LABEL.search(header.text[a:b].replace(spec.metric, "")):
                 continue
+            # 표 전체와 연도별 열에 적힌 단위는 차원과 배율이 모두 같아야 한다.
+            cell = _Line(header.item, header.text[a:b], header.start + a)
+            column_units = {_unit_name(unit) for unit in _TABLE_HEADER_UNIT.findall(cell.text)}
+            if table_unit:
+                if not _can_inherit_table_unit(cell.text):
+                    continue
+                column_units.add(table_unit)
+            if len({_UNITS[unit] for unit in column_units}) > 1:
+                continue
+            unit_line = preceding if table_unit else None
+            if unit_line is None and column_units:
+                unit_line = cell
             for row_index in range(index + 2, len(lines)):
                 row = lines[row_index]
                 spans = _cell_ranges(row)
@@ -560,19 +576,13 @@ def _candidate_windows(item, target, spec):
                     continue
                 if not _is_whole_value(_Line(row.item, row.text[:right], row.start), token):
                     continue
-                unit_line = (lines[index - 1] if index and _consecutive(lines[index - 1], header)
-                             and _local_unit(lines[index - 1]) else None)
-                # '| 2024년(백만원) |'처럼 연도 머리글 칸에 단위가 있으면 그 칸을 단위 근거로 쓴다(이슈 #59).
-                cell = _Line(header.item, header.text[a:b], header.start + a)
-                if unit_line is None and _TABLE_HEADER_UNIT.search(cell.text):
-                    unit_line = cell
                 yield _make_candidate(target, token, row, header, matches[0], row, lines, row_index,
                                       header.text[a:b], unit_line, table_row=True)
 
     yield from _projected_rows(lines, target, spec, periods, explicit)
     scopes = [constraint for constraint in spec.constraints if constraint.type == "aggregation_scope"]
     nature = next((constraint.value for constraint in spec.constraints if constraint.type == "value_nature"), None)
-    if (not scopes and (not nature or _nature(nature) == "예산")) or _expenditure_requested(spec):
+    if (not scopes and (not nature or _nature(nature) == BUDGET)) or _expenditure_requested(spec):
         yield from _expenditure_rows(item, lines, target, spec, periods, explicit,
                                      require_total=not scopes)
 
@@ -588,7 +598,7 @@ def _anchored_table_rows(item, target, spec, periods, explicit):
         columns = [segment(position) for position in fact["column_headers"]]
         metric = [line for line in rows if _compact(_ROW_NUMBERING.sub("", line.text)) == _compact(spec.metric)]
         years = [(line, match) for line in columns for match in _years(line.text)]
-        units = [(line, _unit_name(match[1])) for line in columns if (match := _TABLE_HEADER_UNIT.search(line.text))]
+        units = [(line, _unit_name(label)) for line in columns for label in _TABLE_HEADER_UNIT.findall(line.text)]
         if fact.get("unit_label") and fact.get("unit"):
             # 이슈 #34: NW가 원문 위치로 확인한 셀 단위. 열 머리 단위와 다르면 아래에서 단위가 둘이라 건너뛴다.
             label = fact["unit_label"].strip()
@@ -619,7 +629,7 @@ def _anchored_table_rows(item, target, spec, periods, explicit):
 
 
 def _expenditure_requested(spec):
-    return any(c.type == "aggregation_scope" and _canonical_scope(c.value) == "지출"
+    return any(c.type == "aggregation_scope" and _canonical_scope(c.value) == EXPENDITURE
                for c in spec.constraints)
 
 
@@ -631,7 +641,7 @@ def _expenditure_rows(item, lines, target, spec, periods, explicit, *, require_t
         return [line for line in lines if span.context_start <= line.start < span.context_end]
 
     for row, section_span, unit_span, header_span, row_span in table_rows:
-        if (_canonical_scope(row["table_section"]) != "지출"
+        if (row["unit"] not in WON_SCALE or _canonical_scope(row["table_section"]) != EXPENDITURE
                 or _compact(row["row_label"]) != _compact(spec.metric)):
             continue
         total_span = None
@@ -851,7 +861,7 @@ def _collect_candidates(target, spec, items):
                 results[identity] = replace(candidate, extraction=replace(x, metric_label=spec.metric))
     options = list(results.values())
     if _expenditure_requested(spec):
-        scoped = [option for option in options if _canonical_scope(option.extraction.aggregation_scope) == "지출"]
+        scoped = [option for option in options if _canonical_scope(option.extraction.aggregation_scope) == EXPENDITURE]
         if scoped:
             return scoped
     whole = [option for option in options if "aggregation_total" in option.extraction.anchors]
@@ -939,7 +949,7 @@ def _judge(spec, records, uncertain, notes=None):
     good = all(x.extraction_status == "extracted" for x in records)
     a, b = records
     if good:
-        # 이슈 #59: 같은 표 같은 행의 두 연도 칸은 표가 정한 같은 기준(예산 종류·집계 범위)을 공유한다.
+        # 이슈 #59: 같은 표 같은 행의 두 연도 칸은 표가 정한 같은 기준(수치 성격·집계 범위)을 공유한다.
         # 두 칸 모두 그 기준이 적혀 있지 않을 때만 '같음'으로 보고, 한쪽이라도 적혀 있으면 기존 규칙을 따른다.
         row = same_table_row(a, b)
         for dimension, code, relation in (
@@ -981,9 +991,7 @@ def _judge(spec, records, uncertain, notes=None):
                 relation = _scope_relation(actual, constraint.value)
             else:
                 wanted = _nature(constraint.value)
-                # '예산' 요청은 본예산·추경 등 예산의 한 종류이면 충족한다.
-                relation = ("same" if wanted == "예산" and actual in _BUDGET_KINDS
-                            else _nature_relation(actual, wanted))
+                relation = "same" if is_subtype(actual, wanted) else _nature_relation(actual, wanted)
             if relation == "unknown":
                 uncertain.append(ComparisonIssue("constraint", "CONSTRAINT_UNCONFIRMED", [record.target_id]))
             elif relation == "different":

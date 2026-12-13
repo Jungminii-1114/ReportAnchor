@@ -126,7 +126,8 @@ def test_confusion_after_the_empty_selection_notice_explains_and_offers_examples
     job1, first, _ = ask(client, fake, [], session_id, "이 문서의 핵심 내용을 알려줘")
     assert first["summary_text"] == CLARIFY_NO_DOCUMENT
     _, second, kinds = ask(client, fake, list(ids.values()), session_id, "뭔 소리야 이해가 안 돼", job1,
-                           n10={"route": "needs_clarification", "chat_reply": None, "reason": "모호"})
+                           n10={"route": "needs_clarification", "followup_kind": "confusion"})
+    assert kinds == ["N-10"]
     text = second["summary_text"]
     assert second["thread_status"] == "clarification"
     assert "선택되지 않아서" in text and "3개" in text

@@ -51,7 +51,27 @@ from .public_view import (
 )
 
 logger = logging.getLogger(__name__)
-MAX_RENDER_PX = 4096
+# 렌더 크기 상한. 긴 변 하나로 자르면 1920x14291pt 같은 초장문 웹 PDF의 가로가 550px로 뭉개진다.
+# 총 픽셀 면적과 축별 안전 상한으로 제한해, 보통 쪽은 요청 배율 그대로, 긴 쪽은 면적만큼만 줄인다.
+MAX_RENDER_PIXELS = 24_000_000
+MAX_AXIS_PX = 16384
+
+
+def render_zoom(width: float, height: float, scale: float) -> float:
+    """요청 배율을 면적·축 상한 안으로 줄인 실제 렌더 배율."""
+    width, height = max(float(width), 1.0), max(float(height), 1.0)
+    zoom = min(scale, math.sqrt(MAX_RENDER_PIXELS / (width * height)), MAX_AXIS_PX / max(width, height))
+    # PyMuPDF는 픽셀 크기를 올림하고, 잘라 낸 영역은 경계가 소수점이면 한 픽셀 더 생긴다.
+    # 그 여유까지 넣어도 상한을 넘지 않도록 배율을 조금씩 낮춘다(보통 쪽은 그대로 통과).
+    def fits(value: float) -> bool:
+        columns, rows = math.ceil(width * value) + 1, math.ceil(height * value) + 1
+        return columns * rows <= MAX_RENDER_PIXELS and max(columns, rows) <= MAX_AXIS_PX
+
+    for _ in range(64):
+        if fits(zoom):
+            break
+        zoom *= 0.999
+    return zoom
 HIGHLIGHT_RGB = (0x1F / 255, 0x6B / 255, 0x54 / 255)  # #1F6B54
 LOCAL_NUM_CTX = 16384  # 엔진 OllamaClient 기본값과 같게 둔다(클라우드에는 보내지 않음)
 MAX_ENGINE_TOP_K = 10
@@ -136,8 +156,7 @@ def render_page_png(path: Path, page_no: int, scale: float, highlight_bboxes: li
         for bbox in highlight_bboxes:
             page.draw_rect(pymupdf.Rect(bbox) + (-2, -2, 2, 2), color=HIGHLIGHT_RGB, fill=HIGHLIGHT_RGB,
                            fill_opacity=0.18, stroke_opacity=0.85, width=0.8, overlay=True)
-        longest = max(page.rect.width, page.rect.height) or 1
-        eff = min(scale, MAX_RENDER_PX / longest)
+        eff = render_zoom(page.rect.width, page.rect.height, scale)
         return page.get_pixmap(matrix=pymupdf.Matrix(eff, eff), alpha=False).tobytes("png")
 
 
@@ -271,8 +290,7 @@ def render_region_png(path: Path, page_no: int, bboxes: list[list[float]], scale
         area &= page.rect
         if area.is_empty:
             raise ValueError("잘라 낼 영역이 페이지 밖에 있습니다.")
-        longest = max(area.width, area.height) or 1
-        eff = min(scale, MAX_RENDER_PX / longest)
+        eff = render_zoom(area.width, area.height, scale)
         return page.get_pixmap(matrix=pymupdf.Matrix(eff, eff), clip=area, alpha=False).tobytes("png")
 
 
@@ -1016,14 +1034,27 @@ class RagAdapter:
             ids = resolved["ids"]
         turn_state.update(executed=list(ids), mentioned=resolved["mentioned"], scope_notice=resolved["notice"])
         explicit_claim = claim_request(question) is not None
-        kind = "none" if explicit_claim else followup.classify_followup(question, has_previous=previous is not None)
+        kind = "none"
+        if previous and not explicit_claim:
+            if not self.models.enabled(cfg):
+                kind = followup.classify_followup(question, has_previous=True)
+            elif previous.get("tool") == "T-05" and followup.counted_revision(question):
+                kind = "format_change"
         if (previous and kind == "none" and not explicit_claim and scope_question is not question
                 and resolved["mentioned"] and resolved.get("matched_by") == "name"
-                and not followup.has_new_question(scope_question)):
+                and not followup.has_new_question(scope_question) and not followup.new_inquiry_signal(question)):
             kind = "scope_correction"  # 문서 이름을 부정하고 바로잡은 경우만 범위 정정이다
-        if kind == "scope_correction" and resolved["mentioned"] and resolved.get("matched_by") == "content":
-            kind = "none"  # 내용으로 짚은 문서는 범위 정정이 아니라 그 문서에 대한 새 질문이다
-        art["followup_kind"] = kind
+        art["followup_kind"] = "none"
+
+        def handle_followup(candidate, output_format=None):
+            if not previous or candidate == "none":
+                return None
+            if candidate == "scope_correction" and resolved["matched_by"] == "content":
+                return None  # 내용으로 짚은 문서는 범위 정정이 아니라 그 문서에 대한 새 질문이다
+            art["followup_kind"] = candidate
+            return self._followup_review(job_id, ref, mode, question, top_k, docs, candidate, output_format,
+                                         previous, nodes, art, turn_state, track_checkpoints=track_checkpoints)
+
         if previous and previous.get("pending_intent") and followup.affirmative(question):
             with self.lock:
                 intent_job = payload.get("previous_turn_job_id") or payload.get("previous_job_id")
@@ -1035,11 +1066,8 @@ class RagAdapter:
             message = "그 작업은 이미 실행했어요. 다른 작업이 필요하면 질문을 새로 적어 주세요."
             return build_review(ref, mode, "clarification", summary=message, answer=compose_text(message),
                                 route="needs_clarification")
-        if previous and kind != "none":
-            review = self._followup_review(job_id, ref, mode, question, top_k, docs, kind, None, previous,
-                                           nodes, art, turn_state, track_checkpoints=track_checkpoints)
-            if review is not None:
-                return review
+        if (review := handle_followup(kind)) is not None:
+            return review
 
         if message := self._unreadable_pages_notice(question, ids, docs):
             # "62쪽 내용이 뭐야?"인데 그 쪽에 읽을 글자가 없다: 모델을 부르지 않고 이유를 바로 알린다.
@@ -1073,6 +1101,10 @@ class RagAdapter:
                                has_previous=previous is not None)
         art["n10"] = decision.to_artifact() if isinstance(decision, router.RouteDecision) else None
         if isinstance(decision, ModelError):
+            if previous and decision.code in ("disabled", "unreachable", "timeout"):
+                review = handle_followup(followup.classify_followup(question, has_previous=True))
+                if review is not None:
+                    return review
             self._checkpoint(job_id, "N-10", "error", error_code=decision.code)
             return build_review(ref, mode, "error", summary="답변을 생성하지 못했습니다.",
                                 answer=compose_text(decision.message), error_message=decision.message)
@@ -1080,7 +1112,7 @@ class RagAdapter:
                 and yes_no_question(question) and claim_request(question) is None):
             # 숫자 없는 확인 질문은 되묻지 않고 선택 문서의 근거로 바로 답한다.
             decision = replace(decision, route="T-01", target_tool="T-01", executed_tool="T-01",
-                               guard="yes_no_question", message=None)
+                               guard="yes_no_question", message=None, followup_kind="none", output_format=None)
             art["n10"] = decision.to_artifact()
         # 모델을 쓰지 않거나 분류가 실패해 interpret를 거치지 않은 전체 요약도 형식을 지킨다.
         if decision.executed_tool == "T-05" and decision.ai_route is None and (fmt := followup.output_format(question)):
@@ -1090,11 +1122,8 @@ class RagAdapter:
         route = decision.route
         self._checkpoint(job_id, "N-10", "completed", route=route, ai_route=decision.ai_route,
                          executed_tool=decision.executed_tool, guard=decision.guard)
-        if previous and kind == "none" and decision.followup_kind != "none":
-            # 코드가 놓친 짧은 후속 요청은 N-10 판단을 코드 가드(accept_model_followup)로 거른 뒤 처리한다.
-            review = self._followup_review(job_id, ref, mode, question, top_k, docs, decision.followup_kind,
-                                           decision.output_format, previous, nodes, art, turn_state,
-                                           track_checkpoints=track_checkpoints)
+        if kind == "none" and decision.followup_kind != "none":
+            review = handle_followup(decision.followup_kind, decision.output_format)
             if review is not None:
                 return review
         if route == "general_chat":
@@ -1126,7 +1155,7 @@ class RagAdapter:
                                       track_checkpoints=track_checkpoints)
         if ids and _CLAIM_EXTRACTION_RE.search(question) and not quoted_statement(question) \
                 and decision.route not in ("general_chat", router.DECISION_ROUTE):
-            # "H5 문서 3쪽의 주장을 뽑아 검증해 줘": 문서에서 주장을 뽑아 검증한다(document_claims).
+            # 선택한 문서의 지정된 쪽에서 주장을 뽑아 검증한다(document_claims).
             if len(ids) != 1:
                 message = f"주장을 뽑을 문서 하나를 질문에 적어 주세요. 선택한 문서: {self._titles(ids, docs)}"
                 return build_review(ref, mode, "clarification", summary=message, answer=compose_text(message),
@@ -1150,8 +1179,8 @@ class RagAdapter:
                 # "모든 소프트웨어는 무조건 C등급이 맞아?"처럼 숫자 없는 확인 질문은 원문 근거로 바로 결론을 답한다.
                 decision = self._answer_instead(job_id, decision, art, "yes_no_question")
             else:
-                message = ("확인할 내용을 한 문장으로 적어 주세요. 예: ‘이 사업의 기간은 2년이 맞아?’ 또는 "
-                           "‘검증: 사업 기간은 2년이다.’")
+                message = ("확인할 내용을 한 문장으로 적어 주세요. 예: ‘이 문서에 나온 평균 기간은 2년이 맞아?’ 또는 "
+                           "‘검증: 문서에 나온 평균 기간은 2년이다.’")
                 return build_review(ref, mode, "clarification", summary=message, answer=compose_text(message), route=route)
         if decision.executed_tool == "T-02" and is_plain_question(question):
             review = self._run_tool(job_id, ref, mode, question, top_k, ids, docs, decision, context, nodes,
@@ -1783,7 +1812,7 @@ class RagAdapter:
             view = project_t03(result, docs, distinct_targets=True)
             view["comparison_memory"] = self._reusable_memory(view.get("comparison_memory"))
         elif kind == "claim_verification":
-            view = project_t04(result, docs)
+            view = project_t04(result, {key: docs[key] for key in ids})
         elif kind == "summary":
             view = project_t05(result, docs)
         else:

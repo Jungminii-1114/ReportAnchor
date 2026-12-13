@@ -36,7 +36,7 @@ from rag.workflows.comparative_analysis import ComparativeAnalysisWorkflow
 from rag.workflows.criteria_review import MAX_CRITERIA, CriteriaReviewWorkflow
 from rag.workflows.claim_verification import ClaimReviewTask, ClaimScope, ClaimVerificationWorkflow
 from rag.workflows.document_summary import SummaryDocument, split_summary_and_amounts, summarize_document
-from rag.workflows.summary_writer import (CLOUD_SUMMARY_BUDGET, LOCAL_SUMMARY_BUDGET, GroundedSummaryWriter,
+from rag.workflows.summary_writer import (SUMMARY_CONFIG, GroundedSummaryWriter,
                                           OutputFormat, SummaryCache, SummaryCacheKey)
 from rag.web.document_scope import ScopeDocument, document_names, extract_topic_terms
 from rag.nodes._claim_guards import asks_for_whole_document
@@ -48,6 +48,43 @@ from rag.web.chat import confirms_reference, conversational_reply, is_document_r
 from rag.web.query_router import route_question
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+# Older reviews supplied an explicit scope even for projections without table metadata.
+_LEGACY_REVIEW_SCOPES = ("지출", "수입", "기관 전체")
+
+
+def _table_scope(chunk, blocks):
+    """Suggest a label for review. A caption or shared header cannot confirm aggregation scope."""
+    context = chunk.get("table_context") or {}
+    title = context.get("title")
+    if isinstance(title, str) and title.strip():
+        source = context.get("title_source")
+        if source is None:
+            return title.strip()
+        block = blocks.get(source.get("block_id")) if isinstance(source, dict) else None
+        if (block and not is_search_only(block) and block.get("pdf_page") in chunk["pdf_pages"]
+                and (block.get("doc_id"), block.get("version_sha256")) == (chunk["doc_id"], chunk["version_sha256"])
+                and title.strip() in block.get("text", "")):
+            return title.strip()
+    if not context.get("cells"):
+        return None
+    facts = anchored_table_cells(chunk, blocks)
+    if not facts or len(facts) != len(context["cells"]):
+        return None
+    for axis in ("column_headers", "row_headers"):
+        for level in zip(*(fact[axis] for fact in facts)):
+            labels = {span.text.strip() for span in level}
+            if len(labels) != 1:
+                break
+            label, = labels
+            if not re.fullmatch(r"[’'‘]?\d+(?:년(?:도)?|분기|월|일)?", label):
+                return label
+    return None
+
+
+def _valid_review_scope(scope, chunk, blocks):
+    return scope is None or scope in _LEGACY_REVIEW_SCOPES or scope == _table_scope(chunk, blocks)
 
 
 def _record_node(steps, node, result=None, *, status="success", error_code=None, **counts):
@@ -655,11 +692,22 @@ class Workspace:
         approvals = self.records.get(key, {}).get("human_approvals", {})
         if not isinstance(approvals, dict) or not approvals or not self._review_pdf_matches(key, demo):
             return {}
-        return {chunk_id: approval for chunk_id, approval in approvals.items()
-                if isinstance(approval, dict) and approval.get("table_scope") in (None, "지출", "수입", "기관 전체")
-                and (chunk := demo.lookup.get(chunk_id)) is not None and chunk.get("review_required")
-                and not is_search_only_chunk(chunk, demo.blocks)
-                and approval.get("fingerprint") == self._review_fingerprint(demo, chunk)}
+        restored = {}
+        for chunk_id, approval in approvals.items():
+            chunk = demo.lookup.get(chunk_id)
+            if (not isinstance(approval, dict) or not chunk or not chunk.get("review_required")
+                    or is_search_only_chunk(chunk, demo.blocks)
+                    or approval.get("fingerprint") != self._review_fingerprint(demo, chunk)):
+                continue
+            scope = approval.get("table_scope")
+            if not _valid_review_scope(scope, chunk, demo.blocks):
+                continue
+            # Earlier inferred labels had no confirmation flag. Preserve the review
+            # without treating such a label as a reviewer-confirmed scope.
+            if scope and scope not in _LEGACY_REVIEW_SCOPES and approval.get("table_scope_confirmed") is not True:
+                approval = dict(approval, table_scope=None)
+            restored[chunk_id] = approval
+        return restored
 
     @staticmethod
     def _review_lines(demo, chunk):
@@ -750,6 +798,7 @@ class Workspace:
                 spans = chunk["source_spans"]
                 entries.append(dict(document_key=key, title=self.records[key]["title"], chunk_id=chunk["chunk_id"],
                     text=chunk["text"], pages=chunk["pdf_pages"], review_required=chunk["chunk_id"] not in approvals,
+                    suggested_table_scope=_table_scope(chunk, demo.blocks),
                     human_review=approvals.get(chunk["chunk_id"]), fingerprint=self._review_fingerprint(demo, chunk),
                     focus_lines=[dict(id=line["id"], text=line["text"])
                                  for line in self._review_lines(demo, chunk)],
@@ -759,7 +808,7 @@ class Workspace:
                         pages=[dict(page=n, count=counts[n]) for n in sorted(counts)])
 
     def decide_review(self, key, chunk_id, fingerprint, approved, *, table_scope=None, focus_regions=None):
-        if type(approved) is not bool or table_scope not in (None, "지출", "수입", "기관 전체"):
+        if type(approved) is not bool:
             raise ValueError("검토 판정 또는 표의 범위가 올바르지 않습니다.")
         with self.model_lock, self.lock:
             demo = self.demo(key)
@@ -768,6 +817,8 @@ class Workspace:
                 raise ValueError("검색 전용 항목은 원문 근거로 승인할 수 없습니다.")
             if not chunk or not chunk.get("review_required") or fingerprint != self._review_fingerprint(demo, chunk):
                 raise ValueError("검토 대상이 바뀌었습니다. 내용을 다시 열어 원문을 확인하세요.")
+            if not _valid_review_scope(table_scope, chunk, demo.blocks):
+                raise ValueError("검토 판정 또는 표의 범위가 올바르지 않습니다.")
             original = self.records[key].get("human_approvals", {})
             approvals = dict(original)
             if approved:
@@ -780,6 +831,8 @@ class Workspace:
                     raise ValueError("PDF 원문 영역과 연결된 추출만 승인할 수 있습니다.")
                 focus = self._review_focus_regions(demo, chunk, focus_regions)
                 approvals[chunk_id] = dict(fingerprint=fingerprint, approved_at=self._now(), table_scope=table_scope)
+                if table_scope is not None and table_scope not in _LEGACY_REVIEW_SCOPES:
+                    approvals[chunk_id]["table_scope_confirmed"] = True
                 if focus:
                     approvals[chunk_id]["focus_regions"] = focus
             else:
@@ -1465,7 +1518,7 @@ class Workspace:
 
     def _summary_writer(self, key, client, revision=None):
         """문서마다 GroundedSummaryWriter를 실행하는 함수. 모델 잠금은 Map 호출 사이마다 내준다."""
-        budget = CLOUD_SUMMARY_BUDGET if client.provider == "cloud" else LOCAL_SUMMARY_BUDGET
+        budget = SUMMARY_CONFIG.cloud if client.provider == "cloud" else SUMMARY_CONFIG.local
 
         progress = {"title": "", "steps": 0}
 
@@ -1479,7 +1532,7 @@ class Workspace:
             progress.update(title=re.sub(r"\.pdf$", "", self.records[document_key]["title"], flags=re.IGNORECASE)[:30],
                             steps=0)
             self._update_job(key, stage=f'{progress["title"]} 요약 문장 작성 중')
-            verifier = VerifyGroundingNode(client, source_blocks=demo.blocks, batch_size=3,
+            verifier = VerifyGroundingNode(client, source_blocks=demo.blocks, batch_size=SUMMARY_CONFIG.verify_batch_size,
                                            document_names=self._gate_names([(document_key, demo)]),
                                            page_labels=self._page_labels([(document_key, demo)]))
             writer = GroundedSummaryWriter(client, verifier=verifier, budget=budget, cache=self.summary_cache,

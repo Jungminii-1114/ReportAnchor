@@ -270,3 +270,23 @@ def test_text_layer_response_for_text_blank_and_image(client, page):
 @pytest.mark.parametrize("document, page", [("unknown", 1), ("sample", 0), ("sample", 4), ("missing", 1)])
 def test_text_layer_not_found(client, document, page):
     assert client.get(f"/api/documents/{document}/pages/{page}/text-layer").status_code == 404
+
+
+def test_very_long_single_page_renders_sharp_width_within_pixel_budget(tmp_path):
+    """초장문 1쪽 웹 PDF(1920x14291pt)는 긴 변 하나가 아니라 총 면적으로 제한해 가로가 뭉개지지 않는다."""
+    from reportanchor.rag_adapter import MAX_AXIS_PX, MAX_RENDER_PIXELS
+
+    path = tmp_path / "long-web-page.pdf"
+    with pymupdf.open() as doc:
+        doc.new_page(width=1920, height=14291).insert_text((72, 100), "Long page")
+        doc.new_page(width=595, height=841).insert_text((72, 100), "A4 page")
+        doc.save(path)
+
+    long_page = pymupdf.Pixmap(render_page_png(path, 1, 4.0, []))
+    assert 1780 <= long_page.width <= 1810  # 예전 긴 변 4096 제한이면 약 550px였다
+    assert long_page.width * long_page.height <= MAX_RENDER_PIXELS
+    assert max(long_page.width, long_page.height) <= MAX_AXIS_PX
+
+    for scale in (2.0, 3.0, 4.0):  # 보통 A4 쪽은 요청 배율 그대로 렌더한다
+        a4 = pymupdf.Pixmap(render_page_png(path, 2, scale, []))
+        assert (a4.width, a4.height) == (round(595 * scale), round(841 * scale))

@@ -7,21 +7,24 @@ from fractions import Fraction
 import re
 
 from rag.contracts import ClaimVerification, ContextSpan, DraftClaim, EvidenceItem, Verdict, is_search_only, is_table_figure_layer
+from rag.nodes.accounting_axes import BUDGET, DECLARED_UNITS, EXPENDITURE_PLAN, OTHER_UNIT_PATTERN, WON_SCALE as _SCALE
 
 _YEAR = r"(?:(?:19|20)\d{2}|[’'‘]\d{2})년"
 _NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
-_UNIT = r"(?:백만\s*원|천\s*원|억\s*원|원)"
-_SCALE = {"원": 1, "천원": 1_000, "백만원": 1_000_000, "억원": 100_000_000}
-_CASH = rf"[+−-]?{_NUMBER}\s*{_UNIT}"
+_WON = r"(?:백만\s*원|천\s*원|억\s*원|원)"
+_UNIT = rf"(?:{_WON}|{OTHER_UNIT_PATTERN})"
+_CASH = rf"[+−-]?{_NUMBER}\s*{_WON}"
+_VALUE = rf"[+−-]?{_NUMBER}\s*{_UNIT}"
+_QUANTITY = re.compile(rf"([+−-]?{_NUMBER})\s*({_UNIT})")
 _SUBJECT = r"[가-힣A-Za-z][가-힣A-Za-z0-9· /()]{0,75}?"
 _PREDICATE = r"(?:입니다|이다|(?:이|가)\s*맞습니다|으로\s*잡혀\s*있(?:다|어|습니다))?[.]?"
 _CLAIM = re.compile(
     rf"(?P<year>{_YEAR})\s+(?P<subject>{_SUBJECT})(?:은|는|이|가)\s*(?:총\s*)?"
-    rf"(?:(?P<rejected>{_CASH})(?:이|가)\s*아니라\s+)?(?P<actual>{_CASH}){_PREDICATE}"
+    rf"(?:(?P<rejected>{_CASH})(?:이|가)\s*아니라\s+)?(?P<actual>{_VALUE}){_PREDICATE}"
 )
 _POST_YEAR = re.compile(
     rf"(?P<subject>{_SUBJECT})(?:은|는|이|가)\s+(?P<year>{_YEAR})에?\s*(?:총\s*)?"
-    rf"(?P<actual>{_CASH}){_PREDICATE}"
+    rf"(?P<actual>{_VALUE}){_PREDICATE}"
 )
 _CHANGE_CLAIM = re.compile(
     rf"(?P<base>{_YEAR})\s+대비\s+(?P<year>{_YEAR})\s+(?P<subject>{_SUBJECT})\s+"
@@ -29,7 +32,7 @@ _CHANGE_CLAIM = re.compile(
 )
 _DIRECTIONAL_CHANGE = re.compile(
     rf"(?P<year>{_YEAR})\s+(?P<subject>{_SUBJECT})(?:은|는|이|가)\s*(?:(?:전년(?:도)?|작년)\s*(?:보다|대비)\s*)?"
-    rf"(?P<actual>{_NUMBER}\s*{_UNIT})\s*(?P<direction>늘었다|줄었다|증가했(?:다|습니다)|"
+    rf"(?P<actual>{_NUMBER}\s*{_WON})\s*(?P<direction>늘었다|줄었다|증가했(?:다|습니다)|"
     rf"감소했(?:다|습니다)|증액됐(?:다|습니다)|감액됐(?:다|습니다))[.]?"
 )
 _TABLE_COMPARISON = re.compile(
@@ -43,12 +46,12 @@ _PAIR = re.compile(
 )
 _AB = re.compile(rf"(?P<year>{_YEAR})\s+(?P<metric>{_SUBJECT})\s*\((?P<kind>A|A\+B)\)")
 _TOTAL_CHANGE = re.compile(r"합\s*계\s*\(B\)")
-_UNIT_LINE = re.compile(rf"(?:예산\s*\(\s*({_UNIT})\s*\)|\(?\s*단위\s*[:：]\s*({_UNIT})\s*\)?)")
+_UNIT_LINE = re.compile(rf"(?:{BUDGET}\s*\(\s*({_UNIT})\s*\)|\(?\s*단위\s*[:：]\s*({_UNIT})\s*\)?)")
 _TABLE_SECTION = re.compile(r"[❍○◦]\s*(?P<section>[가-힣][가-힣 ]{0,24})")
 _SINGLE_AMOUNT = re.compile(_NUMBER)
 _DELTA = re.compile(rf"[+−△-]?{_NUMBER}")
 
-_PRINTED = re.compile(rf"[+−△-]?{_NUMBER}\s*(?:{_UNIT}|%)")
+_PRINTED = re.compile(rf"[+−△-]?{_NUMBER}\s*(?:{_WON}|%)")
 _PRINTED_FORMAT = re.compile(rf"\s*[,(]\s*{_PRINTED.pattern}(?:\s*,\s*{_PRINTED.pattern})?\s*(?:증가|감소|증|감)?\s*\)?[.]?")
 
 
@@ -65,13 +68,29 @@ class _Fact:
     year: int
     amount: Fraction
     proof: tuple[_Block, ...]
+    unit: str
     total: bool = False
     base_year: int | None = None
 
+    @property
+    def dimension(self):
+        return DECLARED_UNITS[self.unit][0]
+
+    @property
+    def value(self):
+        return _normalized_value(self.amount, self.unit)
+
+
+def _normalized_value(amount: Fraction, unit: str) -> Fraction:
+    """원화만 원으로 환산한다. 다른 단위는 표에 인쇄된 수치를 유지한다."""
+    return amount * _SCALE[unit] if unit in _SCALE else amount
+
 
 def _money(text):
-    number, unit = re.fullmatch(rf"([+−-]?{_NUMBER})\s*({_UNIT})", text).groups()
-    return _decimal(number) * _SCALE[_compact(unit)]
+    match = _QUANTITY.fullmatch(text)
+    if not match or (unit := _compact(match[2])) not in _SCALE:
+        raise ValueError("원화 단위가 필요합니다.")
+    return _normalized_value(_decimal(match[1]), unit)
 
 
 def _compact(text):
@@ -150,11 +169,11 @@ def _pair_facts(block, previous, century):
     proof = (block,) if heading is None else (block, heading)
     subject = _compact(metric)
     before, after = [_Fact(subject, _year(match[f"year{i}"], century), _money(match[f"amount{i}"]),
-                           proof, total=True) for i in (1, 2)]
+                           proof, unit="원", total=True) for i in (1, 2)]
     facts = [before, after]
     if before.year >= 0 and after.year == before.year + 1:
         facts.append(_Fact(subject, after.year, after.amount - before.amount, proof,
-                           total=True, base_year=before.year))
+                           unit="원", total=True, base_year=before.year))
     return facts
 
 
@@ -179,9 +198,9 @@ def _explicit_total(blocks, index, century):
                 and _year(base["year"], century) + 1 == _year(total["year"], century)
                 and _SINGLE_AMOUNT.fullmatch(base_lines[1])
                 and _decimal(base_lines[1]) + _decimal(delta_lines[1]) == _decimal(total_lines[1])):
-            scale = _SCALE[_compact(unit[1] or unit[2])]
-            return _Fact(_compact(total["metric"]), _year(total["year"], century), _decimal(total_lines[1]) * scale,
-                         (blocks[index], unit_block, header_block, base_block, blocks[index - 1]), total=True)
+            return _Fact(_compact(total["metric"]), _year(total["year"], century), _decimal(total_lines[1]),
+                         (blocks[index], unit_block, header_block, base_block, blocks[index - 1]),
+                         total=True, unit=_compact(unit[1] or unit[2]))
     return None
 
 
@@ -198,7 +217,7 @@ def _split_table(blocks, index, metrics, century):
     years = tuple(_year(label, century) for label in labels[-3:-1])
     if years[0] < 0 or years[1] <= years[0]:
         return []
-    scale = _SCALE[_compact(unit[1] or unit[2])]
+    declared = _compact(unit[1] or unit[2])
     rows = []
     for block in blocks[index + 4:]:
         row = _lines(block)
@@ -215,14 +234,14 @@ def _split_table(blocks, index, metrics, century):
         row_proof = (block, header, unit_block, section_block)
         section_name = _compact(section["section"])
         topics = {section_name + name, *(metric + section_name + name for metric in metrics)}
-        if section_name == "지출계획" and name != "합계" and total_pair == [(before, after)]:
+        if section_name == EXPENDITURE_PLAN and name != "합계" and total_pair == [(before, after)]:
             total_block = next(row for label, _, _, row in rows if label == "합계")
             for year, amount in zip(years, (before, after)):
-                amounts.append(_Fact(name, year, amount * scale, (*row_proof, total_block), total=True))
+                amounts.append(_Fact(name, year, amount, (*row_proof, total_block), total=True, unit=declared))
         for topic in topics:
             for year, amount in zip(years, (before, after)):
-                amounts.append(_Fact(topic, year, amount * scale, row_proof))
-            amounts.append(_Fact(topic, years[1], (after - before) * scale, row_proof, base_year=years[0]))
+                amounts.append(_Fact(topic, year, amount, row_proof, unit=declared))
+            amounts.append(_Fact(topic, years[1], after - before, row_proof, base_year=years[0], unit=declared))
     return amounts
 
 
@@ -240,7 +259,7 @@ def _approved_facts(block, century):
             subject = _compact(row[1])
             is_total = subject.endswith("총액")
             yield _Fact(subject.removesuffix("총액"), _year(header[1], century),
-                        _decimal(row[2]) * _SCALE[_compact(header[0])], (block,), total=is_total)
+                        _decimal(row[2]), (block,), total=is_total, unit=_compact(header[0]))
         else:
             header = None
 
@@ -259,8 +278,9 @@ def _facts(blocks, century):
         single = _CLAIM.fullmatch(block.text)
         if single and not single["rejected"]:
             subject = _compact(single["subject"])
+            number, unit = _QUANTITY.fullmatch(single["actual"]).groups()
             yield _Fact(subject.removesuffix("총액").removesuffix("금액"), _year(single["year"], century),
-                        _money(single["actual"]), (block,), total=subject.endswith("총액"))
+                        _decimal(number), (block,), total=subject.endswith("총액"), unit=_compact(unit))
 
 
 def _proof_ref(block):
@@ -288,13 +308,14 @@ def _verify_table_comparison(claim, match, items, source_blocks):
             for table in tables.values():
                 for first in table[scope + left]:
                     for second in table[scope + right]:
-                        pairs.setdefault((first.amount, second.amount), (first, second))
+                        if first.dimension == second.dimension:
+                            pairs.setdefault((first.dimension, first.value, second.value), (first, second))
     if not pairs:
         return None
     if len(pairs) > 1:
         return ClaimVerification(claim.claim_id, Verdict.INSUFFICIENT,
                                  "같은 지표와 연도의 원문 표 값이 서로 충돌합니다.", list(claim.evidence_refs))
-    (first_amount, second_amount), (first, second) = next(iter(pairs.items()))
+    (_, first_amount, second_amount), (first, second) = next(iter(pairs.items()))
     greater = match["relation"] in {"크다", "많다", "높다"}
     supported = first_amount > second_amount if greater else first_amount < second_amount
     refs = defaultdict(list)
@@ -308,7 +329,7 @@ def _verify_table_comparison(claim, match, items, source_blocks):
 
 
 def verify_source_amount(claim: DraftClaim, items: list[EvidenceItem], source_blocks=None):
-    """Return a proof only for an amount whose period, metric and currency are independently bound."""
+    """Return a proof only when period, metric and unit are independently bound."""
     statement = claim.claim_text.strip()
     if comparison := _TABLE_COMPARISON.fullmatch(statement):
         try:
@@ -323,9 +344,10 @@ def verify_source_amount(claim: DraftClaim, items: list[EvidenceItem], source_bl
         return None
     subject = _compact(match["subject"])
     total = subject.endswith("총액")
+    money_label = subject.endswith("금액")
     if total:
         subject = subject.removesuffix("총액")
-    elif subject.endswith("금액"):
+    elif money_label:
         subject = subject.removesuffix("금액")
     matches = []
     try:
@@ -341,20 +363,29 @@ def verify_source_amount(claim: DraftClaim, items: list[EvidenceItem], source_bl
     except (KeyError, TypeError, ValueError):
         return ClaimVerification(claim.claim_id, Verdict.INSUFFICIENT,
                                  "인용 근거를 원본 블록과 대조할 수 없습니다.", list(claim.evidence_refs))
-    observed = {fact.amount for fact in matches}
-    if not observed:
+    if not matches:
         return None
+    number, unit = _QUANTITY.fullmatch(match["actual"]).groups()
+    unit = _compact(unit)
+    dimension = DECLARED_UNITS[unit][0]
+    if any(fact.dimension != dimension for fact in matches):
+        return ClaimVerification(claim.claim_id, Verdict.INSUFFICIENT,
+                                 "주장과 원문의 수치 단위가 일치하지 않습니다.", list(claim.evidence_refs))
+    rejected = match.groupdict().get("rejected")
+    if dimension != "krw" and (total or money_label or rejected):
+        return ClaimVerification(claim.claim_id, Verdict.INSUFFICIENT,
+                                 "원화 금액으로 대조할 수 없는 단위입니다.", list(claim.evidence_refs))
+    observed = {fact.value for fact in matches}
     if len(observed) != 1:
         return ClaimVerification(claim.claim_id, Verdict.INSUFFICIENT,
                                  "같은 항목과 연도의 원문 수치가 서로 충돌합니다.", list(claim.evidence_refs))
     selected = matches[0]
-    expected = _money(match["actual"])
+    expected = _normalized_value(_decimal(number), unit)
     if directional and directional["direction"].startswith(("줄", "감소", "감액")):
         expected = -expected
-    correct = selected.amount == expected
-    rejected = match.groupdict().get("rejected")
+    correct = selected.value == expected
     if rejected:
-        correct = correct and selected.amount != _money(rejected)
+        correct = correct and selected.value != _money(rejected)
     chosen = selected.proof[0]
     page = chosen.span.source_locator["pdf_page"]
     evidence_refs = {chosen.chunk_id: [_proof_ref(chosen)]}

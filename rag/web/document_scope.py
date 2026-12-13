@@ -49,11 +49,21 @@ _GENERAL_TERMS = frozenset(
 )
 
 
-def _topic_phrases(text: str):
+def _word_tokens(word: str):
+    """Prefer intact dictionary words. A colloquial contraction can look like an unknown noun."""
+    tokens = kiwi.tokenize(word)
+    if tokens and tokens[0].oov:
+        for alternative, _ in kiwi.analyze(word, top_n=2)[1:]:
+            if any(token.tag == "NNB" for token in alternative) and not any(token.oov for token in alternative):
+                return alternative
+    return tokens
+
+
+def _topic_phrases(tokens):
     """Group adjacent nouns so a compound can also match a differently spaced question."""
     parts = []
     end = -1
-    for token in kiwi.tokenize(_normalize(text)):
+    for token in tokens:
         noun = token.tag in ("NNG", "NNP", "SL", "XSN", "XPN")
         if parts and (not noun or token.start != end):
             yield parts
@@ -71,12 +81,12 @@ def extract_topic_terms(texts: Iterable[str], *, limit: int = 16) -> tuple[str, 
         return ()
     terms = {}
     for text in texts:
-        for parts in _topic_phrases(text):
+        for parts in _topic_phrases(kiwi.tokenize(_normalize(text))):
             for term in ("".join(parts), *parts):
                 if len(term) < 2:
                     continue
-                # Keep a compound's 조사 component for indexing, never as a scope signal.
-                if term in _GENERAL_TERMS and not (term == "조사" and len(parts) > 1):
+                # Index compound components, but filter generic words at query time.
+                if term in _GENERAL_TERMS and len(parts) == 1:
                     continue
                 terms[term] = None
                 if len(terms) == limit:
@@ -85,18 +95,15 @@ def extract_topic_terms(texts: Iterable[str], *, limit: int = 16) -> tuple[str, 
 
 
 # 여러 문서를 함께 묻는 표현. 이런 질문은 주제어가 한 문서에만 맞아도 범위를 좁히지 않는다.
+_DOCUMENT_NOUN = r"(?:문서|자료|보고서|파일)"
 _MULTI_DOCUMENT = re.compile(
-    r"(?:두|세|네|여러|모든|각|전체|양쪽|다른)\s*(?:문서|자료|보고서|파일)|(?:문서|자료|보고서|파일)들"
-    r"|(?:문서|자료|보고서)\s*(?:간|끼리|사이)|모두에서|둘\s*다|각각|비교"
-)
-_DOCUMENT_SUFFIX = re.compile(
-    r"(?<!\w)(?P<word>(?:[이그저]|(?P<stem>\w{2,}?))?(?:꺼|거|것|쪽|편|파일|자료|문서|보고서))"
-    r"(?:에서[는만도]?|에[는도]?|은|는|이|가|을|를|의|도|만|으로|로|과|와|이?랑|하고|부터|까지)?(?!\w)"
+    rf"(?:두|세|네|여러|모든|각|전체|양쪽|다른)\s*{_DOCUMENT_NOUN}|{_DOCUMENT_NOUN}들"
+    rf"|{_DOCUMENT_NOUN}\s*(?:간|끼리|사이)|모두에서|둘\s*다|각각"
 )
 
 
 def _content_match(question: str, selected: list[ScopeDocument]) -> ScopeDocument | None:
-    if len(selected) < 2 or not any(doc.content_title or doc.topic_terms for doc in selected):
+    if len(selected) < 2:
         return None
     question = _normalize(question)
     if _MULTI_DOCUMENT.search(question):
@@ -104,34 +111,52 @@ def _content_match(question: str, selected: list[ScopeDocument]) -> ScopeDocumen
     terms_by_doc = []
     for doc in selected:
         terms = {_normalize(term).strip() for term in doc.topic_terms}
-        terms.update(extract_topic_terms([doc.content_title or "", " ".join(doc.topic_terms)]))
+        terms.update(extract_topic_terms([doc.content_title or "", *doc.topic_terms]))
+        terms.update(extract_topic_terms(splitext(name)[0] for name in document_names(doc)))
         terms_by_doc.append(terms)
 
-    def topic_word(match):
-        # Keep complete topic nouns such as 자전거 when their last syllable resembles a suffix.
-        if match["stem"] and any(match["word"] in terms for terms in terms_by_doc):
-            return match["word"]
-        return match["stem"] or ""
-
-    question = _DOCUMENT_SUFFIX.sub(topic_word, question)
-    # Count each noun once, even when both the compound and all its parts match.
+    # Analyze each word independently. Kiwi separates particles and dependent nouns
+    # from the topic even when a colloquial spelling is unknown in sentence context.
+    registered = set().union(*terms_by_doc)
     query = set()
-    for parts in _topic_phrases(question):
-        nouns = [part for part in parts if len(part) >= 2]
-        if nouns:
+    references = set()
+    for word in re.finditer(r"\w+", question):
+        tokens = _word_tokens(word[0])
+        # A topic joined to a document noun can be returned as one unknown word.
+        # Split only at a registered topic boundary and preserve an exact full term.
+        for token in tokens:
+            if token.oov and token.form not in registered:
+                attached = re.fullmatch(rf"(.+){_DOCUMENT_NOUN}", token.form)
+                if attached and attached[1] in registered:
+                    query.add(attached[1])
+                    references.add(attached[1])
+        reference = any(token.tag == "NNB" or re.fullmatch(_DOCUMENT_NOUN, token.form) for token in tokens)
+        for parts in _topic_phrases(tokens):
+            nouns = [part for part in parts if len(part) >= 2]
+            if not nouns and len(parts) > 1:
+                nouns = ["".join(parts)]
             query.update(nouns)
-        elif len(parts) > 1:
-            query.add("".join(parts))
+            if reference or re.match(rf"\s*{_DOCUMENT_NOUN}", question[word.end():]):
+                references.update(nouns)
     query.difference_update(_GENERAL_TERMS)
     if not query:
         return None
-    matches = [query.intersection(terms) for terms in terms_by_doc]
+    # A short noun before an explicit document reference can abbreviate a longer
+    # title noun. Never truncate a longer query noun to fit a shorter topic.
+    matches = []
+    for terms in terms_by_doc:
+        overlap = query.intersection(terms)
+        overlap.update(noun for noun in references & query if any(term.startswith(noun) for term in terms))
+        matches.append(overlap)
+    if "비교" in question and sum(bool(match) for match in matches) != 1:
+        return None
     owners = Counter(term for terms in matches for term in terms)
     # One distinctive long noun or two short nouns. Shared words cannot decide scope alone.
     scores = []
     for terms in matches:
         unique = [term for term in terms if owners[term] == 1]
         score = sum(min(4, len(term)) for term in unique)
+        score += sum(1 for term in unique if len(term) == 2 and term in references)
         if unique:
             score += 0.5 * (len(terms) - len(unique))
         scores.append(score)
@@ -181,7 +206,15 @@ def match_document_names(text: str, names: dict[str, list[str]], *,
         if name not in normalized:
             continue
         pattern = rf"(?<![a-z0-9]){re.escape(name)}(?![a-z0-9])"
-        spans.update(match.span() for match in re.finditer(pattern, normalized))
+        for match in re.finditer(pattern, normalized):
+            start, end = match.span()
+            # A Korean alias may carry a particle, but cannot split a lexical noun.
+            if suffix := re.match(r"[가-힣]+", normalized[end:]):
+                stem = re.search(r"[가-힣]+$", name)
+                if stem and any(token.start < len(stem[0]) < token.start + token.len
+                                for token in _word_tokens(stem[0] + suffix[0])):
+                    continue
+            spans.add((start, end))
     if include_unknown:
         spans.update(match.span() for match in _IDENTIFIER.finditer(normalized))
 

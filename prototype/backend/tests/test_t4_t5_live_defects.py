@@ -1,7 +1,7 @@
 """실사용에서 보고된 결함 5건의 재현 시나리오(H1·H4·H5 동시 선택). 모델은 모두 오프라인 모의 응답이다.
 
 1. "H5 문서에 대해 알려줘"  -> H5만 대상으로 T-05 전체 설명(일반 대화로 빠지지 않음), 범위 안내 한 줄
-2. "짧게 문장형으로"        -> 직전 T-05를 같은 H5 범위·요약 캐시로 짧은 문장형으로 다시 배치(N-10·Map 재호출 없음)
+2. "짧게 문장형으로"        -> N-10이 형식 변경을 판정하고 같은 H5 범위·요약 캐시로 짧은 문장형으로 다시 배치
 3. "H5 문서 각 페이지 내용"  -> T-05 쪽별 보기(by_page), H5 쪽만 한 행씩
 4. "이 문서는 H1 이야기인데?" -> 직전 근거 문서를 밝히고 H1로 다시 할지 1회성 제안
 5. "?"                      -> 같은 되묻기(CLARIFY_VAGUE)를 되풀이하지 않고 빠진 한 가지(수락 여부)만 묻는다
@@ -88,11 +88,12 @@ def test_five_live_defects_with_h1_h4_h5_selected(scenario):
     assert block["mode"] == "generated" and block["excerpts"]  # 검증 통과 문장 본문 + 접힌 원문 발췌
     assert "T-05-map" in kinds and "T-05-reduce" in kinds and "N-03" in kinds
 
-    # 2. 형식 변경은 N-10 없이 직전 T-05를 같은 범위로 다시 배치한다. 절 요약·문서 요약은 캐시에서 다시 쓴다.
+    # 2. N-10이 형식 변경을 판정한다. 절 요약·문서 요약은 캐시에서 다시 쓴다.
     job2, second, kinds, _ = ask(client, fake, ids, session_id, "짧게 문장형으로", job1,
-                                 n10={"route": "needs_clarification", "chat_reply": None, "reason": "모호"})
+                                 n10={"route": "needs_clarification", "followup_kind": "format_change",
+                                      "output_format": {"form": "sentences", "length": "short"}})
     assert second["route"] == "T-05" and second["thread_status"] in ("complete", "partial")
-    assert "N-10" not in kinds and "T-05-map" not in kinds and "T-05-reduce" not in kinds
+    assert kinds == ["N-10"]
     block, = second["answer"]["blocks"]
     assert block["form"] == "sentences" and 1 <= len(block["sentences"]) <= 2
     assert cited_documents(second) == {ids["H5"]}
@@ -108,19 +109,20 @@ def test_five_live_defects_with_h1_h4_h5_selected(scenario):
     assert cited_documents(third) == {ids["H5"]}
 
     # 4. 범위 정정: 직전 근거 문서를 밝히고 H1로 같은 작업을 다시 할지 한 번만 제안한다(도구 실행 없음).
-    job4, fourth, kinds, _ = ask(client, fake, ids, session_id, "이 문서는 H1 이야기인데?", job3)
+    job4, fourth, kinds, _ = ask(client, fake, ids, session_id, "이 문서는 H1 이야기인데?", job3,
+                                 n10={"route": "needs_clarification", "followup_kind": "scope_correction"})
     assert fourth["thread_status"] == "clarification" and fourth["route"] == "needs_clarification"
     assert h5_title in fourth["summary_text"] and DOCS["H1"][0] in fourth["summary_text"]
     assert "각 쪽 내용 보기" in fourth["summary_text"] and "'응'" in fourth["summary_text"]
-    assert kinds == [] and fourth["scope_notice"] is None
+    assert kinds == ["N-10"] and fourth["scope_notice"] is None
 
     # 5. "?"는 같은 되묻기 문구를 반복하지 않고, 제안 수락 여부만 다시 묻는다.
     job5, fifth, kinds, _ = ask(client, fake, ids, session_id, "?", job4,
-                                n10={"route": "needs_clarification", "chat_reply": None, "reason": "모호"})
+                                n10={"route": "needs_clarification", "followup_kind": "confusion"})
     assert fifth["thread_status"] == "clarification"
     assert fifth["summary_text"] not in (CLARIFY_VAGUE, fourth["summary_text"])
     assert DOCS["H1"][0] in fifth["summary_text"] and "'응'" in fifth["summary_text"]
-    assert kinds == []
+    assert kinds == ["N-10"]
 
     # 제안은 1회성이다: 수락하면 H1만 대상으로 쪽별 보기를 실행한다.
     job6, sixth, kinds, _ = ask(client, fake, ids, session_id, "응", job5)
@@ -139,7 +141,8 @@ def test_pending_intent_never_runs_on_a_document_that_is_no_longer_selected(scen
     client, fake, ids, session_id = scenario
     job1, _, _, _ = ask(client, fake, ids, session_id, "H5 문서 각 페이지 내용",
                         n10={"route": "T-01", "chat_reply": None, "reason": "부분 질의"})
-    job2, offer, _, _ = ask(client, fake, ids, session_id, "이 문서는 H1 이야기인데?", job1)
+    job2, offer, _, _ = ask(client, fake, ids, session_id, "이 문서는 H1 이야기인데?", job1,
+                             n10={"route": "needs_clarification", "followup_kind": "scope_correction"})
     assert offer["thread_status"] == "clarification" and "'응'" in offer["summary_text"]
     without_h1 = {key: ids[key] for key in ("H4", "H5")}
     _, accepted, kinds, _ = ask(client, fake, without_h1, session_id, "응", job2)
@@ -178,7 +181,8 @@ def test_followup_guards_from_the_goldfish_audit(scenario):
     assert f"{DOCS['H5'][0]} 문서로 같은 작업" not in offer["summary_text"]
 
     # 연속 "?"는 직전과 다른 문구로 수락 여부만 묻는다.
-    job3, first_q, _, _ = ask(client, fake, ids, session_id, "?", job2)
+    job3, first_q, _, _ = ask(client, fake, ids, session_id, "?", job2,
+                               n10={"route": "needs_clarification", "followup_kind": "confusion"})
     job4, second_q, _, _ = ask(client, fake, ids, session_id, "?", job3)
     assert first_q["summary_text"] != second_q["summary_text"]
     assert all(DOCS["H1"][0] in review["summary_text"] for review in (first_q, second_q))
