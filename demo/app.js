@@ -9,8 +9,8 @@ const routeNames = {qa:'질의·검증', workflow:'질의·검증', comparison:'
   evidence_audit:'직전 근거 조회', clarification:'추가 확인', chat:'대화', history:'대화 기록'};
 let documentVersion = 0, currentPage = 1, pageSheets = [], highlightPages = new Map();
 let pendingScrollFrame;
-let reviewDocument, currentReview, reviewOffset = 0, reviewImageReady = false, reviewRequest = 0;
-let reviewFocus = new Map(), reviewDrag;
+let reviewDocument, currentReview, reviewOffset = 0, reviewRequest = 0;
+
 const pageObserver = new IntersectionObserver(entries => {
   for (const {target, isIntersecting} of entries) {
     if (!isIntersecting || !target.isConnected) continue;
@@ -184,8 +184,7 @@ function renderMetadata(source) {
       ? 'PyMuPDF·Docling·OCR/VLM 통합 추출 · OCR·VLM 결과는 미검증' : 'PyMuPDF native text · 표 구조·OCR 정확도 미검증']];
   if (source) {
     fields.push(['검색 청크', source.chunk_id], ['추출 검증 상태', source.verification_status]);
-    if (source.human_review) fields.push(['추출 검토', '원문 대조 승인 완료']);
-    if (source.review_required) fields.push(['추출 검토', 'OCR·VLM으로 읽은 값이 포함됨 · 원문 이미지와 대조 필요']);
+    if (source.image_reading) fields.push(['판독 방식', '이미지 판독']);
     if (typeof source.score === 'number') fields.push(['검색 점수', `${source.score.toFixed(4)} · 관련성 점수이며 확률이 아님`],
       ['원문 연결', `참조 블록 ${source.source_spans.length}개 · 복원 일치`]);
   }
@@ -404,8 +403,10 @@ function addCitation(container, ref, data, source = data.sources.find(item => it
   if (!source) return;
   const button = element('button', undefined, 'citation-button'); button.type = 'button';
   button.append(icon('file'), element('span', `${source.title} · p.${page ?? source.pages.join(', ')}`
-    + (source.review_required ? ' · 추출 검토 필요' : source.human_review ? ' · 원문 대조 승인' : '')));
-  button.title = source.review_required ? 'OCR·VLM으로 읽은 미검증 추출입니다. 원문 이미지와 대조하세요.' : '원문 근거 보기'; button.addEventListener('click', () => selectSource(source, data, claim, page)); container.append(button);
+    + (source.image_reading ? ' · 이미지 판독' : '')));
+  button.title = '원문 근거 보기';
+  button.addEventListener('click', () => selectSource(source, data, claim, page));
+  container.append(button);
 }
 function addRecordedPages(container, row, data) {
   const source = data?.sources.find(item => item.chunk_id === row.chunk_id) || {
@@ -441,63 +442,29 @@ function appendReviewSources(article, data, cited = new Set()) {
   const sources = data.sources.filter(source => source.review_required && !cited.has(source.chunk_id));
   if (!sources.length) return;
   const review = element('div', undefined, 'unconfirmed-box');
-  review.append(element('strong', '검토할 추출 근거'));
+  review.append(element('strong', '관련 원문'));
   const citations = element('div', undefined, 'citation-row');
   sources.forEach(source => addCitation(citations, source.chunk_id, data, source));
   review.append(citations);
   article.append(review);
 }
-function syncReviewButton() {
-  $('review-save').disabled = !currentReview || (currentReview.review_required &&
-    (!reviewImageReady || !$('review-confirm').checked));
-}
-function renderReviewFocus(pending = null) {
+function inspectExtraction(entry) {
+  currentReview = entry;
+  $('review-detail').hidden = false;
   const layer = $('review-focus-layer');
   layer.replaceChildren();
-  for (const [x0,y0,x1,y1] of [...reviewFocus.values(), ...(pending ? [pending] : [])]) {
+  for (const {bbox: [x0, y0, x1, y1]} of entry.human_review?.focus_regions || []) {
     const mark = element('span', undefined, 'review-focus-mark');
     Object.assign(mark.style, {left:x0*100+'%', top:y0*100+'%', width:(x1-x0)*100+'%', height:(y1-y0)*100+'%'});
     layer.append(mark);
   }
-}
-function reviewPoint(event) {
-  const rect = $('review-image').getBoundingClientRect();
-  const clamp = value => Math.max(0, Math.min(1, value));
-  return [clamp((event.clientX-rect.left)/rect.width), clamp((event.clientY-rect.top)/rect.height)];
-}
-function reviewRect(event) {
-  const [x0,y0] = reviewDrag.point;
-  const [x1,y1] = reviewPoint(event);
-  return [Math.min(x0,x1),Math.min(y0,y1),Math.max(x0,x1),Math.max(y0,y1)];
-}
-function inspectExtraction(entry) {
-  currentReview = entry;
-  reviewImageReady = false;
-  $('review-detail').hidden = false;
-  $('review-confirm').checked = false;
-  $('review-agreement').hidden = !entry.review_required;
-  $('review-table-scope').disabled = !entry.review_required;
-  $('review-table-scope').value = entry.human_review?.table_scope || '';
-  reviewDrag = undefined;
-  reviewFocus = new Map((entry.human_review?.focus_regions || []).map(region => [region.id, region.bbox]));
-  const allowFocus = entry.review_required && entry.focus_lines?.length;
-  $('review-focus-controls').hidden = !allowFocus;
-  $('review-preview').classList.toggle('selecting', Boolean(allowFocus));
-  $('review-line').replaceChildren(...(entry.focus_lines || []).map(line => {
-    const option = element('option', line.text);
-    option.value = line.id;
-    return option;
-  }));
-  renderReviewFocus();
   $('review-source-title').textContent = 'PDF ' + entry.pages[0] + '쪽';
   $('review-text').textContent = entry.text;
-  $('review-save').textContent = entry.review_required ? '승인하고 답변에 사용' : '승인 취소';
   const image = $('review-image');
-  image.onload = () => { if (currentReview === entry) { reviewImageReady = true; syncReviewButton(); } };
+  $('review-message').textContent = '';
   image.onerror = () => { if (currentReview === entry) $('review-message').textContent = '원문 페이지를 열지 못했습니다.'; };
   const params = new URLSearchParams({document_id:entry.document_key, page:entry.pages[0], chunk_id:entry.chunk_id, highlight:1});
   image.src = '/api/preview?' + params;
-  syncReviewButton();
 }
 async function loadReviewQueue() {
   const request = ++reviewRequest;
@@ -506,9 +473,9 @@ async function loadReviewQueue() {
   $('review-entries').replaceChildren();
   $('review-prev').disabled = true;
   $('review-next').disabled = true;
-  $('review-message').textContent = '검토 목록을 불러오는 중입니다.';
+  $('review-message').textContent = '추출 근거를 불러오는 중입니다.';
   const page = $('review-page').value;
-  const params = new URLSearchParams({document_id:reviewDocument, status:$('review-status').value, offset:reviewOffset});
+  const params = new URLSearchParams({document_id:reviewDocument, status:'all', offset:reviewOffset});
   if (page) params.set('page', page);
   try {
     const queue = await jsonFetch('/api/review?' + params);
@@ -542,7 +509,6 @@ function openReviewQueue(documentId) {
   reviewDocument = documentId;
   reviewOffset = 0;
   $('review-page').replaceChildren();
-  $('review-status').value = 'pending';
   $('review-dialog').showModal();
   loadReviewQueue();
 }
@@ -708,7 +674,7 @@ function appendDocumentSummary(article, data) {
       const missing = summary.pages.filter(page => page.status === 'pending_review').map(page => page.pdf_page);
       const empty = summary.pages.filter(page => page.status === 'no_extracted_text').map(page => page.pdf_page);
       if (empty.length) group.append(element('p', '추출 원문 없음 · ' + empty.join(', ') + '쪽', 'evidence-warning'));
-      if (missing.length) group.append(element('p', '추출 검토 대기 · ' + missing.join(', ') + '쪽', 'evidence-warning'));
+      if (missing.length) group.append(element('p', '요약에서 제외 · ' + missing.join(', ') + '쪽', 'evidence-warning'));
     }
     for (const theme of summary.themes) {
       const topic = element('section', undefined, 'summary-topic');
@@ -886,7 +852,8 @@ function appendAnswer(data) {
       : '이번 검색에서는 관련 근거를 찾지 못했어요. 문서 전체에 정보가 없다는 뜻은 아닙니다.', 'verified-claim'));
     data.sources.forEach(source => {
       const button = element('button', undefined, 'search-source');
-      button.append(element('strong', `${source.title} · p.${source.pages.join(', ')}`), element('p', (source.review_required ? '추출 검토 필요 · ' : '') + source.text.slice(0,200)));
+      button.append(element('strong', `${source.title} · p.${source.pages.join(', ')}`),
+        element('p', (source.image_reading ? '이미지 판독 · ' : '') + source.text.slice(0, 200)));
       button.addEventListener('click', () => selectSource(source, data)); article.append(button);
     });
   }
@@ -1036,50 +1003,9 @@ $('close-document-dialog').addEventListener('click', () => $('document-dialog').
 $('review-extractions').addEventListener('click', () => { $('document-dialog').close(); openReviewQueue(editingDocument); });
 $('close-review-dialog').addEventListener('click', () => $('review-dialog').close());
 $('review-dialog').addEventListener('close', () => { ++reviewRequest; currentReview = undefined; });
-$('review-status').addEventListener('change', () => { reviewOffset = 0; $('review-page').replaceChildren(); loadReviewQueue(); });
 $('review-page').addEventListener('change', () => { reviewOffset = 0; loadReviewQueue(); });
 $('review-prev').addEventListener('click', () => { reviewOffset -= 8; loadReviewQueue(); });
 $('review-next').addEventListener('click', () => { reviewOffset += 8; loadReviewQueue(); });
-$('review-confirm').addEventListener('change', syncReviewButton);
-$('review-image').addEventListener('dragstart', event => event.preventDefault());
-$('review-image').addEventListener('pointerdown', event => {
-  if (!reviewImageReady || $('review-focus-controls').hidden || event.button !== 0) return;
-  const line = Number($('review-line').value);
-  if (reviewFocus.size >= 32 && !reviewFocus.has(line)) {
-    $('review-message').textContent = '한 영역에서 최대 32개 추출 줄을 표시할 수 있습니다.';
-    return;
-  }
-  event.preventDefault();
-  reviewDrag = {pointer:event.pointerId, line, point:reviewPoint(event)};
-  event.currentTarget.setPointerCapture(event.pointerId);
-});
-$('review-image').addEventListener('pointermove', event => {
-  if (reviewDrag?.pointer === event.pointerId) renderReviewFocus(reviewRect(event));
-});
-$('review-image').addEventListener('pointerup', event => {
-  if (reviewDrag?.pointer !== event.pointerId) return;
-  const bbox = reviewRect(event);
-  if (bbox[2] - bbox[0] > .002 && bbox[3] - bbox[1] > .002) reviewFocus.set(reviewDrag.line, bbox);
-  reviewDrag = undefined;
-  renderReviewFocus();
-});
-$('review-image').addEventListener('pointercancel', () => { reviewDrag = undefined; renderReviewFocus(); });
-$('review-focus-clear').addEventListener('click', () => {
-  reviewFocus.delete(Number($('review-line').value)); renderReviewFocus();
-});
-$('review-save').addEventListener('click', async () => {
-  const entry = currentReview;
-  if (!entry || $('review-save').disabled) return;
-  $('review-save').disabled = true;
-  try {
-    await post('/api/review', {document_id:entry.document_key, chunk_id:entry.chunk_id,
-      fingerprint:entry.fingerprint, approved:entry.review_required, table_scope:$('review-table-scope').value || null,
-      focus_regions:entry.review_required ? [...reviewFocus].map(([line,bbox]) => ({line,bbox})) : []});
-    if (currentReview === entry) await loadReviewQueue();
-  } catch (error) {
-    if (currentReview === entry) { $('review-message').textContent = error.message; syncReviewButton(); }
-  }
-});
 $('document-edit-form').addEventListener('submit', async event => {
   event.preventDefault();
   try { await post('/api/documents/update',{document_id:editingDocument,title:$('document-name').value}); $('document-dialog').close(); await refreshLibrary(); }

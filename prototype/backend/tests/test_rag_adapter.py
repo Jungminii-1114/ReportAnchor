@@ -159,7 +159,8 @@ def test_upload_lists_workspace_document_and_renders_highlighted_page(env):
     listed = client.get("/api/documents").json()["documents"]
     assert listed == [doc] and doc["document_id"].startswith("d_") and doc["page_count"] == 4
     assert set(doc) == {"document_id", "document_version", "title", "active", "page_count", "chunk_count",
-                        "block_count", "created_at", "extractor", "ocr_pages", "ocr_unavailable_pages", "extraction_notice"}
+                        "block_count", "created_at", "extractor", "ocr_pages", "ocr_unavailable_pages", "extraction_notice",
+                        "original_filename", "aliases"}
     library = env["app"].state.ra.rag.workspace
     assert library.records[doc["document_id"]]["version"] == doc["document_version"]  # Workspace가 정본
     review = run_query(client, question="2025년 경상운영비", document_ids=[doc["document_id"]], mode="search")

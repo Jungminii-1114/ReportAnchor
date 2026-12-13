@@ -60,7 +60,7 @@ class TableFigureSummaryTests(unittest.TestCase):
                 self.assertEqual(citation.page, 2)
                 self.assertTrue(citation.block_only)
                 self.assertEqual(citation.highlight_block_ids, [originals[passage.text]["block_id"]])
-        self.assertEqual([section.heading for section in answer.blocks[0].sections], ["표지 및 문서 개요", "예산"])
+        self.assertEqual([section.heading for section in answer.blocks[0].sections], ["1-2쪽"])
         for source in sources:
             ref, = source["source_spans"]
             original = demo.blocks[ref["block_id"]]

@@ -11,6 +11,8 @@ rag = [
     "kiwipiepy==0.25.1",
     "rank-bm25==0.2.2",
     "langgraph==1.2.19",
+    "numpy>=1.26",
+    "sqlite-vec==0.1.9",
 ]
 api = [
     "fastapi==0.165.2",

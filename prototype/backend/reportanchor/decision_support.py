@@ -12,6 +12,17 @@ from .public_view import (EXCERPT_CHARS, AnswerNotice, AnswerSegment, ChecklistB
                           ParagraphBlock)
 
 ROUTE = "decision_support"
+TOOL_LABEL = "사업계획 의사결정 지원"
+
+
+def router_prompt_appendix() -> str:
+    return (f"\nAdditional route and requested_tools value {ROUTE}: Choose this when the user asks "
+            "in what order to review business plan alternatives or what to do next, based on document figures "
+            "and future constraints provided by the user. Use T-03 for requests that only calculate changes "
+            "and T-02 to check whether facts in the document meet criteria. "
+            "Do not list a comparison within this single decision support request as a separate tool.")
+
+
 EXAMPLE = ("PDF 한 개를 선택하고 같은 예산 지표, 두 연도와 차년도 금액 조건 하나를 알려 주세요. "
            "예: 2024년과 2025년 경상운영비를 비교하고, 차년도 상한은 4,550백만원이야. 어떤 대안을 검토할까?")
 REQUEST = re.compile(r"^\s*의사결정\s*[:：]")

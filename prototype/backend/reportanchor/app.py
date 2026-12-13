@@ -1,6 +1,6 @@
 """FastAPI 앱: 127.0.0.1 전용 REST API + (있으면) frontend/dist 정적 SPA 서빙.
 
-문서·검색·PDF·질의 실행은 `rag_adapter.RagAdapter`(루트 `rag` Workspace)가 맡고, 앱 SQLite는 모델 설정만 보관한다.
+`rag_adapter.RagAdapter`가 문서·검색·PDF·질의 실행을 맡는다. SQLite는 설정과 대화, 완료된 질의 잡을 보관한다.
 """
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ import json
 import re
 import uuid
 from contextlib import asynccontextmanager
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 import httpx
@@ -23,19 +23,35 @@ from . import VERSION
 from .config import DEV_UI_ORIGINS, MAX_UPLOAD_BYTES, Settings
 from .llm import ModelError, ModelManager
 from .public_view import MAX_CITATION_BLOCKS
-from .rag_adapter import (MAX_ENGINE_TOP_K, RagAdapter, chunk_bboxes, chunk_detail, page_text, render_page_png,
-                          render_region_png)
+from .rag_adapter import (MAX_ENGINE_TOP_K, RagAdapter, chunk_bboxes, chunk_detail, extract_page_text_layer,
+                          page_text, render_page_png, render_region_png)
 from .credentials import CredentialError
+from .plugins import chunk_graph
 from .store import Store
+
+from rag.web.compaction import build_active_context
 
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 _SAFE_NAME_RE = re.compile(r"[\x00-\x1f<>:\"|?*]")
+SESSION_NOT_FOUND = "대화 세션을 찾을 수 없습니다."
 
 
 # ---------------------------------------------------------------- 요청 모델
 class DocumentPatch(BaseModel):
     title: str | None = Field(default=None, max_length=120)
     active: bool | None = None
+    # 질문에서 문서를 지칭할 때 쓰는 이름(예: "H5"). 제목을 바꿔도 유지된다.
+    aliases: list[Annotated[str, Field(min_length=1, max_length=40)]] | None = Field(default=None, max_length=8)
+
+
+class SessionCreate(BaseModel):
+    title: str | None = Field(default=None, max_length=120)
+    document_ids: list[Annotated[str, Field(min_length=1, max_length=64)]] = Field(default_factory=list, max_length=20)
+
+
+class SessionPatch(BaseModel):
+    title: str | None = Field(default=None, max_length=120)
+    status: Literal["active", "archived"] | None = None
 
 
 class ModelRequest(BaseModel):
@@ -80,6 +96,9 @@ class QueryRequest(BaseModel):
     conversation_history: list[HistoryTurn] = Field(default_factory=list, max_length=50)
     comparison_context: ComparisonContext | None = None
     previous_job_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    # 후속 맥락(형식 변경·범위 정정·되묻기 수락)의 기준이 되는 바로 앞 턴. 근거 감사 대상(previous_job_id)과 따로 보낸다.
+    previous_turn_job_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    session_id: str | None = Field(default=None, pattern=r"^s_[a-f0-9]{24}$")
 
 
 # ---------------------------------------------------------------- 앱 상태
@@ -152,8 +171,11 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
     @app.get("/api/health")
     def health() -> dict[str, Any]:
         d = state.models.describe()
-        return {"ok": True, "version": VERSION, "ollama_mode": d["provider"], "model": d["model"],
-                "model_configured": d["enabled"]}
+        result = {"ok": True, "version": VERSION, "ollama_mode": d["provider"], "model": d["model"],
+                  "model_configured": d["enabled"]}
+        if rag.retrieval_fallback_reason:
+            result.update(retrieval_mode=rag.workspace.retrieval_mode, retrieval_fallback_reason=rag.retrieval_fallback_reason)
+        return result
 
     @app.get("/api/models")
     def model_choices(provider: Literal["local", "cloud"] = "local",
@@ -260,7 +282,7 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
         if document_id not in rag.document_map():
             raise HTTPException(404, "문서를 찾을 수 없습니다.")
         try:
-            rag.workspace.update_document(document_id, title=body.title, active=body.active)
+            rag.workspace.update_document(document_id, title=body.title, active=body.active, aliases=body.aliases)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from None
         return rag.document_map()[document_id]
@@ -278,6 +300,14 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
         demo = _demo_or_404(document_id)
         return [{"width": layout["width"], "height": layout["height"]} for layout in demo.page_layouts]
 
+    def _pdf_page_or_404(document_id: str, page: int):
+        demo = _demo_or_404(document_id)
+        if not 1 <= page <= rag.document_map()[document_id]["page_count"]:
+            raise HTTPException(404, "페이지를 찾을 수 없습니다.")
+        if not demo.pdf or not demo.pdf.is_file():
+            raise HTTPException(404, "원본 PDF가 없습니다.")
+        return demo
+
     @app.get("/api/documents/{document_id}/pages/{page}")
     def get_page(
         document_id: str,
@@ -288,11 +318,7 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
         highlight: int = Query(default=1, ge=0, le=1),
         scale: float = Query(default=1.5, ge=0.5, le=4.0),
     ) -> Response:
-        demo = _demo_or_404(document_id)
-        if not 1 <= page <= rag.document_map()[document_id]["page_count"]:
-            raise HTTPException(404, "페이지를 찾을 수 없습니다.")
-        if not demo.pdf or not demo.pdf.is_file():
-            raise HTTPException(404, "원본 PDF가 없습니다.")
+        demo = _pdf_page_or_404(document_id, page)
         bboxes: list[list[float]] = []
         if chunk_id:
             chunk = demo.lookup.get(chunk_id)
@@ -314,6 +340,18 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
             focus = min(1.0, max(0.0, first_y / layout["height"]))
             headers["X-ReportAnchor-Page-Focus"] = f"{focus:.6f}"
         return Response(png, media_type="image/png", headers=headers)
+
+    @app.get("/api/documents/{document_id}/pages/{page}/text-layer")
+    def get_page_text_layer(document_id: str, page: int) -> JSONResponse:
+        import pymupdf
+
+        demo = _pdf_page_or_404(document_id, page)
+        try:
+            layer = extract_page_text_layer(demo.pdf, page)
+        except (OSError, pymupdf.FileNotFoundError, pymupdf.FileDataError, IndexError):
+            raise HTTPException(404, "원본 PDF를 열 수 없습니다.") from None
+        return JSONResponse({"document_id": document_id, "page": page, **layer},
+                            headers={"Cache-Control": "private, max-age=300"})
 
     @app.get("/api/documents/{document_id}/pages/{page}/region")
     def get_page_region(
@@ -371,16 +409,82 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
             raise HTTPException(404, "청크를 찾을 수 없습니다.")
         return chunk_detail(demo, chunk, document_id)
 
+    # ------------------------------------------------------------ 대화 세션
+    sessions = state.store.sessions
+
+    def _session_or_404(session_id: str) -> dict[str, Any]:
+        session = sessions.get_session(session_id)
+        if session is None:
+            raise HTTPException(404, SESSION_NOT_FOUND)
+        return session
+
+    @app.get("/api/sessions")
+    def list_sessions() -> dict[str, Any]:
+        return {"sessions": sessions.list_sessions()}
+
+    @app.post("/api/sessions", status_code=201)
+    def create_session(body: SessionCreate) -> dict[str, Any]:
+        return sessions.create_session(title=body.title, active_document_ids=list(dict.fromkeys(body.document_ids)),
+                                       context_limit_tokens=settings.context_limit_tokens,
+                                       buffer_ratio=settings.context_buffer_ratio)
+
+    @app.get("/api/sessions/{session_id}")
+    def session_detail(session_id: str, include_checkpoints: bool = False) -> dict[str, Any]:
+        session = _session_or_404(session_id)
+        active = build_active_context(sessions, session_id)
+        budget = {key: active[key] for key in ("active_tokens", "threshold_tokens", "context_limit_tokens",
+                                               "buffer_ratio", "needs_compaction")}
+        if active["handoff_over_budget"]:
+            budget.update({key: active[key] for key in ("handoff_over_budget", "handoff_tokens", "handoff_budget")})
+        detail = {"session": session, "turns": sessions.list_turns(session_id), "compaction": active["compaction"],
+                  "compaction_count": active["compaction_count"], "budget": budget,
+                  "checkpoint_count": sessions.count_checkpoints(session_id)}
+        if include_checkpoints:
+            detail["checkpoints"] = sessions.list_checkpoints(session_id=session_id)
+        return detail
+
+    @app.get("/api/sessions/{session_id}/checkpoints")
+    def session_checkpoints(session_id: str) -> dict[str, Any]:
+        _session_or_404(session_id)
+        return {"session_id": session_id, "checkpoints": sessions.list_checkpoints(session_id=session_id)}
+
+    @app.delete("/api/sessions/{session_id}")
+    def delete_session(session_id: str) -> dict[str, Any]:
+        with rag.submission_lock:
+            outcome = rag.delete_session(session_id)
+        if outcome == "not_found":
+            raise HTTPException(404, SESSION_NOT_FOUND)
+        if outcome == "busy":
+            raise HTTPException(409, "답변을 만드는 중인 질문이 있어 대화를 삭제할 수 없습니다. 답변이 끝난 뒤 다시 시도해 주세요.")
+        return {"deleted": True, "session_id": session_id}
+
+    @app.patch("/api/sessions/{session_id}")
+    def update_session(session_id: str, body: SessionPatch) -> dict[str, Any]:
+        session = sessions.update_session(session_id, title=body.title, status=body.status)
+        if session is None:
+            raise HTTPException(404, SESSION_NOT_FOUND)
+        return session
+
+    @app.post("/api/sessions/{session_id}/compact")
+    def compact_session(session_id: str) -> dict[str, Any]:
+        _session_or_404(session_id)
+        result = rag.compact_session(session_id)
+        if result is None:
+            raise HTTPException(409, "압축할 대화가 아직 없습니다.")
+        return result
+
     # ------------------------------------------------------------ 잡·질의
     @app.get("/api/jobs/{job_id}")
     def get_job(job_id: str) -> dict[str, Any]:
-        job = rag.query_job(job_id) or rag.upload_job(job_id)
+        job = rag.query_job(job_id) or rag.upload_job(job_id) or sessions.get_job_snapshot(job_id)
         if job is None:
             raise HTTPException(404, "작업을 찾을 수 없습니다.")
-        return job
+        return {key: value for key, value in job.items() if not key.startswith("_")}
 
     @app.post("/api/queries", status_code=202)
     def create_query(body: QueryRequest) -> dict[str, Any]:
+        if body.session_id is not None:
+            _session_or_404(body.session_id)
         # 공백뿐인 QA 질문은 N-10 사전 검증이 LLM 없이 `needs_clarification`으로 종료한다.
         question = body.question.strip()
         if body.mode == "search" and not question:
@@ -395,12 +499,21 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
             raise HTTPException(400, "비활성 문서가 포함되어 있습니다.")
         payload = {"question": question, "document_ids": doc_ids, "mode": body.mode, "top_k": body.top_k,
                    "request_ref": body.request_ref or f"req_{uuid.uuid4().hex[:16]}",
-                   "previous_job_id": body.previous_job_id,
+                   "previous_job_id": body.previous_job_id, "previous_turn_job_id": body.previous_turn_job_id,
                    "conversation_history": [turn.model_dump(exclude_none=True) for turn in body.conversation_history],
                    "comparison_context": body.comparison_context.model_dump() if body.comparison_context else None}
+        if body.session_id is not None:
+            payload.update(session_id=body.session_id, raw_question=body.question, document_scope=[
+                {field: docs[key][field] for field in ("document_id", "document_version", "title")} for key in doc_ids
+            ])
         with rag.submission_lock:
-            job_id = rag.submit_query(payload)
-        return {"job_id": job_id}
+            if body.session_id is not None:
+                _session_or_404(body.session_id)  # 접수 직전에 대화가 삭제됐을 수 있다.
+            return rag.submit_query(payload)
+
+    # ------------------------------------------------------------ 플러그인
+    # 관계 지도는 읽기 전용 플러그인이다. 꺼져 있으면 status만 enabled=false로 답하고 지도 요청은 막는다.
+    app.include_router(chunk_graph.create_router(state))
 
     # ------------------------------------------------------------ 정적 SPA
     dist = settings.frontend_dist.resolve()

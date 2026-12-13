@@ -69,11 +69,26 @@ class ComparisonBlock(BaseModel):
     formula: ComparisonFormula | None
 
 
+ClaimNote = Literal["same_document_consistency", "single_occurrence_uncorroborated"]
+
+
+class ClaimAtomItem(BaseModel):
+    text: str
+    verdict: Literal["supported", "contradicted", "insufficient", "error"]
+    detail: str
+    cite: list[int]
+    note: ClaimNote | None = None
+
+
 class ClaimVerdictItem(BaseModel):
     statement: str
     verdict: Literal["supported", "contradicted", "insufficient", "error"]
     detail: str
     cite: list[int]
+    # 복합 문장의 원자 주장별 판정(둘 이상일 때만)과 "N개 중 M개 확인" 문구.
+    atoms: list[ClaimAtomItem] = Field(default_factory=list, exclude_if=lambda value: not value)
+    confirmed_label: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    note: ClaimNote | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ClaimVerdictBlock(BaseModel):
@@ -86,6 +101,12 @@ class SummarySection(BaseModel):
     passages: list[AnswerSegment]
 
 
+class SummaryPageRow(BaseModel):
+    page: int = Field(ge=1)
+    status: str
+    segments: list[AnswerSegment]
+
+
 class DocumentSummaryBlock(BaseModel):
     type: Literal["document_summary"] = "document_summary"
     title: str
@@ -94,6 +115,14 @@ class DocumentSummaryBlock(BaseModel):
     unavailable_pages: list[int]
     pending_pages: list[int]
     sections: list[SummarySection]
+    # T-05 정식 요약: 검증된 요약 문장(본문)과 접어 둘 원문 발췌, 쪽별 보기 행.
+    mode: Literal["generated", "extractive", "mixed"] = "extractive"
+    form: Literal["sentences", "bullets", "table", "outline"] = "sentences"
+    view: Literal["overview", "by_page"] = "overview"
+    sentences: list[AnswerSegment] = Field(default_factory=list)
+    excerpts: list[SummarySection] = Field(default_factory=list)
+    pages: list[SummaryPageRow] = Field(default_factory=list)
+    notice: str | None = None
 
 
 AnswerBlock = Annotated[
@@ -225,6 +254,7 @@ class PublicAnswer(BaseModel):
     error_message: str | None
     route: str | None
     answer: AnswerView | None = None
+    scope_notice: str | None = None
     comparison_memory: ComparisonMemory | None = None
     evidence_audit: EvidenceAudit | None = None
     audit_of: str | None = None
@@ -399,7 +429,8 @@ def public_code(engine_code: str) -> str:
 def build_review(request_ref: str, mode: str, status: str, *, summary: str, answer: AnswerView,
                  notice: str | None = None, verified: list | None = None, unconfirmed: list | None = None,
                  sources: list | None = None, error_message: str | None = None, route: str | None = None,
-                 status_label: str | None = None, comparison_memory: dict | None = None) -> dict:
+                 status_label: str | None = None, comparison_memory: dict | None = None,
+                 scope_notice: str | None = None) -> dict:
     unconfirmed = unconfirmed or []
     return {
         "schema_version": "1.1", "request_ref": request_ref, "mode": mode, "thread_status": status,
@@ -408,7 +439,7 @@ def build_review(request_ref: str, mode: str, status: str, *, summary: str, answ
                                and status_label != CHAT_STATUS_LABEL,
         "evidence_notice": notice, "elapsed_ms": 0, "verified_claims": verified or [],
         "unconfirmed_items": unconfirmed, "sources": sources or [], "error_message": error_message,
-        "route": route, "answer": answer, "comparison_memory": comparison_memory,
+        "route": route, "answer": answer, "comparison_memory": comparison_memory, "scope_notice": scope_notice,
     }
 
 
@@ -432,6 +463,8 @@ def _evidence_entry(source: dict, docs: dict, *, summary: bool = False, include_
     return {
         "block_texts": {s["block_id"]: s["text"] for s in with_text
                         if isinstance(s.get("block_id"), str) and isinstance(s.get("text"), str)},
+        "block_pages": {s["block_id"]: page for s in with_text if isinstance(s.get("block_id"), str)
+                        and type(page := (s.get("source_locator") or {}).get("pdf_page") or s.get("pdf_page")) is int},
         "chunk_id": chunk_id, "document_id": key, "document_version": docs[key]["document_version"],
         "pages": pages, "chunk_text": source.get("context_text" if search_only else "text") or "", "expanded_pages": [],
         "review_required": search_only or source.get("review_required", False),
@@ -510,6 +543,33 @@ def _focused_blocks(refs: list[dict], texts: dict[str, str], claim_text: str) ->
     return selected
 
 
+def _rows_with_missing_numbers(blocks: list[str], claim_text: str, texts: dict[str, str],
+                               pages: dict[str, int], page: int) -> list[str]:
+    """인용 문장의 수치가 고른 블록에 없으면 같은 쪽에서 그 수치와 행 이름이 함께 맞는 블록을 더한다.
+
+    "국제교통비 제외 US$1,342.0"이 "포함" 행만 강조하던 문제를 막는다. 쪽이 확인된 블록만 보고, 수치가 같은
+    블록이 여럿이면 문장의 낱말(행 제목)이 더 많이 겹치는 하나를 고른다. 겹침이 같아 고를 수 없으면 더하지 않는다.
+    """
+    if not claim_text:
+        return blocks
+    _, amounts, words = _citation_signature(claim_text)
+    amounts = {amount for amount in amounts if len(amount.replace(".", "")) >= 2}  # 한 자리 수는 행을 특정하지 못한다
+    covered = set().union(*(_citation_signature(texts.get(block, ""))[1] for block in blocks)) if blocks else set()
+    added = list(blocks)
+    for amount in sorted(amounts - covered):
+        candidates = []
+        for block_id, text in texts.items():
+            if block_id in added or pages.get(block_id) != page:
+                continue
+            if amount in _citation_signature(text)[1]:
+                compact = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text).casefold())
+                candidates.append((sum(min(len(word), 6) for word in words if word in compact), block_id))
+        candidates.sort(reverse=True)
+        if candidates and candidates[0][0] > 0 and (len(candidates) == 1 or candidates[0][0] > candidates[1][0]):
+            added.append(candidates[0][1])
+    return added[:MAX_CITATION_BLOCKS]
+
+
 def _whole_lines(blocks: list[str], refs: list[dict], texts: dict[str, str]) -> list[str]:
     """줄 중간에서 잘린 인용에 같은 쪽의 앞뒤 줄을 붙인다. 괄호가 열리거나 닫히지 않았거나 조사·접속어로 끝난 줄만 해당한다."""
     order = list(dict.fromkeys(ref["block_id"] for ref in refs))
@@ -550,6 +610,7 @@ def located_refs(verified_sources: list[dict] | None, refs: list[str], evidence:
         for page, spans in sorted(by_page.items()):
             texts = base.get("block_texts") or {}
             blocks = _whole_lines(_focused_blocks(spans, texts, claim_text), spans, texts)
+            blocks = _rows_with_missing_numbers(blocks, claim_text, texts, base.get("block_pages") or {}, page)
             key = f"{base_ref}@{page}:{tuple(sorted(blocks))!r}"
             excerpt = "\n".join(texts.get(block, "") for block in blocks).strip()
             evidence.setdefault(key, {**base, "pages": [page], "chunk_text": excerpt or base["chunk_text"],
@@ -596,6 +657,62 @@ def project_evidence_audit(report: dict | None, answer: AnswerView, docs: dict) 
     return EvidenceAudit(search_status=report.get("search_status"), candidates=candidates, citations=answer.citations)
 
 
+SINGLE_OCCURRENCE = "single_occurrence_uncorroborated"
+SAME_DOCUMENT = "same_document_consistency"
+SUMMARY_SUBSTITUTED_NOTICE = "검증을 마치지 못한 문장은 같은 근거의 원문 발췌로 대신했습니다."
+SUMMARY_OMITTED_NOTICE = "모델 입력 한도 안에 담지 못한 쪽이 있어 원문 발췌로 정리했습니다."
+
+
+def _quoted(refs: list[str], evidence: dict[str, dict]) -> list[str]:
+    """원문 문장과 위치(블록)가 모두 있는 인용만 남긴다."""
+    return [ref for ref in refs if ref in evidence and (evidence[ref].get("chunk_text") or "").strip()
+            and evidence[ref].get("source_refs")]
+
+
+def _claim_verdict(verdict: str | None, refs: list[str], error: bool) -> tuple[str, str, list[str]]:
+    """판정과 인용을 공개 규칙에 맞춘다. 실제 인용이 없는 확정 판정은 보류로 낮춘다."""
+    if error or verdict is None:
+        return "error", "이 주장에 대한 검증을 완료하지 못했습니다.", []
+    if verdict == "supported" and refs:
+        return "supported", "선택한 원문이 이 주장을 지지합니다.", refs
+    if verdict == "contradicted" and refs:
+        return "contradicted", UNCONFIRMED_REASONS["contradicted"], refs
+    return "insufficient", UNCONFIRMED_REASONS["insufficient"], []
+
+
+SINGLE_OCCURRENCE_DETAIL = "원문 기재 확인 (교차 근거 없음)"
+
+
+def _origin_refs(entry: dict, evidence: dict[str, dict]) -> list[str]:
+    """문서에서 뽑은 주장이 원래 적혀 있던 위치의 인용."""
+    return _quoted(located_refs(entry.get("origin_sources"), [], evidence, entry.get("claim_text")
+                                or entry.get("statement") or "", claim_id=entry.get("claim_id")), evidence)
+
+
+def _claim_note(entry: dict) -> str | None:
+    codes = [*(entry.get("reason_codes") or []), entry.get("evidence_note")]
+    if SINGLE_OCCURRENCE in codes:
+        return SINGLE_OCCURRENCE
+    if SAME_DOCUMENT in codes:
+        return SAME_DOCUMENT
+    return None
+
+
+def _claim_scope_example(docs: dict) -> str:
+    fallback = "선택한 문서의 특정 쪽 주장을 뽑아 검증해 줘"
+    if len(docs) != 1:
+        return fallback
+    key, doc = next(iter(docs.items()))
+    title = re.sub(r"\.pdf$", "", (doc.get("title") or "").strip(), flags=re.IGNORECASE)
+    # 업로드 파일 이름 앞에 붙은 문서 식별자는 예시에서 제외한다.
+    title = re.sub(r"^[A-Za-z]{1,3}\d{1,3}(?:[_\s.-]+|$)", "", title).strip()
+    if not title or title == key or title == doc.get("document_id"):
+        return fallback
+    count = doc.get("page_count")
+    page = "1쪽" if type(count) is int and count > 0 else "특정 쪽"
+    return f"‘{title}’ 문서 {page}의 주장을 뽑아 검증해 줘"
+
+
 def project_t04(result: dict, docs: dict) -> dict:
     engine_sources = result.get("sources") or []
     evidence = evidence_index(engine_sources, docs, by_claim=True)
@@ -604,19 +721,38 @@ def project_t04(result: dict, docs: dict) -> dict:
     items = []
     for finding in result["claim_result"]["findings"]:
         statement = finding["statement"]
-        verdict = finding.get("verdict")
-        refs = located_refs(finding.get("sources"), [], evidence, statement, claim_id=finding.get("claim_id"))
-        if finding.get("error_stage") or verdict is None:
-            verdict, detail, refs = "error", "이 주장에 대한 검증을 완료하지 못했습니다.", []
-        elif verdict == "supported" and refs:
-            detail = "선택한 원문이 이 주장을 지지합니다."
-        elif verdict == "contradicted" and refs:
-            detail = UNCONFIRMED_REASONS["contradicted"]
-        else:
+        refs = _quoted(located_refs(finding.get("sources"), [], evidence, statement,
+                                    claim_id=finding.get("claim_id")), evidence)
+        verdict, detail, refs = _claim_verdict(finding.get("verdict"), refs, bool(finding.get("error_stage")))
+        atoms = []
+        raw_atoms = finding.get("atoms") or []
+        if len(raw_atoms) > 1:
+            for atom in raw_atoms:
+                atom_sources = [*(atom.get("support_sources") or []), *(atom.get("counter_sources") or [])]
+                atom_refs = _quoted(located_refs(atom_sources, [], evidence, atom["claim_text"],
+                                                 claim_id=atom.get("claim_id")), evidence)
+                atom_verdict, atom_detail, atom_refs = _claim_verdict(atom.get("verdict"), atom_refs,
+                                                                      bool(atom.get("error_stage")))
+                if _claim_note(atom) == SINGLE_OCCURRENCE and atom_verdict == "insufficient":
+                    atom_detail, atom_refs = SINGLE_OCCURRENCE_DETAIL, _origin_refs(atom, evidence)
+                atoms.append(ClaimAtomItem(text=atom["claim_text"], verdict=atom_verdict, detail=atom_detail,
+                                           cite=registry.numbers(atom_refs), note=_claim_note(atom)))
+        # 확인 건수는 공개 판정(인용 검사 후)으로 다시 센다. 엔진 집계를 그대로 믿지 않는다.
+        total, confirmed = len(atoms), sum(atom.verdict == "supported" for atom in atoms)
+        label = f"{total}개 중 {confirmed}개 확인" if total > 1 else None
+        if atoms and verdict == "supported" and confirmed < total:
             verdict, detail, refs = "insufficient", UNCONFIRMED_REASONS["insufficient"], []
-        items.append(ClaimVerdictItem(statement=statement, verdict=verdict, detail=detail, cite=registry.numbers(refs)))
+        note = _claim_note(finding)
+        if note == SINGLE_OCCURRENCE and verdict == "insufficient":
+            # 문서에 그대로 적힌 주장인데 다른 곳에서 함께 확인되지 않았다: "근거 부족" 대신 원래 쪽을 보인다.
+            detail, refs = SINGLE_OCCURRENCE_DETAIL, _origin_refs(finding, evidence)
+        items.append(ClaimVerdictItem(statement=statement, verdict=verdict, detail=detail, cite=registry.numbers(refs),
+                                      atoms=atoms, confirmed_label=label, note=note))
     verdicts = {item.verdict for item in items}
-    if verdicts == {"error"}:
+    claim_result = result["claim_result"]
+    if not items:
+        status = "clarification" if claim_result.get("reason") == "needs_claim_scope" else "insufficient"
+    elif verdicts == {"error"}:
         status = "error"
     elif verdicts == {"insufficient"}:
         status = "insufficient"
@@ -624,11 +760,106 @@ def project_t04(result: dict, docs: dict) -> dict:
         status = "complete"
     else:
         status = "partial"
+    notice = None
+    if unprocessed := claim_result.get("unprocessed"):
+        status = "partial" if status == "complete" else status
+        notice = f"주장 {len(unprocessed)}건은 한 번에 검증할 수 있는 수(8건)를 넘거나 시간 안에 처리하지 못해 제외했습니다."
     citations = registry.citations()
     sources = cited_evidence(evidence_index(engine_sources, docs), {citation.chunk_id for citation in citations})
-    return {"status": status, "summary": f"주장 {len(items)}건을 원문과 대조했습니다.", "notice": None,
+    if not items and status == "clarification":
+        summary = f"주장을 뽑을 문서와 쪽을 알려 주세요. 예: '{_claim_scope_example(docs)}'"
+        answer = compose_text(summary)
+    else:
+        summary = f"주장 {len(items)}건을 원문과 대조했습니다." if items else "검증할 주장을 찾지 못했습니다."
+        answer = AnswerView(blocks=[ClaimVerdictBlock(items=items)] if items else compose_text(summary).blocks,
+                            citations=citations, notices=[])
+    return {"status": status, "summary": summary, "notice": notice,
             "sources": review_sources(sources, docs), "error_message": "주장 검증을 완료하지 못했습니다." if status == "error" else None,
-            "answer": AnswerView(blocks=[ClaimVerdictBlock(items=items)], citations=citations, notices=[])}
+            "answer": answer}
+
+
+def _summary_sections(document: dict, evidence: dict, registry: CitationRegistry, key: str,
+                      limit: int | None = None) -> list[SummarySection]:
+    """절별 원문 발췌. limit이 있으면 문서 전체에서 그 수만큼만 보인다("3줄로"인데 요약 문장이 없는 경우)."""
+    sections = []
+    shown = 0
+    for section in document["sections"] + document["themes"]:
+        refs = [f"{key}:{ref}" for ref in section["passage_refs"] if f"{key}:{ref}" in evidence]
+        if limit is None:
+            passages = [AnswerSegment(text=evidence[ref]["chunk_text"], cite=registry.numbers([ref])) for ref in refs]
+        else:
+            # 줄 수를 지정하면 표 제목·단위·행, 줄바꿈으로 나뉜 문장을 한 줄(의미 단위)로 묶어 센다.
+            units = _excerpt_units(refs, evidence)[:max(0, limit - shown)]
+            shown += len(units)
+            passages = [AnswerSegment(text=" ".join(" ".join(evidence[ref]["chunk_text"].split()) for ref in unit),
+                                      cite=registry.numbers(unit)) for unit in units]
+        if passages:
+            sections.append(SummarySection(heading=section["title"], passages=passages))
+    return sections
+
+
+def _excerpt_units(refs: list[str], evidence: dict) -> list[list[str]]:
+    """이어지는 발췌를 의미 단위로 묶는다: 문장이 끝나거나 표 행(값이 있는 줄)이 나오면 한 단위를 닫는다."""
+    units, current = [], []
+    for ref in refs:
+        current.append(ref)
+        text = evidence[ref]["chunk_text"].strip()
+        if _SENTENCE_FINAL.search(text) or "|" in text or re.search(r"\d", text) or len(current) >= 4:
+            units.append(current)
+            current = []
+    if current:
+        units.append(current)
+    return units
+
+
+def _round_robin(total: int, available: list[int]) -> list[int]:
+    """전체 total 줄을 앞 문서부터 한 줄씩 돌아가며 나눈다. 각 몫은 그 문서가 가진 줄 수를 넘지 않는다."""
+    shares = [0] * len(available)
+    while sum(shares) < total and any(share < limit for share, limit in zip(shares, available)):
+        for index, limit in enumerate(available):
+            if sum(shares) < total and shares[index] < limit:
+                shares[index] += 1
+    return shares
+
+
+def _document_incomplete(document: dict) -> bool:
+    return bool(document.get("unavailable_pages") or document.get("pending_pages")
+                or document.get("page_count") is None
+                or len(document.get("examined_pages") or []) < (document.get("page_count") or 0))
+
+
+def _summary_plan(document: dict, evidence: dict, result: dict) -> dict:
+    """문서 하나에서 공개할 요약 문장(문장, 인용)과 줄 수 제한. 각주 번호는 아직 매기지 않는다."""
+    key = document["document_key"]
+    written = document.get("written") or {}
+    fmt = written.get("output_format") or result["summary_result"].get("output_format") or {}
+    sentences = []
+    for sentence in written.get("sentences") or []:
+        origin = sentence.get("origin")
+        if origin not in ("c1", "c2", "excerpt"):
+            continue  # 알 수 없는 출처의 문장은 공개하지 않는다
+        if origin in ("c1", "c2") and sentence.get("verdict") != "supported":
+            continue  # 검증을 통과하지 못한 생성 문장은 공개하지 않는다
+        refs = [ref for ref in (f"{key}:{ref}" for ref in sentence.get("evidence_refs") or [])
+                if ref in evidence and (evidence[ref].get("chunk_text") or "").strip()]
+        if origin == "excerpt":
+            # 발췌 대체 문장은 인용한 원문 그대로여야 한다.
+            # 줄바꿈으로 나뉜 블록을 이은 문장이면 인용한 블록을 순서대로 이은 원문에 들어 있어야 한다.
+            text = " ".join(sentence["text"].split())
+            joined = " ".join(" ".join(evidence[ref]["chunk_text"].split()) for ref in refs)
+            if not text or not (text in joined or any(text in " ".join(evidence[ref]["chunk_text"].split())
+                                                      for ref in refs)):
+                continue
+        if not refs:
+            continue  # 인용이 없는 문장은 어떤 출처든 내보내지 않는다
+        sentences.append((sentence["text"], refs, origin))
+    excerpts = sum(len(_excerpt_units([f"{key}:{ref}" for ref in section["passage_refs"] if f"{key}:{ref}" in evidence],
+                                      evidence)) for section in document["sections"] + document["themes"])
+    limit = fmt.get("max_sentences") if isinstance(fmt.get("max_sentences"), int) else None
+    return {"format": fmt, "sentences": sentences, "excerpts": excerpts, "limit": limit}
+
+
+_SENTENCE_FINAL = re.compile(r"[.!?。]\s*$|(?:다|요|함|음|됨|임)\s*$")
 
 
 def project_t05(result: dict, docs: dict) -> dict:
@@ -639,24 +870,90 @@ def project_t05(result: dict, docs: dict) -> dict:
             ref = f'{entry["document_id"]}:{entry["chunk_id"]}'
             evidence[ref] = {**entry, "chunk_id": ref, "block_only": True}
     registry = CitationRegistry(evidence, docs)
+    view = result["summary_result"].get("view") or "overview"
+    documents = result["summary_result"]["documents"]
+    plans = {document["document_key"]: _summary_plan(document, evidence, result) for document in documents}
+    # 여러 문서에 줄 수를 지정하면 전체 줄 수를 문서마다 돌아가며 나눈다.
+    limits = {plan["limit"] for plan in plans.values()}
+    budgets = None
+    if len(plans) > 1 and len(limits) == 1 and (total := next(iter(limits))) is not None and view != "by_page":
+        keys = list(plans)
+        shares = _round_robin(total, [len(plans[key]["sentences"]) or plans[key]["excerpts"] for key in keys])
+        budgets = dict(zip(keys, shares))
     blocks = []
-    for document in result["summary_result"]["documents"]:
+    generated = False
+    hidden_incomplete = False
+    for document in documents:
         key = document["document_key"]
-        sections = []
-        for section in document["sections"] + document["themes"]:
-            refs = [f"{key}:{ref}" for ref in section["passage_refs"]]
-            passages = [AnswerSegment(text=evidence[ref]["chunk_text"], cite=registry.numbers([ref]))
-                        for ref in refs if ref in evidence]
-            if passages:
-                sections.append(SummarySection(heading=section["title"], passages=passages))
+        written = document.get("written") or {}
+        fmt = plans[key]["format"]
+        # 검증된 요약 문장을 먼저 등록해 각주 번호가 화면 순서를 따르게 한다.
+        publishable = plans[key]["sentences"]
+        limit = plans[key]["limit"] if budgets is None else budgets[key]
+        if limit == 0 and (publishable or plans[key]["excerpts"]):
+            # 전체 줄 수 몫이 없는 문서는 보이지 않는다. 읽지 못한 쪽은 완료 상태 계산에 남긴다.
+            hidden_incomplete = hidden_incomplete or _document_incomplete(document)
+            continue
+        if view == "overview" and limit is None and fmt.get("length") == "short":
+            limit = 2  # 요약 문장 없이 원문 발췌만 있어도 문서마다 두 줄까지만 보인다.
+        if limit is not None:
+            publishable = publishable[:limit]
+        sentences = [AnswerSegment(text=text, cite=registry.numbers(refs)) for text, refs, _ in publishable]
+        shown_origins = {origin for _, _, origin in publishable}
+        generated = generated or bool(shown_origins & {"c1", "c2"})  # 화면에 남은 문장 기준
+        rows = []
+        if view == "by_page":
+            for page in document["pages"]:
+                segments = []
+                # 쪽의 첫 문장을 보인다. 줄바꿈으로 블록이 나뉘었으면 문장이 끝날 때까지(최대 4블록) 이어 붙인다.
+                refs = [(ref, passage.get("kind", "text")) for passage in page.get("passages") or []
+                        if (ref := f'{key}:{passage["ref"]}') in evidence]
+                chosen = []
+                for ref, kind in refs[:4]:
+                    if chosen and kind != "text":
+                        break
+                    chosen.append(ref)
+                    if kind != "text" or _SENTENCE_FINAL.search(evidence[ref]["chunk_text"]):
+                        break
+                if chosen:
+                    text = " ".join(" ".join(evidence[ref]["chunk_text"].split()) for ref in chosen)
+                    segments.append(AnswerSegment(text=text, cite=registry.numbers(chosen)))
+                status = ("pending_review" if page.get("pending_spans") and not segments else page["status"])
+                rows.append(SummaryPageRow(page=page["pdf_page"], status=status, segments=segments))
+        # "핵심 3줄로" 같은 줄 수 지정 요청은 그 문장과 실제 각주만 보인다(원문 발췌 전체를 다시 붙이지 않음).
+        compact = bool(sentences) and limit is not None
+        sections = (_summary_sections(document, evidence, registry, key, None if sentences else limit)
+                    if view != "by_page" and not compact else [])
+        pending = document.get("pending_pages") or [page["pdf_page"] for page in document["pages"] if page["pending_spans"]]
+        notice = None
+        if written.get("omitted_pages"):
+            notice = SUMMARY_OMITTED_NOTICE
+        elif "excerpt" in shown_origins and sentences:
+            notice = SUMMARY_SUBSTITUTED_NOTICE
+        mode = written.get("mode") if written.get("mode") in ("generated", "extractive", "mixed") else "extractive"
+        if sentences:  # 줄 수로 잘라낸 뒤 실제로 보이는 문장의 출처로 표시 방식을 정한다
+            mode = ("extractive" if shown_origins == {"excerpt"} else "mixed" if "excerpt" in shown_origins
+                    else "generated")
         blocks.append(DocumentSummaryBlock(title=docs[key]["title"], page_count=document["page_count"],
             examined_count=len(document["examined_pages"]), unavailable_pages=document["unavailable_pages"],
-            pending_pages=[page["pdf_page"] for page in document["pages"] if page["pending_spans"]], sections=sections))
+            pending_pages=pending, sections=sections, mode=mode if sentences else "extractive",
+            form=fmt.get("form") if fmt.get("form") in ("sentences", "bullets", "table", "outline") else "sentences",
+            view=view, sentences=sentences, excerpts=sections if sentences else [], pages=rows, notice=notice))
     citations = registry.citations()
-    incomplete = any(not block.sections or block.page_count is None or block.unavailable_pages or block.pending_pages
-                     for block in blocks)
+    unprocessed = any(document.get("unprocessed_pages") for document in result["summary_result"]["documents"])
+    incomplete = unprocessed or hidden_incomplete or any(
+        (not block.sections and not block.sentences and not block.pages) or block.page_count is None
+        or block.unavailable_pages or block.pending_pages
+        or (block.page_count is not None and block.examined_count < block.page_count) for block in blocks)
     status = "insufficient" if not citations else "partial" if incomplete else "complete"
-    summary = "문서 전체 범위에서 확인한 주요 원문입니다." if citations else NO_VERIFIED_ANSWER
+    if not citations:
+        summary = NO_VERIFIED_ANSWER
+    elif view == "by_page":
+        summary = "문서의 각 쪽에서 확인한 원문입니다."
+    elif any(block.sentences for block in blocks) and generated:
+        summary = "문서 전체 쪽을 확인하고 원문과 대조해 통과한 요약 문장입니다."
+    else:
+        summary = "문서 전체 범위에서 확인한 주요 원문입니다."
     answer = AnswerView(blocks=blocks, citations=citations, notices=[])
     return {"status": status, "summary": summary, "notice": None, "error_message": None, "answer": answer,
             "sources": review_sources(cited_evidence(evidence, {citation.chunk_id for citation in citations}), docs)}
@@ -711,6 +1008,7 @@ def project_t01(result: dict, docs: dict, rejected_texts: frozenset[str] = froze
         verified.append({"claim_id": claim["claim_id"], "claim_text": claim["claim_text"], "verdict": "supported",
                          "reason": None, "evidence_refs": refs})
         cite_refs[claim["claim_id"]] = located_refs(claim.get("sources"), refs, evidence, claim["claim_text"])
+    unanswered = 0
     for number, item in enumerate(workflow["unconfirmed_items"], 1):
         if item["reason_code"] == "scope_limited":
             notices.append(AnswerNotice(code="scope_limited", text=SCOPE_LIMITED_NOTICE))
@@ -720,6 +1018,10 @@ def project_t01(result: dict, docs: dict, rejected_texts: frozenset[str] = froze
             continue
         claim_id = item.get("claim_id") or f"item_{number:03d}"
         refs = list(item.get("evidence_refs") or [])
+        if not item.get("claim_id") and not refs and item["reason_code"] != "table_check_needed":
+            # 주장 ID도 인용도 없는 미답변 항목은 빈 항목(claim_text: null)으로 내보내지 않고 건수만 반영한다.
+            unanswered += 1
+            continue
         unconfirmed.append(unconfirmed_item(claim_id, refs, public_code(item["reason_code"])))
         if item["reason_code"] == "table_check_needed":
             claim_text = item.get("claim_text") or table_check_texts.get(claim_id)
@@ -737,9 +1039,9 @@ def project_t01(result: dict, docs: dict, rejected_texts: frozenset[str] = froze
         status, summary = "error", "답변을 생성하지 못했습니다."
         notice = "AI 응답 없이 검색된 원문만 제공합니다." if used else None
     elif verified:
-        status = "partial" if unconfirmed else "complete"
+        status = "partial" if unconfirmed or unanswered else "complete"
         summary = " ".join(claim["claim_text"] for claim in verified)
-        notice = "일부 주장은 근거로 확인되지 않아 답변에서 제외했습니다." if unconfirmed else None
+        notice = "일부 주장은 근거로 확인되지 않아 답변에서 제외했습니다." if unconfirmed or unanswered else None
     elif not used:
         status, summary, notice = "insufficient", NO_EVIDENCE, "질문 표현을 바꾸거나 다른 문서를 선택해 보세요."
     else:
@@ -754,8 +1056,8 @@ def project_t01(result: dict, docs: dict, rejected_texts: frozenset[str] = froze
         figure_sources = [source for source in related_figures or [] if is_search_only(source)
                           and source.get("chunk_id") not in evidence]
         figures = evidence_index(figure_sources, docs, include_search_only=True)
-        answer = compose_t01(verified, evidence, docs, len(unconfirmed), cite_refs,
-                             fallback_text=NO_VERIFIED_ANSWER if unconfirmed else summary,
+        answer = compose_t01(verified, evidence, docs, len(unconfirmed) + unanswered, cite_refs,
+                             fallback_text=NO_VERIFIED_ANSWER if unconfirmed or unanswered else summary,
                              table_checks=table_checks, figures=figures)
     answer.notices.extend(notices)
     return {"status": status, "summary": summary, "notice": notice, "verified": verified,

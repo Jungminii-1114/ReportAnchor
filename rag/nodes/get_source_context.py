@@ -357,6 +357,7 @@ def get_source_context(
     config: ContextExpansionConfig | None = None,
     context_profile_ref: str | None = None,
     human_approvals: Mapping[str, dict] | None = None,
+    page_block_cache: dict | None = None,
 ) -> NodeResult[EvidenceBundle]:
     """One retrieval chunk produces one evidence item; overlapping items stay separate."""
     diagnostics = {}
@@ -394,7 +395,11 @@ def get_source_context(
             raise ValueError('문맥 설정 참조가 필요합니다.')
         if not retrieval.candidates:
             return NodeResult('success', EvidenceBundle(retrieval.request_ref, [], context_profile_ref), {}, None)
-        grouped = group_blocks_by_page(block_lookup)
+        grouped = page_block_cache.get(id(block_lookup)) if page_block_cache is not None else None
+        if grouped is None:
+            grouped = group_blocks_by_page(block_lookup)
+            if page_block_cache is not None:
+                page_block_cache[id(block_lookup)] = grouped
     except SourceContextError as error:
         return _failed(error.code, str(error))
     except (ValueError, TypeError, KeyError, AttributeError):

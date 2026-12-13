@@ -65,6 +65,17 @@ def node_kind(body: dict) -> str:
         payload = json.loads(user)
     except ValueError:
         return "unknown"
+    if isinstance(payload, list):
+        return "T-05-map"  # 절별 행 목록(GroundedSummaryWriter Map)
+    if "statements" in payload:
+        return "T-04-decompose"
+    if "passages" in payload and "focus_text" in payload:
+        return "T-04-extract"  # 문서 쪽에서 주장 추출(document_claims)
+    if isinstance(payload.get("claims"), list) and "unconfirmed_pages" in payload:
+        return "T-05-reduce"
+    if isinstance(payload.get("claims"), list) and all("claim_id" in row for row in payload["claims"]) \
+            and "evidence" not in payload:
+        return "N-03"  # 2-4건 묶음 판정
     if "criteria" in payload:
         return "N-05"
     if "criterion" in payload:
@@ -97,6 +108,7 @@ class FakeOllama:
         self.criterion_verdict = "met"
         self.criterion_claim = "2025년 경상운영비는 4,566백만원이다."
         self.status: dict[str, int] = {}  # 노드별 강제 HTTP 상태(예: {"N-04": 429})
+        self.atoms: dict[str, list[str]] = {}  # T-04 분해: 입력 문장 → 원자 문장들
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
@@ -124,6 +136,30 @@ class FakeOllama:
                 {"condition_id": c["condition_id"], "verdict": self.criterion_verdict,
                  "claim_text": self.criterion_claim, "reason": "모의 판정", "quote_ids": quote_ids[:1]}
                 for c in payload["criterion"]["conditions"]]})
+        if kind == "T-04-decompose":
+            # 기본값: 문장마다 원자 하나(분해 없음). atoms로 문장별 원자 문장을 바꾼다.
+            return self.reply({"atoms": [{"statement_id": row["statement_id"], "claim_text": text, "kind": "fact"}
+                                         for row in payload["statements"]
+                                         for text in self.atoms.get(row["text"], [row["text"]])]})
+        if kind == "T-04-extract":
+            return self.reply({"claims": [{"claim_text": row["text"], "origin_refs": [row["ref"]], "kind": "fact"}
+                                          for row in payload["passages"][:2]]})
+        if kind == "T-05-map":
+            # 절 요약 스키마는 호출당 주장 3개까지다.
+            return self.reply({"claims": [{"claim_text": text, "evidence_refs": [ref]}
+                                          for row in payload for ref, text in list(row["passages"].items())[:1]][:3]})
+        if kind == "T-05-reduce":
+            return self.reply({"sentences": [{"text": claim["claim_text"], "parent_claim_ids": [claim["claim_id"]]}
+                                             for claim in payload["claims"][:3]]})
+        if kind == "N-03" and "claims" in payload:
+            checks = []
+            for claim in payload["claims"]:
+                verdict = self.verdicts.get(claim["claim_id"], self.verdicts.get(claim["claim_text"],
+                                                                                 ("supported", "근거 대조 결과")))
+                if isinstance(verdict, int):
+                    return httpx.Response(verdict, text="server error")
+                checks.append({"claim_id": claim["claim_id"], "verdict": verdict[0], "reason": verdict[1]})
+            return self.reply({"checks": checks})
         if kind == "N-03":
             claim = payload["claim"]
             verdict = self.verdicts.get(claim["claim_id"], self.verdicts.get(claim["claim_text"],

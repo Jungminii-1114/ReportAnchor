@@ -99,7 +99,7 @@ def test_decision_prefix_uses_normal_routing_when_pilot_is_off(routed_budget_app
         document_id = _upload_budget_document(client)
         result = run_query(client, question="의사결정: " + QUESTION, document_ids=[document_id])
         assert result["route"] == "T-05"
-        assert ollama.kinds() == ["N-10"]
+        assert ollama.kinds()[0] == "N-10" and set(ollama.kinds()[1:]) <= {"T-05-map", "T-05-reduce", "N-03"}
 
 
 def test_budget_question_asks_only_for_years_when_metric_and_bound_are_known(routed_budget_app):

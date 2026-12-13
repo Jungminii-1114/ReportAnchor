@@ -1,12 +1,38 @@
 """엔진 내부를 직접 불러 중간 산출물을 기록한다.
 
-- 검색(실험 02): T-01과 같은 입력(`primary` 색인, `bm25-baseline-v1`, `fixed-context-v1`)으로
+- 검색(실험 02): T-01과 같은 입력(`primary` 색인, 자료함 검색 프로필, `fixed-context-v1`)으로
   N-01 후보 → N-02 근거 문맥 → 후보가 0개일 때 재검색(#59)을 재현한다. 진단용으로 "항상 확장" 결과도 남긴다.
 - 표(실험 01): 자료함의 청크·표 셀(`table_context.cells`)과 PyMuPDF 기준선(평문, `find_tables`)을 같은 형식으로 뽑는다.
 """
 from __future__ import annotations
 
 from uuid import uuid4
+
+
+def _dense_fallback(diagnostics) -> bool:
+    """N-01은 검색기의 dense_fallback을 dense_embedding 단계의 오류 코드로 변환한다."""
+    if not isinstance(diagnostics, dict):
+        return False
+    if diagnostics.get("dense_fallback") is True:
+        return True
+    step = diagnostics.get("dense_embedding")
+    code = step.get("error_code") if isinstance(step, dict) else getattr(step, "error_code", None)
+    return code == "DENSE_FALLBACK"
+
+
+def agent_dense_fallback(run: dict) -> bool:
+    """H-02의 n01, 기준별 records, 비교 대상별 searches에서 한 번이라도 대체 검색했는지 확인한다."""
+    def reported(value) -> bool:
+        if isinstance(value, dict):
+            # evidence_report의 dense_fallback 표시와 공개 답변의 dense_fallback 안내도 함께 센다(T-04 등).
+            if value.get("dense_fallback") is True or value.get("code") == "dense_fallback":
+                return True
+            return _dense_fallback(value.get("diagnostics")) or any(reported(item) for item in value.values())
+        if isinstance(value, list):
+            return any(reported(item) for item in value)
+        return False
+
+    return reported(run.get("captured")) or reported(run.get("result"))
 
 
 # ---------------------------------------------------------------- 실험 02
@@ -31,9 +57,10 @@ def retrieval_trace(workspace, document_ids: list[str], question: str, *, top_k:
 
     approvals: dict = {}
     _, retriever, chunks, blocks, scope = workspace._inputs(document_ids, "primary", approval_snapshot=approvals)
+    profile = workspace._retrieval_profile() if hasattr(workspace, "_retrieval_profile") else "bm25-baseline-v1"
 
-    def run(text: str) -> dict:
-        result = retrieve_evidence(RetrievalRequest("eval_" + uuid4().hex[:12], text, scope, "bm25-baseline-v1"),
+    def run(text: str) -> tuple[dict, bool]:
+        result = retrieve_evidence(RetrievalRequest("eval_" + uuid4().hex[:12], text, scope, profile),
                                    retriever, top_k=top_k)
         candidates = list(result.data.candidates) if result.data else []
         out = dict(status=result.status, candidates=[
@@ -52,17 +79,17 @@ def retrieval_trace(workspace, document_ids: list[str], question: str, *, top_k:
                                   for item in context.data.evidence_items if not getattr(item, "search_only", False)]
             out["excluded"] = sorted({ref for diag in (context.diagnostics or {}).values()
                                       for ref in (getattr(diag, "excluded_refs", None) or [])})
-        return out
+        return out, _dense_fallback(getattr(result, "diagnostics", None))
 
-    original = run(question)
+    original, fallback = run(question)
     expanded_query = expand_query(question) if expand_query else None
-    always = run(expanded_query) if expanded_query else None
+    always, expanded_fallback = run(expanded_query) if expanded_query else (None, False)
     triggered = not original["candidates"] and expanded_query is not None
     retry = always if triggered else None
     used = retry if retry and retry["candidates"] else original
     return dict(original=original, expansion=dict(available=expand_query is not None, query=expanded_query,
                                                   triggered=triggered, used_retry=used is retry, result=used),
-                expansion_always=always)
+                expansion_always=always, dense_fallback=fallback or (triggered and expanded_fallback))
 
 
 # ---------------------------------------------------------------- 실험 01

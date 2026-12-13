@@ -22,6 +22,10 @@ class ManagedChatClient:
         self.num_ctx = num_ctx
         self.think = False
 
+    def http_attempts(self) -> int:
+        """현재 작업 스레드의 실제 HTTP 시도 수. 호출 예산 진단에 쓴다(`think` 재전송 포함)."""
+        return self._manager.http_attempts()
+
     @property
     def api_key(self) -> str | None:
         if self.provider == "cloud" and self._manager.cloud_key():

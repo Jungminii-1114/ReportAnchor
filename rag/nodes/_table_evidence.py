@@ -5,10 +5,13 @@ from dataclasses import dataclass
 from fractions import Fraction
 
 from rag.contracts import EvidenceItem, is_search_only, is_table_figure_layer
+from rag.nodes.accounting_axes import BUDGET, EXPENDITURE_PLAN, OTHER_UNIT_PATTERN, WON_PATTERN, WON_SCALE
 
 _HEADER = re.compile(r"(?:(?:주요\s*사유|비\s*고)\n)?((?:[’'‘]\d{2}|20\d{2}|19\d{2})년)\n"
                      r"((?:[’'‘]\d{2}|20\d{2}|19\d{2})년)\n증\s*감")
-_UNIT = re.compile(r"(?:예산|단위\s*[:：]?)?\s*\(?\s*(원|천원|백만원|억원)\s*\)?")
+_UNIT = re.compile(
+    rf"(?:{BUDGET}|\(?\s*단위\s*[:：]?)?\s*\(?\s*({WON_PATTERN}|{OTHER_UNIT_PATTERN})\s*\)?"
+)
 _SECTION = re.compile(r"[❍○◦]\s*([가-힣][가-힣\s·]{0,24})")
 _AMOUNT = r"(?:\d{1,3}(?:,\d{3})+|\d+)"
 _ROW = re.compile(r"([가-힣A-Za-z][가-힣A-Za-z0-9 ()·/\-]{0,45})\n(" + _AMOUNT +
@@ -107,8 +110,7 @@ _TOTAL_TABLE_YEAR = r"(?:[’'‘]\d{2}|(?:19|20)\d{2})"
 _TOTAL_ROW = re.compile(r"(" + _TOTAL_TABLE_YEAR + r")년\s+(.+?)\s*\(A\+B\)\n(" + _AMOUNT + r")")
 _BASE_ROW = re.compile(r"(" + _TOTAL_TABLE_YEAR + r")년\s+(.+?)\s*\(A\)\n(" + _AMOUNT + r")")
 _CHANGE_ROW = re.compile(r"합\s*계\s*\(B\)\n([+−\-△]?" + _AMOUNT + r")")
-_CURRENCY_UNIT = r"(?:백만원|천원|억원|원)"
-_CURRENCY_SCALE = {"원": 1, "천원": 1000, "백만원": 10**6, "억원": 10**8}
+_CURRENCY_UNIT = rf"(?:{WON_PATTERN})"
 _DECIMAL_AMOUNT = rf"{_AMOUNT}(?:\.\d+)?"
 _TOTAL_CLAIM = re.compile(
     rf"({_TOTAL_TABLE_YEAR})년\s+(.+?)\s+총액(?:은|이)\s*"
@@ -179,7 +181,7 @@ def find_explicit_total(year: str, topic: str, items: list[EvidenceItem]) -> Exp
                     for unit_line, header, base_line in zip(window, window[1:], window[2:-1]):
                         unit = _UNIT.fullmatch(unit_line.strip("()"))
                         base = _BASE_ROW.fullmatch(base_line)
-                        if (unit and "".join(header.split()) in {"구분금액", "구분금액비고"}
+                        if (unit and unit[1] in WON_SCALE and "".join(header.split()) in {"구분금액", "구분금액비고"}
                                 and base and base[2] == row_topic
                                 and _integer(base[3]) + _integer(change[1]) == _integer(amount)):
                             key = (item.document_id, item.document_version, page, _integer(amount), unit[1])
@@ -190,7 +192,7 @@ def find_explicit_total(year: str, topic: str, items: list[EvidenceItem]) -> Exp
 
 
 def find_row_value(year: int, topic: str, items: list[EvidenceItem]) -> list[tuple[str, str]]:
-    """표 구역과 행 이름까지 적은 항목의 해당 연도 (금액, 단위)."""
+    """표 구역과 행 이름까지 적은 항목의 해당 연도 (원문 수치, 표시 단위)."""
     return [(amount, row["unit"]) for item, row in _matching_rows(topic, items)
             for label, amount in row["year_values"].items() if _full_year(label, item) == year]
 
@@ -259,7 +261,7 @@ def _disbursement_total(year: str, topic: str, items: list[EvidenceItem]) -> Exp
         totals = {(section.block_id, row["unit"], tuple(row["year_values"].items()))
                   for row, section, *_ in rows if row["row_label"] == "합계"}
         for row, section, *_ in rows:
-            if (re.sub(r"\s+", "", row["table_section"]) != "지출계획"
+            if (row["unit"] not in WON_SCALE or re.sub(r"\s+", "", row["table_section"]) != EXPENDITURE_PLAN
                     or row["row_label"].replace(" ", "") != topic.replace(" ", "")
                     or (section.block_id, row["unit"], tuple(row["year_values"].items())) not in totals):
                 continue
@@ -335,7 +337,7 @@ def verify_explicit_table_total(claim: str, item: EvidenceItem) -> tuple[bool, s
         location = f"{topic} 증감 요약"
     if total is None:
         total = _disbursement_total(year, topic, [item])
-        location = f"지출계획의 {topic} 합계"
+        location = f"{EXPENDITURE_PLAN}의 {topic} 합계"
     if total is None:
         return None
     actual = _won(total.amount, total.unit)
@@ -346,7 +348,7 @@ def verify_explicit_table_total(claim: str, item: EvidenceItem) -> tuple[bool, s
 
 
 def _won(amount: str, unit: str) -> Fraction:
-    return Fraction(amount.replace(",", "")) * _CURRENCY_SCALE[unit]
+    return Fraction(amount.replace(",", "")) * WON_SCALE[unit]
 
 
 _ROW_CLAIM = re.compile(
@@ -359,11 +361,13 @@ def verify_explicit_table_row(claim: str, item: EvidenceItem) -> tuple[bool, str
     if not match:
         return _verify_row_change(claim, item)
     year, topic, amount, unit = match.groups()
-    actual = {(_won(value, source_unit), value, source_unit)
-              for value, source_unit in find_row_value(_full_year(year, item), topic, [item])}
+    actual = set(find_row_value(_full_year(year, item), topic, [item]))
     if len(actual) != 1:
         return None
-    actual_won, actual_value, actual_unit = next(iter(actual))
+    actual_value, actual_unit = actual.pop()
+    if actual_unit not in WON_SCALE:
+        return None
+    actual_won = _won(actual_value, actual_unit)
     return _won(amount, unit) == actual_won, f"원문의 {year}년 {topic} 행 값은 {actual_value}{actual_unit}이다."
 
 
@@ -388,7 +392,10 @@ def _row_pair(earlier, later, topic, items):
         before, after = years[a], years[b]
         key = (item.document_id, item.document_version, a, b, before[1], after[1], row["unit"])
         found.setdefault(key, (item, before, after, row["unit"]))
-    return next(iter(found.values())) if len(found) == 1 else None
+    if len(found) != 1:
+        return None
+    pair = next(iter(found.values()))
+    return pair if pair[3] in WON_SCALE else None
 
 
 def _verify_row_change(claim, item):
@@ -453,6 +460,8 @@ def direct_table_values(question: str, items: list[EvidenceItem]) -> list[tuple[
     if len(matches) != 1:
         return []
     item, row = next(iter(matches.values()))
+    if row["unit"] not in WON_SCALE:
+        return []
     return [(f"{label} {topic} 금액은 {amount}{row['unit']}이다.", item.chunk_id)
             for label, amount in row["year_values"].items()
             if not year or _full_year(label, item) == _full_year(year[1], item)]
