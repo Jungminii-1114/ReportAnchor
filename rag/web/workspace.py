@@ -19,8 +19,8 @@ import time
 from uuid import uuid4
 
 from rag.ingest.limits import MAX_PDF_PAGES
-from rag.contracts import (ComparisonTask, ContextExpansionConfig, CriteriaReviewTask, DocumentRef, RetrievalRequest,
-                           RoutedTask, is_search_only, is_table_figure_layer)
+from rag.contracts import (ComparisonTask, ContextExpansionConfig, CriteriaReviewTask, DocumentRef, NodeResult,
+                           RetrievalRequest, RoutedTask, is_search_only, is_table_figure_layer)
 from rag.evidence_visual import visual_flags
 from rag.nodes.draft_answer import DraftAnswerNode
 from rag.nodes.get_source_context import anchored_table_cells, anchored_table_unit, build_chunk_lookup, get_source_context, load_block_lookup
@@ -28,10 +28,11 @@ from rag.nodes.retrieve_evidence import retrieve_evidence
 from rag.nodes.verify_grounding import _validate_client_config
 from rag.retrieval.bm25 import (BM25Retriever, covered_by_native_text, evidence_candidates, is_native_text_chunk,
                                 is_search_only_chunk, native_text_pages)
+from rag.retrieval.profile import retrieval_profile
 from rag.retrieval.tokenizer import tokenize
 from rag.workflows.document_qa import DocumentQAWorkflow
 from rag.workflows.comparative_analysis import ComparativeAnalysisWorkflow
-from rag.workflows.criteria_review import CriteriaReviewWorkflow
+from rag.workflows.criteria_review import MAX_CRITERIA, CriteriaReviewWorkflow
 from rag.workflows.claim_verification import ClaimReviewTask, ClaimVerificationWorkflow
 from rag.workflows.document_summary import SummaryDocument, split_summary_and_amounts, summarize_document
 from rag.nodes._claim_guards import asks_for_whole_document
@@ -43,6 +44,103 @@ from rag.web.chat import confirms_reference, conversational_reply, is_document_r
 from rag.web.query_router import route_question
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def _record_node(steps, node, result=None, *, status="success", error_code=None, **counts):
+    """Collect only metadata for the current node transition."""
+    step = steps.setdefault(node, {"run_count": 0, "status_counts": {}})
+    step["run_count"] += 1
+    errors = {error_code} if error_code else set()
+    if result is not None:
+        status = result.status
+        if result.outcome:
+            outcomes = step.setdefault("outcomes", [])
+            if result.outcome not in outcomes:
+                outcomes.append(result.outcome)
+    if isinstance(result, NodeResult):
+        for diagnostic in result.diagnostics.values():
+            if diagnostic.error_code:
+                errors.add(diagnostic.error_code)
+            errors.update(item.error_code for item in diagnostic.failed_items)
+        for data_key, count_key in (("candidates", "candidate_count"), ("evidence_items", "evidence_count"),
+                                    ("claims", "claim_count"), ("checks", "check_count")):
+            if (items := getattr(result.data, data_key, None)) is not None:
+                counts[count_key] = len(items)
+    if errors:
+        step["error_codes"] = sorted(errors.union(step.get("error_codes", [])))
+    status_counts = step["status_counts"]
+    status_counts[status] = status_counts.get(status, 0) + 1
+    for name, count in counts.items():
+        step[name] = step.get(name, 0) + count
+
+
+def _graph_node_steps(node, update):
+    update = update or {}
+    steps = {}
+    if node == "N-03" and "records" in update:  # T-02 verifies all criteria in one graph node.
+        for record in update["records"]:
+            if (verified := record.get("n03")) is not None:
+                _record_node(steps, node, verified)
+        if not steps:
+            _record_node(steps, node, status="skipped")
+        return steps
+    result = update.get("result") or next((item for item in update.values() if isinstance(item, NodeResult)), None)
+    error = update.get("validation_error") or next(
+        (item for item in reversed(update.get("errors", [])) if item.node == node), None)
+    _record_node(steps, node, result, status="error" if error else "success",
+                 error_code=error.error_code if error else None)
+    return steps
+
+
+class _ClaimSearchLog:
+    """Observe T-04's retrieval result when it is appended, before source lookup."""
+
+    def __init__(self, searches, report):
+        self.searches = searches
+        self.report = report
+
+    def append(self, search):
+        self.searches.append(search)
+        self.report("N-01", search[1])
+
+
+class _ReportingClaimVerification(ClaimVerificationWorkflow):
+    """Report T-04 transitions via its search log and verifier without changing its review logic."""
+
+    def __init__(self, *args, report, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.report = report
+        verify = self.verifier.run
+
+        def report_verification(request_ref, draft, evidence):
+            self.context_reported = True
+            self.report("N-02")
+            result = verify(request_ref, draft, evidence)
+            if result.status != "error" and not result.data.checks:
+                self.report("N-03", status="error", error_code="CLAIM_VERIFICATION_FAILED")
+            else:
+                self.report("N-03", result)
+            return result
+
+        self.verifier.run = report_verification
+
+    def _review(self, task, index, statement, searches):
+        if index == 1:
+            self.report("validate_input")
+        self.context_reported = False
+        previous_count = len(searches)
+        finding = super()._review(task, index, statement, _ClaimSearchLog(searches, self.report))
+        if not self.context_reported and len(searches) > previous_count and searches[-1][1].status != "error":
+            if finding.error_stage == "N-02":
+                self.report("N-02", status="error", error_code="SOURCE_CONTEXT_FAILED")
+            else:
+                self.report("N-02")
+        return finding
+
+    def run(self, task):
+        result = super().run(task)
+        self.report("assemble_result", status=result.status, claim_count=len(result.findings))
+        return result
 
 
 def _context_source_spans(item, blocks):
@@ -66,10 +164,25 @@ class Workspace:
                  pdf_python=None, context_config=None, draft_node=None,
                  extractor="pymupdf", vlm_args=None, ingest_timeout=180,
                  ocr_language="kor+eng", ocr_tessdata=None, vlm_fallback=False,
-                 private_sink=None, allow_cloud_comparison: bool = False):
+                 private_sink=None, allow_cloud_comparison: bool = False,
+                 retrieval_mode: str = "bm25", embedder=None, reranker=None,
+                 embed_cache_dir: Path | None = None, rrf_k: int = 60, job_listener=None,
+                 vector_db_path: Path | None = None):
         self.directory = Path(directory).resolve()
+        if retrieval_mode not in ("bm25", "dense", "hybrid"):
+            raise ValueError("검색 모드는 bm25, dense, hybrid 중 하나여야 합니다.")
+        self.retrieval_mode = retrieval_mode
+        self.embedder = embedder
+        self.reranker = reranker
+        # 기본은 재생성 가능한 sqlite-vec 저장소이고, `.npy` 캐시는 호출자가 경로를 넘길 때만 쓴다.
+        self.embed_cache_dir = Path(embed_cache_dir) if embed_cache_dir is not None else None
+        self.vector_db_path = (Path(vector_db_path) if vector_db_path is not None
+                               else self.directory / "vectors" / "vectors.db")
+        self._vector_store = None
+        self.rrf_k = rrf_k
         # private_sink(request_ref, kind, state): 검증 직전 원본 상태를 공개 jobs 밖에 보관하는 선택 훅.
         self.private_sink = private_sink
+        self.job_listener = job_listener
         self.allow_cloud_comparison = allow_cloud_comparison
         self.directory.mkdir(parents=True, exist_ok=True)
         self.factory = factory
@@ -148,6 +261,36 @@ class Workspace:
     def close(self):
         self.upload_pool.shutdown(wait=True, cancel_futures=True)
         self.qa_pool.shutdown(wait=True, cancel_futures=True)
+        if self._vector_store is not None:
+            self._vector_store.close()
+
+    def _dense_vector_store(self):
+        if self._vector_store is None:
+            from rag.retrieval.vector_store import SqliteVecStore
+
+            self._vector_store = SqliteVecStore(self.vector_db_path)
+        return self._vector_store
+
+    def _active_scopes(self):
+        # 교체된 기본 자료(현재 seed_key가 아닌 seed 행)는 요청할 수 없으므로 활성 범위에서 뺀다.
+        return {(row["doc_id"], row["version"]) for key, row in self.records.items()
+                if row.get("active", True) and row.get("doc_id") and row.get("version")
+                and (row.get("kind") == "upload" or key == self.seed_key)}
+
+    def _uses_vector_store(self):
+        return self.retrieval_mode != "bm25" and self.embedder is not None and self.embed_cache_dir is None
+
+    def _drop_vectors(self, operation, *args):
+        # 벡터 저장소는 청크에서 다시 만들 수 있으므로 정리 실패가 자료 작업을 막지 않는다.
+        if not self._uses_vector_store():
+            return
+        self._dense_vector_store()
+        from rag.retrieval.vector_store import VectorStoreError
+
+        try:
+            getattr(self._vector_store, operation)(*args)
+        except VectorStoreError:
+            pass
 
     def generation_info(self):
         node = self.draft_node
@@ -192,6 +335,8 @@ class Workspace:
                 if type(active) is not bool:
                     raise ValueError("자료 상태가 올바르지 않습니다.")
                 row["active"] = active
+                if not active and row.get("doc_id") and row.get("version"):
+                    self._drop_vectors("delete_scope", row["doc_id"], row["version"])
             self._save()
             return self._public(row)
 
@@ -272,9 +417,22 @@ class Workspace:
             result["elapsed_ms"] = round((time.monotonic() - result.pop("started_at")) * 1000)
             return result
 
-    def _update_job(self, key, **kwargs):
+    def _update_job(self, key, *, node_steps=None, **kwargs):
         with self.lock:
             self.jobs[key].update(kwargs)
+        if self.job_listener is not None:
+            try:
+                if node_steps:
+                    kwargs["node_steps"] = node_steps
+                self.job_listener(key, dict(kwargs))
+            except Exception:
+                pass
+
+    def _report_node(self, key, node, result=None, **state):
+        if self.job_listener is not None:
+            steps = {}
+            _record_node(steps, node, result, **state)
+            self._update_job(key, node_steps=steps)
 
     def upload(self, filename, content):
         if not self.pdf_python:
@@ -292,8 +450,10 @@ class Workspace:
             if existing:
                 existing["active"] = True
                 self._save()
-                self._update_job(key, status="completed", stage="이미 등록된 자료", result=self._public(existing))
-                return self.job(key)
+                result = self._public(existing)
+        if existing:
+            self._update_job(key, status="completed", stage="이미 등록된 자료", result=result)
+            return self.job(key)
         self.upload_pool.submit(self._upload_worker, key, filename, content, version)
         return self.job(key)
 
@@ -345,34 +505,35 @@ class Workspace:
             self._update_job(key, stage="검색 색인 준비 중")
             doc_key = document_key(data["doc_id"], data["version"])
             with self.lock:
-                if doc_key in self.records:
+                duplicate = doc_key in self.records
+                if duplicate:
                     self.records[doc_key]["active"] = True
-                    self._save()
-                    self._update_job(key, status="completed", stage="이미 등록된 자료", result=self._public(self.records[doc_key]))
-                    return
-                if folder.exists():
-                    raise ValueError("이전 업로드 파일이 남아 있습니다. 자료함 저장 경로를 확인하세요.")
-                os.replace(temporary, folder)
-                row = dict(id=doc_key, kind="upload", title=filename, active=True,
-                    pdf=str((folder / "document.pdf").relative_to(self.directory)),
-                    chunks=str((folder / data["chunks"]).relative_to(self.directory)),
-                    blocks=str((folder / data["blocks"]).relative_to(self.directory)),
-                    created_at=self._now(), doc_id=data["doc_id"], version=version,
-                    page_count=data["page_count"], chunk_count=data["chunk_count"], block_count=data["block_count"],
-                    no_native_text_pages=data["no_native_text_pages"],
-                    extractor=data.get("extractor", "pymupdf"), review_chunks=data.get("review_chunks", 0),
-                    ocr_pages=data.get("ocr_pages", []), ocr_unavailable_pages=data.get("ocr_unavailable_pages", []),
-                    extraction_notice=data.get("extraction_notice"))
-                row.update({field: data[field] for field in ("table_count", "figure_count", "vlm") if field in data})
-                self.records[doc_key] = row
-                try:
-                    self.demo(doc_key)
-                except Exception:
-                    del self.records[doc_key]
-                    shutil.rmtree(folder)
-                    raise ValueError("텍스트는 추출했지만 검색 색인을 만들지 못했습니다.") from None
+                else:
+                    if folder.exists():
+                        raise ValueError("이전 업로드 파일이 남아 있습니다. 자료함 저장 경로를 확인하세요.")
+                    os.replace(temporary, folder)
+                    row = dict(id=doc_key, kind="upload", title=filename, active=True,
+                        pdf=str((folder / "document.pdf").relative_to(self.directory)),
+                        chunks=str((folder / data["chunks"]).relative_to(self.directory)),
+                        blocks=str((folder / data["blocks"]).relative_to(self.directory)),
+                        created_at=self._now(), doc_id=data["doc_id"], version=version,
+                        page_count=data["page_count"], chunk_count=data["chunk_count"], block_count=data["block_count"],
+                        no_native_text_pages=data["no_native_text_pages"],
+                        extractor=data.get("extractor", "pymupdf"), review_chunks=data.get("review_chunks", 0),
+                        ocr_pages=data.get("ocr_pages", []), ocr_unavailable_pages=data.get("ocr_unavailable_pages", []),
+                        extraction_notice=data.get("extraction_notice"))
+                    row.update({field: data[field] for field in ("table_count", "figure_count", "vlm") if field in data})
+                    self.records[doc_key] = row
+                    try:
+                        self.demo(doc_key)
+                    except Exception:
+                        del self.records[doc_key]
+                        shutil.rmtree(folder)
+                        raise ValueError("텍스트는 추출했지만 검색 색인을 만들지 못했습니다.") from None
                 self._save()
-                self._update_job(key, status="completed", stage="자료 추가 완료", result=self._public(row))
+                result = self._public(self.records[doc_key])
+            stage = "이미 등록된 자료" if duplicate else "자료 추가 완료"
+            self._update_job(key, status="completed", stage=stage, result=result)
         except (ValueError, subprocess.SubprocessError, OSError) as error:
             message = str(error) if isinstance(error, ValueError) else "PDF 처리 시간이 초과되었거나 저장하지 못했습니다."
             self._update_job(key, status="error", stage="추가 실패", error=message)
@@ -564,7 +725,7 @@ class Workspace:
             if approval_snapshot is not None and source_mode != "review":
                 approval_snapshot.update(deepcopy(approvals))
             approval_key = tuple(sorted((ref, entry["fingerprint"]) for ref, entry in approvals.items()))
-            cache_key = (source_mode, tuple(sorted(key for key, _ in demos)), approval_key)
+            cache_key = (self.retrieval_mode, source_mode, tuple(sorted(key for key, _ in demos)), approval_key)
             if cache_key not in self.indexes:
                 index_chunks = []
                 for _, demo in demos:
@@ -586,7 +747,24 @@ class Workspace:
                         index_chunks.extend(eligible)
                 indexed_scope = (frozenset((demo.doc_id, demo.version) for _, demo in demos)
                                  if source_mode != "all" else None)
-                self.indexes[cache_key] = BM25Retriever(index_chunks, indexed_scope=indexed_scope)
+                if self.retrieval_mode == "bm25" or self.embedder is None:
+                    self.indexes[cache_key] = BM25Retriever(index_chunks, indexed_scope=indexed_scope)
+                else:
+                    from rag.retrieval.hybrid import build_retriever
+
+                    if self.embed_cache_dir is not None:
+                        from rag.retrieval.dense import EmbeddingCache
+
+                        vectors = EmbeddingCache(self.embed_cache_dir)
+                    else:
+                        vectors = self._dense_vector_store()
+                        # 목록에서 빠졌거나 교체된 자료 버전의 벡터를 새 검색기를 만들 때 정리한다.
+                        self._drop_vectors("delete_stale", self._active_scopes()
+                                           | {(demo.doc_id, demo.version) for _, demo in demos})
+                    self.indexes[cache_key] = build_retriever(
+                        index_chunks, mode=self.retrieval_mode, embedder=self.embedder,
+                        cache=vectors, reranker=self.reranker,
+                        indexed_scope=indexed_scope, rrf_k=self.rrf_k)
                 while len(self.indexes) > 4:
                     self.indexes.popitem(last=False)
             retriever = self.indexes[cache_key]
@@ -597,13 +775,18 @@ class Workspace:
                                                    for c in demo.chunks)]
         return demos, retriever, chunks, blocks, scope
 
+    def _retrieval_profile(self, bm25_profile="bm25-baseline-v1"):
+        if self.embedder is None:
+            return bm25_profile
+        return retrieval_profile(self.retrieval_mode, bm25_profile)
+
     def _review_sources(self, demos, query, top_k, request_ref, tokens):
         ids = [key for key, demo in demos if any(c.get("review_required") and not is_search_only_chunk(c, demo.blocks)
                                                 for c in demo.chunks)]
         if not ids:
             return []
         selected, retriever, chunks, blocks, scope = self._inputs(ids, "review")
-        request = RetrievalRequest(request_ref, query, scope, "bm25-review-v1")
+        request = RetrievalRequest(request_ref, query, scope, self._retrieval_profile("bm25-review-v1"))
         retrieval = retrieve_evidence(request, retriever, top_k=top_k)
         context = get_source_context(retrieval.data, chunks, blocks, document_scope=scope,
                                      config=self.context_config) if retrieval.data else None
@@ -641,7 +824,7 @@ class Workspace:
             review_revision = self.review_revision
             demos, retriever, chunks, blocks, scope = self._inputs(
                 ids, "all" if include_search_only else "evidence", approval_snapshot=approvals)
-        request = RetrievalRequest("ui_" + uuid4().hex[:16], query, scope, "bm25-baseline-v1")
+        request = RetrievalRequest("ui_" + uuid4().hex[:16], query, scope, self._retrieval_profile())
         result = retrieve_evidence(request, retriever, top_k=top_k)
         context = None
         if result.data:
@@ -964,8 +1147,9 @@ class Workspace:
             if kind == "evidence_audit":
                 response = dict(kind=kind, query=query, request_ref=request_ref, document_ids=ids,
                     evidence_audit=audit_evidence(previous, audit_pages), sources=[], elapsed_ms=0)
-                self._update_job(key, status="completed", stage="직전 근거 조회 완료", result=response)
-                return self.job(key)
+        if kind == "evidence_audit":
+            self._update_job(key, status="completed", stage="직전 근거 조회 완료", result=response)
+            return self.job(key)
         worker = {"qa": self._qa_worker, "comparison": self._comparison_worker,
                   "claim_verification": self._claim_worker, "summary": self._summary_worker,
                   "criteria_review": self._criteria_worker, "chat": self._chat_worker}[kind]
@@ -1045,10 +1229,13 @@ class Workspace:
                              for ref, value in self._review_approvals(doc_key, demo).items()}
             summary, sources = self._summary_payload(demos, approvals,
                 plan_budget="사업계획" in "".join(query.split()) and "예산" in query)
+            self._report_node(key, "summarize_document", document_count=len(summary["documents"]),
+                              passage_count=len(sources))
             response = dict(kind="summary", query=query, request_ref=request_ref, document_ids=ids,
                 summary_result=summary, sources=sources, elapsed_ms=round((time.monotonic() - started) * 1000))
             self._update_job(key, status="completed", stage="문서 요약 완료", result=response)
         except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            self._report_node(key, "summarize_document", status="error", error_code="DOCUMENT_SUMMARY_FAILED")
             self._update_job(key, status="error", stage="실행 실패", error="문서 전체의 원문을 읽지 못했습니다.")
 
     def _claim_worker(self, key, query, top_k, ids, request_ref):
@@ -1058,8 +1245,15 @@ class Workspace:
                 self._update_job(key, status="running", stage="개별 주장과 원문을 대조하는 중")
                 approvals = {}
                 demos, retriever, chunks, blocks, scope = self._inputs(ids, "primary", approval_snapshot=approvals)
-                workflow = ClaimVerificationWorkflow(retriever, chunks, blocks, self.draft_node.client,
-                    top_k=top_k, context_config=self.context_config, human_approvals=approvals)
+                options = dict(top_k=top_k, context_config=self.context_config, human_approvals=approvals)
+                if self.job_listener is None:
+                    workflow = ClaimVerificationWorkflow(retriever, chunks, blocks, self.draft_node.client, **options)
+                else:
+                    def report(node, *args, **state):
+                        self._report_node(key, node, *args, **state)
+
+                    workflow = _ReportingClaimVerification(retriever, chunks, blocks, self.draft_node.client,
+                                                           report=report, **options)
                 statements = [line.strip() for line in query.splitlines() if line.strip()]
                 result = workflow.run(ClaimReviewTask(request_ref, statements, scope))
                 by_identity = {(demo.doc_id, demo.version): doc_key for doc_key, demo in demos}
@@ -1093,9 +1287,25 @@ class Workspace:
                 self._update_job(key, status="running", stage="검토 기준과 원문을 대조하는 중")
                 approvals = {}
                 demos, retriever, chunks, blocks, scope = self._inputs(ids, "primary", approval_snapshot=approvals)
+                retrieval_profile = self._retrieval_profile()
                 workflow = CriteriaReviewWorkflow(retriever, chunks, blocks, self.draft_node.client,
-                    top_k=top_k, context_profiles={"fixed-context-v1": self.context_config}, human_approvals=approvals)
-                state = workflow.run_with_state(CriteriaReviewTask(request_ref, query, [query], scope))
+                    top_k=top_k, retrieval_profile=retrieval_profile,
+                    context_profiles={"fixed-context-v1": self.context_config}, human_approvals=approvals)
+                task = CriteriaReviewTask(request_ref, query, [query], scope, retrieval_profile=retrieval_profile)
+                if self.job_listener is None:
+                    state = workflow.run_with_state(task)
+                else:
+                    state = {"task": task, "index": 0, "records": []}
+                    for mode, event in workflow.graph.stream(state, stream_mode=["updates", "values"],
+                                                             config={"recursion_limit": MAX_CRITERIA * 5 + 10}):
+                        if mode == "values":
+                            state = event
+                        else:
+                            for node, update in event.items():
+                                steps = _graph_node_steps(node, update)
+                                if node == "assemble_result":
+                                    steps[node]["criterion_count"] = len(state["records"])
+                                self._update_job(key, node_steps=steps)
                 self._emit_private(request_ref, "criteria_review", state)
                 result = asdict(state["result"])
                 documents = {(demo.doc_id, demo.version): doc_key for doc_key, demo in demos}
@@ -1153,12 +1363,14 @@ class Workspace:
                 self._update_job(key, status="running", stage="선택한 자료 검색 중")
                 approvals = {}
                 demos, retriever, chunks, blocks, scope = self._inputs(ids, "primary", approval_snapshot=approvals)
+                retrieval_profile = self._retrieval_profile()
                 workflow = DocumentQAWorkflow(retriever, chunks, blocks, self.draft_node, top_k=top_k,
-                    context_profiles={"fixed-context-v1": self.context_config}, human_approvals=approvals)
+                    retrieval_profile=retrieval_profile, context_profiles={"fixed-context-v1": self.context_config},
+                    human_approvals=approvals)
                 subrequests = split_summary_and_amounts(query) if split_summary else None
                 qa_query, method = resolve_followup(subrequests[1] if subrequests else query,
                                                      previous, self.draft_node.client)
-                task = RoutedTask(request_ref, qa_query, scope, "bm25-baseline-v1", "fixed-context-v1")
+                task = RoutedTask(request_ref, qa_query, scope, retrieval_profile, "fixed-context-v1")
                 state = {"task": task, "revision_attempted": False}
                 labels = {"validate_input": "입력 확인 완료", "N-01": "검색 완료 · 원문 문맥 조회 중",
                           "N-02": "원문 연결 완료 · 답변 초안 작성 중", "N-04": "주장 생성 완료 · 원문 대조 중",
@@ -1167,7 +1379,8 @@ class Workspace:
                     for node, update in event.items():
                         if update is not None:
                             state.update(update)
-                        self._update_job(key, stage=labels.get(node, "처리 중"))
+                        self._update_job(key, stage=labels.get(node, "처리 중"),
+                                         node_steps=_graph_node_steps(node, update))
                 self._emit_private(request_ref, "qa", state)
                 tokens = tokenize(qa_query)
                 sources = self._sources(demos, state.get("n01"), state.get("n02"), tokens)
@@ -1221,7 +1434,7 @@ class Workspace:
                 workflow = ComparativeAnalysisWorkflow(retriever, chunks, blocks, self.draft_node.client,
                                                        top_k=top_k, prefer_source_evidence=True, human_approvals=approvals)
                 task = ComparisonTask(request_ref, query, scope, resolved_spec=resolved_spec,
-                                      period_documents=period_documents)
+                                      retrieval_profile=self._retrieval_profile(), period_documents=period_documents)
                 state = dict(task=task, index=0, target_bundles=[], errors=[])
                 labels = {"N-07": "비교 기준 정리 완료", "N-01": "관련 근거 검색 완료",
                           "N-02": "원문 문맥 연결 완료", "N-08": "비교 가능성 검사 완료",
@@ -1229,8 +1442,8 @@ class Workspace:
                 for event in workflow.graph.stream(state, stream_mode="updates"):
                     for node, update in event.items():
                         state.update(update or {})
-                        if node in labels:
-                            self._update_job(key, stage=labels[node])
+                        stage = {"stage": labels[node]} if node in labels else {}
+                        self._update_job(key, node_steps=_graph_node_steps(node, update), **stage)
                 self._emit_private(request_ref, "comparison", state)
                 result = state["result"]
                 reported_changes = []

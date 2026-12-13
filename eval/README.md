@@ -38,8 +38,11 @@ python eval/run_eval.py import-rubric
 모델이 필요한 실험은 `--provider`·`--model`을 준다. Cloud 모델은 공개 문서에만 쓴다(`OLLAMA_API_KEY` 또는 앱에 저장한 키).
 
 ```bash
-# 실험 02: 검색·문맥·재검색 추적 (모델 불필요, 1분 이내)
+# 실험 02: 검색·문맥·재검색 추적 (기본 BM25는 모델 불필요, 1분 이내)
 python eval/run_eval.py --run-id final retrieval
+
+# 같은 질문을 하이브리드 검색으로 비교 (임베딩 모델 필요)
+python eval/run_eval.py --run-id final --tag hybrid --retrieval-mode hybrid --reranker-mode lexical retrieval
 
 # 실험 01: 표 (b0 평문, b1 PyMuPDF find_tables, ours 표·그림 추출)
 python eval/run_eval.py --run-id final tables --arm b0
@@ -61,6 +64,8 @@ python eval/run_eval.py --run-id final --repo ../ReportAnchor_pre1210 --tag pre1
 ```
 
 - 중간에 멈추면 같은 명령을 다시 실행한다. 이미 끝난 (질문, 반복)은 건너뛴다.
+- `retrieval`·`agent` 앞에 `--retrieval-mode {bm25,dense,hybrid}`와 `--reranker-mode {none,lexical,ollama,cross_encoder}`를 지정할 수 있다. 생략하면 `REPORTANCHOR_RETRIEVAL_MODE`(기본 `bm25`)와 `REPORTANCHOR_RERANKER_MODE`(기본 `lexical`)를 따른다. 같은 실행 폴더에서 설정을 비교할 때는 `--tag`를 다르게 준다.
+- 두 실험의 `meta.json`에는 실행별로 `retrieval_mode`, `reranker_mode`, `embed_model`, `dense_fallback_count`를 기록한다. 이번 실행에서 밀집 검색 대신 BM25를 사용한 질문을 반복별로 한 번씩 센다. 진단용으로만 실행한 확장 검색은 제외한다.
 - `--only D1` / `--only T-02` / `--only <qid>`로 일부만 돌릴 수 있다.
 - 추출기를 바꾸면 자료함 폴더도 바뀐다(`.library/<추출기>`). 같은 추출 결과로 비교하려면 `--extractor`를 맞춘다.
 

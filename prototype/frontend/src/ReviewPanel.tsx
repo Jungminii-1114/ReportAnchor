@@ -1,16 +1,21 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { ArrowUp, Download, Plus, Settings } from 'lucide-react';
+import { Archive, ArrowUp, Download, FileText, Plus, Settings, Trash2 } from 'lucide-react';
 import { AnswerBubble } from './AnswerBubble';
-import { BrandMark, IconButton, Popup } from './Controls';
+import { BrandMark, Dialog, IconButton, Popup } from './Controls';
 import { maxDocumentScope } from './contracts';
-import type { AnswerChoice, DocumentItem, EvidenceLimit, FinalReview, QueryMode, QueryRequest, SourceReference } from './contracts';
+import type {
+  AnswerChoice, ComparisonMemory, DocumentItem, EvidenceLimit, FinalReview, QueryMode, QueryRequest, SourceReference,
+} from './contracts';
 
 export interface Turn {
   id: string;
   question: string;
   mode: QueryMode;
+  pending?: boolean;
   stage?: string;
   review?: FinalReview;
+  comparisonMemory?: ComparisonMemory;
+  answerText?: string;
   error?: string;
   notice?: string;
   scopeKey?: string;
@@ -18,7 +23,8 @@ export interface Turn {
   jobId?: string;
   submittedAt: string;
   finishedAt?: string;
-  request: Pick<QueryRequest, 'question' | 'document_ids' | 'mode' | 'top_k' | 'request_ref' | 'previous_job_id'>;
+  request: Pick<QueryRequest, 'question' | 'document_ids' | 'mode' | 'session_id' | 'previous_job_id'> &
+    Partial<Pick<QueryRequest, 'top_k' | 'request_ref'>>;
   documentScope: Array<Pick<DocumentItem, 'document_id' | 'document_version' | 'title'>>;
 }
 
@@ -59,12 +65,17 @@ interface ReviewPanelProps {
   connectionReady: boolean;
   selectedCount: number;
   pending: boolean;
+  sessionBusy: boolean;
+  canPersistSession: boolean;
   upload: UploadProgress | null;
   showEvidenceAudit: boolean;
   onShowEvidenceAudit: (on: boolean) => void;
   onExport: () => void;
-  onCancel: () => void;
-  onNew: () => void;
+  onCancel?: () => void;
+  onNew: () => Promise<boolean>;
+  onDelete?: () => Promise<boolean>;
+  onCompact?: () => void;
+  onViewCompaction?: () => void;
   onMode: (mode: QueryMode) => void;
   onLimit: (limit: EvidenceLimit) => void;
   onSubmit: (question: string) => boolean;
@@ -74,6 +85,7 @@ interface ReviewPanelProps {
 
 export function ReviewPanel(props: ReviewPanelProps) {
   const [question, setQuestion] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
   const thread = useRef<HTMLDivElement>(null);
   const end = useRef<HTMLDivElement>(null);
@@ -82,8 +94,9 @@ export function ReviewPanel(props: ReviewPanelProps) {
   const constraint = !props.connectionReady ? '서버에 연결한 뒤 질문할 수 있습니다.' :
     props.mode === 'search' && props.selectedCount === 0 ? '검색할 자료를 선택하세요.' :
     props.selectedCount > maxDocumentScope ? `검색할 자료는 ${maxDocumentScope}개까지 선택할 수 있습니다.` : '';
-  const acceptsQuestions = !props.pending && !constraint;
+  const acceptsQuestions = !props.pending && !props.sessionBusy && !constraint;
   const canSend = acceptsQuestions && Boolean(question.trim());
+  const canDelete = props.connectionReady && !props.pending && !props.sessionBusy && props.onDelete && props.turns.length > 0;
 
   useEffect(() => { if (shouldFollow.current) end.current?.scrollIntoView({ block: 'end' }); }, [props.turns]);
 
@@ -96,6 +109,12 @@ export function ReviewPanel(props: ReviewPanelProps) {
 
   function sendQuestion() {
     if (submit(question)) setQuestion('');
+  }
+
+  function resetComposer() {
+    shouldFollow.current = true;
+    setQuestion('');
+    input.current?.focus();
   }
 
   function fillExample(example: string) {
@@ -125,11 +144,22 @@ export function ReviewPanel(props: ReviewPanelProps) {
         </fieldset>
       }</Popup>
       <Popup label="대화 메뉴">{(close) => <>
-        <button disabled={props.turns.length === 0 && !question} onClick={() => {
-          close(); props.onNew(); setQuestion(''); input.current?.focus();
-        }}><Plus size={17} />새 질문</button>
+        <button disabled={!props.connectionReady || props.sessionBusy || (!props.canPersistSession && !props.turns.length && !question)}
+          onClick={async () => {
+            close();
+            if (await props.onNew()) resetComposer();
+          }}><Plus size={17} />새 질문</button>
         <button disabled={!props.turns.length || props.pending} onClick={() => { close(); props.onExport(); }}>
           <Download size={17} />대화 JSON 내보내기
+        </button>
+        {props.onCompact && <button disabled={props.pending || props.sessionBusy} onClick={() => { close(); props.onCompact?.(); }}>
+          <Archive size={17} />대화 컨텍스트 압축
+        </button>}
+        {props.onViewCompaction && <button disabled={props.sessionBusy} onClick={() => { close(); props.onViewCompaction?.(); }}>
+          <FileText size={17} />최근 압축 메모 보기
+        </button>}
+        <button disabled={!canDelete} onClick={() => { close(); setConfirmDelete(true); }}>
+          <Trash2 size={17} />대화 삭제
         </button>
         <fieldset><legend>대화 모드</legend>
           <label><input type="radio" name="query-mode" checked={props.mode === 'qa'} onChange={() => props.onMode('qa')} />질의·검증</label>
@@ -143,6 +173,18 @@ export function ReviewPanel(props: ReviewPanelProps) {
       </>}</Popup>
       </div>
     </header>
+    {confirmDelete && <Dialog title="대화를 삭제할까요?" onClose={() => setConfirmDelete(false)}>
+      <div className="dialog-body form-stack">
+        <p>이 대화의 모든 질문과 답변이 삭제됩니다. 삭제한 대화는 복구할 수 없습니다.</p>
+        <div className="dialog-actions">
+          <button className="text-button" onClick={() => setConfirmDelete(false)}>취소</button>
+          <button className="primary-button" disabled={!canDelete} onClick={async () => {
+            setConfirmDelete(false);
+            if (await props.onDelete?.()) resetComposer();
+          }}>대화 삭제</button>
+        </div>
+      </div>
+    </Dialog>}
     <div className="thread" ref={thread} onScroll={() => {
       const node = thread.current;
       if (node) shouldFollow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 64;
@@ -157,7 +199,7 @@ export function ReviewPanel(props: ReviewPanelProps) {
         {turn.notice ? <p className="thread-notice" role="status">{turn.notice}</p> :
           turn.review ? <AnswerBubble review={turn.review} documents={props.documents} onJump={props.onJump}
             showEvidenceAudit={props.showEvidenceAudit}
-            onChoose={props.pending || !props.connectionReady ? undefined : (choice) => {
+            onChoose={props.pending || props.sessionBusy || !props.connectionReady ? undefined : (choice) => {
               shouldFollow.current = true;
               props.onChoose(turn, choice);
             }} /> :
@@ -166,8 +208,8 @@ export function ReviewPanel(props: ReviewPanelProps) {
               {turn.error && <span className="thread-status status-error">오류</span>}
             </div>
             <div className="answer-bubble">
-              {turn.error ? <p className="answer-text" role="alert">{turn.error}</p> :
-                <p className="pending-answer" role="status">{pendingAnswerText(turn)}</p>}
+              {turn.error ? <p className="answer-text" role="alert">{turn.error}</p> : turn.answerText ?
+                <p className="answer-text">{turn.answerText}</p> : <p className="pending-answer" role="status">{pendingAnswerText(turn)}</p>}
             </div>
           </div>}
       </article>)}
@@ -188,9 +230,9 @@ export function ReviewPanel(props: ReviewPanelProps) {
               event.preventDefault(); sendQuestion();
             }
           }} />
-        <IconButton label={props.pending ? '답변 대기 중단' : '전송'} className="send-button"
+        <IconButton label={props.pending ? (props.onCancel ? '답변 대기 중단' : '답변 대기 중') : '전송'} className="send-button"
           type={props.pending ? 'button' : 'submit'} onClick={props.pending ? props.onCancel : undefined}
-          disabled={!props.pending && !canSend}>
+          disabled={props.pending ? !props.onCancel : !canSend}>
           {props.pending ? <span aria-hidden="true">■</span> : <ArrowUp size={20} />}
         </IconButton>
       </div>

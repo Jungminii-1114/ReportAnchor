@@ -1,7 +1,7 @@
 """ReportAnchor 성능 평가 실행기. 엔진을 돌려 원본 출력만 남긴다(채점은 score.py).
 
     python eval/run_eval.py check
-    python eval/run_eval.py retrieval                        # 실험 02 (모델 불필요)
+    python eval/run_eval.py retrieval                        # 실험 02 (기본 BM25는 모델 불필요)
     python eval/run_eval.py tables --arm ours                # 실험 01 (자료함 추출 결과)
     python eval/run_eval.py tables --arm b1                  # 실험 01 (PyMuPDF find_tables)
     python eval/run_eval.py agent --arm full --repeat 3 --provider cloud --model deepseek-v4.1-flash
@@ -32,7 +32,8 @@ def _done(path: Path, key_fields: tuple[str, ...]) -> set[tuple]:
     return {tuple(row.get(field) for field in key_fields) for row in read_jsonl(path)}
 
 
-def _meta(args, run_dir: Path, experiment: str, extra: dict) -> None:
+def _meta(args, run_dir: Path, experiment: str, extra: dict) -> int:
+    """실행 정보를 추가하고 이후 집계에 사용할 runs 배열의 위치를 반환한다."""
     from harness.engine import git_commit
     path = run_dir / "meta.json"
     meta = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"runs": []}
@@ -48,7 +49,38 @@ def _meta(args, run_dir: Path, experiment: str, extra: dict) -> None:
                              harness_commit=git_commit(REPO_DIR), python=platform.python_version(),
                              labels=labels, **extra))
     run_dir.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    _write_meta(run_dir, meta)
+    return len(meta["runs"]) - 1
+
+
+def _write_meta(run_dir: Path, meta: dict) -> None:
+    (run_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _retrieval_meta(engine) -> dict:
+    """설정한 검색 방식과 실제로 쓴 검색 방식을 함께 남긴다.
+
+    시작할 때 임베딩 주소가 거부되면 자료함은 BM25로 실행된다. 그 경우 `retrieval_mode`는 bm25,
+    `configured_retrieval_mode`는 설정값이 되고 모든 질문이 대체 검색으로 집계된다.
+    """
+    settings = engine.settings
+    # --repo로 지정한 과거 엔진에는 검색 설정이 없고 BM25만 지원한다.
+    configured = getattr(settings, "retrieval_mode", "bm25")
+    effective = getattr(getattr(engine, "workspace", None), "retrieval_mode", None)
+    effective = effective if isinstance(effective, str) else configured
+    return dict(retrieval_mode=effective, configured_retrieval_mode=configured,
+                reranker_mode=getattr(settings, "reranker_mode", "none"),
+                embed_model=getattr(settings, "embed_model", None), dense_fallback_count=0)
+
+
+def _startup_fallback(meta: dict) -> bool:
+    return meta["configured_retrieval_mode"] != "bm25" and meta["retrieval_mode"] == "bm25"
+
+
+def _record_dense_fallback(run_dir: Path, run_index: int) -> None:
+    meta = json.loads((run_dir / "meta.json").read_text(encoding="utf-8"))
+    meta["runs"][run_index]["dense_fallback_count"] += 1
+    _write_meta(run_dir, meta)
 
 
 def _name(args) -> str:
@@ -71,6 +103,7 @@ def _engine(args, *, extractor=None, need_model=False):
     effective = extractor or args.extractor or os.environ.get("REPORTANCHOR_PDF_EXTRACTOR", "auto").strip().lower()
     library = Path(args.library or EVAL_DIR / ".library" / effective)
     return Engine(Path(args.repo).resolve(), library, provider=args.provider, model=args.model,
+                  retrieval_mode=args.retrieval_mode, reranker_mode=args.reranker_mode,
                   base_url=args.base_url, extractor=extractor or args.extractor, transport=getattr(args, "transport", None))
 
 
@@ -121,14 +154,17 @@ def cmd_retrieval(args) -> int:
     done = _done(out, ("qid",))
     with _engine(args) as engine:
         mapping = engine.ensure_documents({k: docs[k] for k in {d for q in questions for d in q["doc_ids"]}})
-        _meta(args, run_dir, "exp02_retrieval", dict(top_k=args.top_k, extractor=engine.settings.pdf_extractor,
-                                                     documents=mapping))
+        retrieval = _retrieval_meta(engine)
+        run_index = _meta(args, run_dir, "exp02_retrieval", dict(
+            top_k=args.top_k, extractor=engine.settings.pdf_extractor, documents=mapping, **retrieval))
         for number, question in enumerate(questions, 1):
             if (question["qid"],) in done:
                 continue
             trace = retrieval_trace(engine.workspace, [mapping[d] for d in question["doc_ids"]], question["question"],
                                     top_k=args.top_k)
             append_jsonl(out, dict(qid=question["qid"], top_k=args.top_k, trace=trace))
+            if trace.get("dense_fallback") or _startup_fallback(retrieval):
+                _record_dense_fallback(run_dir, run_index)
             print(f"  [{number}/{len(questions)}] {question['qid']}", file=sys.stderr)
     print(out)
     return 0
@@ -136,6 +172,7 @@ def cmd_retrieval(args) -> int:
 
 def cmd_agent(args) -> int:
     from harness.arms import arm
+    from harness.tracing import agent_dense_fallback
     docs = load_manifest(args.docs)
     questions = _questions(args, docs)
     run_dir = _run_dir(args)
@@ -144,8 +181,10 @@ def cmd_agent(args) -> int:
     with _engine(args, need_model=True) as engine, arm(args.arm):
         needed = {d for q in questions for d in q.get("doc_ids") or []}
         mapping = engine.ensure_documents({k: docs[k] for k in needed})
-        _meta(args, run_dir, "exp04_agent", dict(repeat=args.repeat, top_k=args.top_k, model=engine.model_info(),
-                                                 extractor=engine.settings.pdf_extractor, documents=mapping))
+        retrieval = _retrieval_meta(engine)
+        run_index = _meta(args, run_dir, "exp04_agent", dict(
+            repeat=args.repeat, top_k=args.top_k, model=engine.model_info(),
+            extractor=engine.settings.pdf_extractor, documents=mapping, **retrieval))
         for repeat in range(args.repeat):
             for number, question in enumerate(questions, 1):
                 if (question["qid"], repeat) in done:
@@ -154,6 +193,8 @@ def cmd_agent(args) -> int:
                                  top_k=args.top_k, history=question.get("history"))
                 append_jsonl(out, dict(qid=question["qid"], repeat=repeat, arm=args.arm,
                                        documents={mapping[d]: d for d in question.get("doc_ids") or []}, **run))
+                if agent_dense_fallback(run) or (_startup_fallback(retrieval) and run.get("result")):
+                    _record_dense_fallback(run_dir, run_index)
                 print(f"  r{repeat} [{number}/{len(questions)}] {question['qid']} → "
                       f"{(run.get('result') or {}).get('route')} {(run.get('result') or {}).get('thread_status')} "
                       f"{run['wall_ms'] / 1000:.1f}s", file=sys.stderr)
@@ -266,6 +307,10 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--library", help="자료함 폴더(기본: eval/.library/<추출기>). 추출 결과를 실행 사이에 재사용")
     p.add_argument("--extractor", choices=("pymupdf", "auto", "vlm", "table-figure"),
                    help="PDF 추출기(기본: REPORTANCHOR_PDF_EXTRACTOR 또는 auto)")
+    p.add_argument("--retrieval-mode", choices=("bm25", "dense", "hybrid"),
+                   help="검색 방식(기본: REPORTANCHOR_RETRIEVAL_MODE 또는 bm25)")
+    p.add_argument("--reranker-mode", choices=("none", "lexical", "ollama", "cross_encoder"),
+                   help="재정렬 방식(기본: REPORTANCHOR_RERANKER_MODE 또는 lexical)")
     p.add_argument("--run-id", help="결과 폴더 이름(기본: 날짜_엔진커밋). 비교군끼리 같은 폴더를 쓰려면 지정")
     p.add_argument("--tag", help="결과 파일의 비교군 이름(기본: --arm 값). 예: --repo <12-10 이전 체크아웃> --tag pre1210")
     p.add_argument("--only", help="qid·task·split·문서(D1 등) 쉼표 목록으로 일부만 실행")
@@ -279,7 +324,7 @@ def parser() -> argparse.ArgumentParser:
     i.add_argument("--rubric", default=str(REPO_DIR / "vlm" / "chunk_embedding" / "embedding_rubric_v19.json"))
     i.add_argument("--out", default=str(EVAL_DIR / "labels" / "questions.rubric_v19.jsonl"))
     i.set_defaults(func=cmd_import_rubric)
-    r = sub.add_parser("retrieval", help="실험 02: 검색·문맥·재검색 추적(모델 불필요)")
+    r = sub.add_parser("retrieval", help="실험 02: 검색·문맥·재검색 추적(기본 BM25는 모델 불필요)")
     r.add_argument("--arm", default="trace")
     r.set_defaults(func=cmd_retrieval)
     oracle = sub.add_parser("oracle", help="paired N-03 evaluation with fixed PDF evidence")

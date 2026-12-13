@@ -1,4 +1,4 @@
-"""앱 설정 저장소: 단일 SQLite(WAL). 문서·검색·질의 잡의 정본은 `rag.web.workspace.Workspace`다.
+"""앱 설정과 대화 세션을 하나의 SQLite WAL 파일에 보관한다.
 
 연결은 작업마다 새로 열어 스레드 간 공유하지 않는다. 쓰기는 `BEGIN IMMEDIATE` 트랜잭션으로 원자적으로 처리한다.
 """
@@ -7,10 +7,17 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import sys
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+if str(REPO_ROOT) not in sys.path:  # backend 폴더에서도 루트 rag 패키지를 불러온다.
+    sys.path.insert(0, str(REPO_ROOT))
+
+from rag.storage.session_store import SessionStore  # noqa: E402
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings (
@@ -27,6 +34,7 @@ def now_iso() -> str:
 class Store:
     def __init__(self, db_path: Path):
         self.db_path = db_path
+        self.sessions = SessionStore(db_path)
 
     # ---- 연결 ----
     def connect(self) -> sqlite3.Connection:
@@ -62,6 +70,7 @@ class Store:
     def init(self) -> None:
         with self.read() as conn:
             conn.executescript(SCHEMA)
+        self.sessions.init()
 
     # ---- 설정 ----
     def get_setting(self, key: str) -> Any | None:
