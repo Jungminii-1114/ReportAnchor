@@ -204,12 +204,35 @@ svg { flex: none; stroke-width: 1.75; }
 .continuous-desk { position: relative; overflow-anchor: none; }
 .continuous-paper { aspect-ratio: 595 / 842; }
 .continuous-paper + .continuous-paper { margin-block-start: 18px; }
+.continuous-paper .pdf-page-frame { height: 100%; }
 .continuous-paper .pdf-page { height: 100%; object-fit: contain; }
 .continuous-paper .paper-placeholder { height: 100%; aspect-ratio: auto; }
 /* 지면 배율: 폭만 바꾸고 높이는 aspectRatio가 따라온다. 확대하면 가로 스크롤이 생긴다. */
 .continuous-desk .continuous-paper { width: calc(min(100%, var(--paper-width)) * var(--pdf-zoom, 1)); max-width: none; }
 .continuous-desk[data-zoomed] { scrollbar-gutter: stable; }
-.pdf-page { display: block; width: 100%; height: auto; }
+.pdf-page-frame { position: relative; width: 100%; container-type: inline-size; }
+.pdf-page { display: block; width: 100%; height: auto; user-select: none; -webkit-user-drag: none; }
+/* 지면 크기 정보를 불러오기 전에도 이미지의 object-fit: contain 영역에 맞춘다. */
+.pdf-text-layer {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  max-width: 100%;
+  max-height: 100%;
+  container-type: inline-size;
+  overflow: hidden;
+}
+.pdf-text-box { position: absolute; line-height: 1; transform-origin: center; }
+.pdf-text-line {
+  display: block;
+  width: max-content;
+  white-space: pre;
+  transform-origin: left center;
+  color: transparent;
+  user-select: text;
+  cursor: text;
+}
+.pdf-text-line::selection { background: rgba(29, 108, 224, 0.28); color: transparent; }
 .paper-placeholder { display: grid; justify-items: center; align-content: center; gap: 8px; aspect-ratio: 600 / 760; padding: 16px; text-align: center; color: var(--on-surface-variant); }
 .reader-empty { display: grid; gap: 12px; justify-items: center; text-align: center; color: var(--on-surface-variant); }
 .reader-bar { display: flex; align-items: center; flex: 0 0 var(--header-size); padding: 0 8px; }

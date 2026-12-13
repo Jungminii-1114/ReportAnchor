@@ -23,8 +23,8 @@ from . import VERSION
 from .config import DEV_UI_ORIGINS, MAX_UPLOAD_BYTES, Settings
 from .llm import ModelError, ModelManager
 from .public_view import MAX_CITATION_BLOCKS
-from .rag_adapter import (MAX_ENGINE_TOP_K, RagAdapter, chunk_bboxes, chunk_detail, page_text, render_page_png,
-                          render_region_png)
+from .rag_adapter import (MAX_ENGINE_TOP_K, RagAdapter, chunk_bboxes, chunk_detail, extract_page_text_layer,
+                          page_text, render_page_png, render_region_png)
 from .credentials import CredentialError
 from .plugins import chunk_graph
 from .store import Store
@@ -300,6 +300,14 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
         demo = _demo_or_404(document_id)
         return [{"width": layout["width"], "height": layout["height"]} for layout in demo.page_layouts]
 
+    def _pdf_page_or_404(document_id: str, page: int):
+        demo = _demo_or_404(document_id)
+        if not 1 <= page <= rag.document_map()[document_id]["page_count"]:
+            raise HTTPException(404, "페이지를 찾을 수 없습니다.")
+        if not demo.pdf or not demo.pdf.is_file():
+            raise HTTPException(404, "원본 PDF가 없습니다.")
+        return demo
+
     @app.get("/api/documents/{document_id}/pages/{page}")
     def get_page(
         document_id: str,
@@ -310,11 +318,7 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
         highlight: int = Query(default=1, ge=0, le=1),
         scale: float = Query(default=1.5, ge=0.5, le=4.0),
     ) -> Response:
-        demo = _demo_or_404(document_id)
-        if not 1 <= page <= rag.document_map()[document_id]["page_count"]:
-            raise HTTPException(404, "페이지를 찾을 수 없습니다.")
-        if not demo.pdf or not demo.pdf.is_file():
-            raise HTTPException(404, "원본 PDF가 없습니다.")
+        demo = _pdf_page_or_404(document_id, page)
         bboxes: list[list[float]] = []
         if chunk_id:
             chunk = demo.lookup.get(chunk_id)
@@ -336,6 +340,18 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
             focus = min(1.0, max(0.0, first_y / layout["height"]))
             headers["X-ReportAnchor-Page-Focus"] = f"{focus:.6f}"
         return Response(png, media_type="image/png", headers=headers)
+
+    @app.get("/api/documents/{document_id}/pages/{page}/text-layer")
+    def get_page_text_layer(document_id: str, page: int) -> JSONResponse:
+        import pymupdf
+
+        demo = _pdf_page_or_404(document_id, page)
+        try:
+            layer = extract_page_text_layer(demo.pdf, page)
+        except (OSError, pymupdf.FileNotFoundError, pymupdf.FileDataError, IndexError):
+            raise HTTPException(404, "원본 PDF를 열 수 없습니다.") from None
+        return JSONResponse({"document_id": document_id, "page": page, **layer},
+                            headers={"Cache-Control": "private, max-age=300"})
 
     @app.get("/api/documents/{document_id}/pages/{page}/region")
     def get_page_region(

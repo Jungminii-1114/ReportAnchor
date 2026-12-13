@@ -342,8 +342,8 @@ test('render scale uses three tiers so wheel ticks do not refetch pages', () => 
   const { renderScale } = pdfZoom;
   const scales = new Set();
   for (let zoom = 0.5; zoom <= 2.5; zoom += 0.01) scales.add(renderScale(zoom));
-  assert.deepEqual([...scales], [1.5, 2.25, 3]);
-  assert.equal(renderScale(1), 1.5);
+  assert.deepEqual([...scales], [2, 3, 4]);
+  assert.equal(renderScale(1), 2);
 });
 
 test('zoom anchor keeps the same page point under the cursor', () => {

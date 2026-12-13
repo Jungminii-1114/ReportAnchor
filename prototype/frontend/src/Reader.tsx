@@ -56,6 +56,7 @@ function ZoomControls({ zoom, onZoom }: { zoom: number; onZoom: (zoom: number) =
 function PageZoomDialog({ viewer, onClose }: { viewer: PdfViewerProps; onClose: () => void }) {
   const [zoom, setZoom] = useState(ZOOM_DEFAULT);
   const settled = useSettled(zoom, RENDER_DEBOUNCE_MS);
+  const dpr = typeof window !== 'undefined' ? window.devicePixelRatio : 1;
   const stage = useRef<HTMLDivElement>(null);
   const zoomRef = useRef(zoom);
   const anchor = useRef<{ x: number; y: number; ratioX: number; ratioY: number } | null>(null);
@@ -133,7 +134,7 @@ function PageZoomDialog({ viewer, onClose }: { viewer: PdfViewerProps; onClose: 
         else if (event.key === '0') { event.preventDefault(); change(ZOOM_DEFAULT); }
       }}>
       <div className="zoom-page" style={{ width: `${zoom * 100}%` }}>
-        <PdfViewer {...viewer} scale={renderScale(settled)} />
+        <PdfViewer {...viewer} scale={renderScale(settled, dpr)} selectable={false} />
       </div>
     </div>
   </Dialog>;
@@ -217,6 +218,7 @@ export function Reader({ document: item, location, highlight, uploading, pdfWide
   // 문서를 바꿔도 배율은 유지한다. 지면 폭은 문서마다 aspectRatio로 다시 계산된다.
   const [zoom, setZoom] = useState(ZOOM_DEFAULT);
   const settledZoom = useSettled(zoom, RENDER_DEBOUNCE_MS);
+  const dpr = typeof window !== 'undefined' ? window.devicePixelRatio : 1;
   const documentId = location?.documentId;
   const reportPage = useCallback((page: number) => {
     if (!documentId) return;
@@ -247,7 +249,7 @@ export function Reader({ document: item, location, highlight, uploading, pdfWide
     </header>
     {item && location ? <ContinuousPdf key={`${item.document_id}:${item.document_version}`} location={location}
       count={item.page_count} highlight={highlight} onVisiblePage={reportPage}
-      zoom={zoom} renderScale={renderScale(settledZoom)} onZoom={setZoom} /> :
+      zoom={zoom} renderScale={renderScale(settledZoom, dpr)} onZoom={setZoom} /> :
       <div className="desk desk-empty"><div className="reader-empty">
         <button className="primary-button" disabled={uploading} onClick={onPick}><Plus size={18} />자료 추가</button>
         <p>PDF를 추가하거나 탐색기에서 자료를 여세요.</p>

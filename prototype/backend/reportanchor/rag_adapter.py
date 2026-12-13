@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import sys
@@ -21,6 +22,7 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, is_dataclass, replace
 from enum import Enum
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable
 
@@ -120,11 +122,16 @@ def _hash_messages(messages: list[dict[str, str]]) -> str:
     return "sha256:" + hashlib.sha256(json.dumps(messages, ensure_ascii=False).encode()).hexdigest()[:16]
 
 
+# MuPDF는 한 컨텍스트를 여러 스레드가 동시에 쓰는 것을 지원하지 않는다. 지면 PNG·영역 PNG·텍스트 층 요청은
+# FastAPI 스레드 풀에서 동시에 들어오므로 이 잠금으로 PyMuPDF 호출을 한 번에 하나씩만 실행한다.
+PDF_LOCK = threading.RLock()
+
+
 def render_page_png(path: Path, page_no: int, scale: float, highlight_bboxes: list[list[float]]) -> bytes:
     """해당 페이지를 PNG로 렌더링한다. 하이라이트는 메모리 사본에만 그리고 원본 파일은 바꾸지 않는다."""
     import pymupdf
 
-    with pymupdf.open(path) as doc:
+    with PDF_LOCK, pymupdf.open(path) as doc:
         page = doc[page_no - 1]
         for bbox in highlight_bboxes:
             page.draw_rect(pymupdf.Rect(bbox) + (-2, -2, 2, 2), color=HIGHLIGHT_RGB, fill=HIGHLIGHT_RGB,
@@ -134,6 +141,119 @@ def render_page_png(path: Path, page_no: int, scale: float, highlight_bboxes: li
         return page.get_pixmap(matrix=pymupdf.Matrix(eff, eff), alpha=False).tobytes("png")
 
 
+def _extent(bbox: Any, direction: tuple[float, float]) -> tuple[float, float]:
+    """사각형을 글줄 방향 축에 투영한 시작·끝 위치."""
+    x0, y0, x1, y1 = bbox
+    dx, dy = direction
+    values = [x * dx + y * dy for x in (x0, x1) for y in (y0, y1)]
+    return min(values), max(values)
+
+
+def _line_text_and_box(line: dict[str, Any]) -> tuple[str, tuple[float, float, float, float] | None]:
+    """한 글줄의 글자(rawdict chars)를 이어 붙인다.
+
+    - 글자 사이 공백은 원문 그대로 둔다(표의 열 간격·고정폭 정렬이 선택 위치와 맞도록).
+    - 폰트가 바뀌는 span 경계에서 글줄 방향으로 눈에 띄는 간격이 있으면 공백 하나를 넣는다(회전된 글줄 포함).
+    - 상자는 공백이 아닌 글자만 감싼다. 앞뒤 공백 때문에 선택 영역이 실제 글자보다 넓어지지 않는다.
+    """
+    dx, dy = line.get("dir") or (1.0, 0.0)
+    norm = math.hypot(dx, dy) or 1.0
+    direction = (dx / norm, dy / norm)
+    text: list[str] = []
+    ink: list[float] | None = None
+    previous: dict[str, Any] | None = None
+    previous_size = 0.0
+    for span in line.get("spans") or []:
+        chars = [char for char in span.get("chars") or [] if char.get("c")]
+        if not chars:
+            continue
+        size = float(span.get("size") or 0.0)
+        first = chars[0]
+        if previous is not None and text and not text[-1].isspace() and not first["c"].isspace():
+            gap = _extent(first["bbox"], direction)[0] - _extent(previous["bbox"], direction)[1]
+            if gap > 0.12 * min(previous_size or size, size or previous_size):
+                text.append(" ")
+        for char in chars:
+            text.append(char["c"])
+            if not char["c"].isspace():
+                x0, y0, x1, y1 = char["bbox"]
+                ink = [x0, y0, x1, y1] if ink is None else [min(ink[0], x0), min(ink[1], y0),
+                                                            max(ink[2], x1), max(ink[3], y1)]
+        previous, previous_size = chars[-1], size
+    joined = "".join(text).strip()
+    if not joined or ink is None:
+        return "", None
+    # 글자 상자는 글자 높이가 0일 수 있다(일부 폰트). 높이는 글줄 상자에서 가져온다.
+    lx0, ly0, lx1, ly1 = line["bbox"]
+    if abs(direction[0]) >= abs(direction[1]):
+        ink[1], ink[3] = min(ink[1], ly0), max(ink[3], ly1)
+    else:
+        ink[0], ink[2] = min(ink[0], lx0), max(ink[2], lx1)
+    return joined, (ink[0], ink[1], ink[2], ink[3])
+
+
+def _visual_matrix(page: Any) -> Any:
+    """추출 좌표(회전 전)를 PNG와 같은 화면 좌표로 바꾸는 행렬.
+
+    회전 성분은 page.rotation_matrix를 쓰되, 평행 이동은 화면 기준 page.rect에서 다시 구한다. UserUnit이나
+    MediaBox보다 큰 CropBox가 있으면 PyMuPDF 행렬의 평행 이동이 실제 화면 크기와 어긋나기 때문이다.
+    """
+    import pymupdf
+
+    rotation = page.rotation_matrix
+    linear = pymupdf.Matrix(rotation.a, rotation.b, rotation.c, rotation.d, 0, 0)
+    rect = page.rect
+    unrotated = (pymupdf.Rect(0, 0, rect.height, rect.width) if page.rotation % 180
+                 else pymupdf.Rect(0, 0, rect.width, rect.height))
+    corners = [pymupdf.Point(x, y) * linear for x in (unrotated.x0, unrotated.x1)
+               for y in (unrotated.y0, unrotated.y1)]
+    return pymupdf.Matrix(rotation.a, rotation.b, rotation.c, rotation.d,
+                          rect.x0 - min(point.x for point in corners), rect.y0 - min(point.y for point in corners))
+
+
+@lru_cache(maxsize=256)
+def _cached_page_text_layer(path: str, mtime_ns: int, size: int, page_no: int) -> dict[str, Any]:
+    import pymupdf
+
+    # 이미지 데이터는 텍스트 층에 필요 없다. 그림이 많은 쪽에서 메모리와 시간을 크게 줄인다.
+    flags = pymupdf.TEXTFLAGS_RAWDICT ^ (pymupdf.TEXTFLAGS_RAWDICT & pymupdf.TEXT_PRESERVE_IMAGES)  # 이미지 보존 비트만 끈다
+    with PDF_LOCK, pymupdf.open(path) as doc:
+        page = doc[page_no - 1]
+        rect = page.rect
+        width, height = float(rect.width), float(rect.height)
+        matrix = _visual_matrix(page)
+        lines = []
+        for block in page.get_text("rawdict", flags=flags, sort=True)["blocks"]:
+            if block.get("type") != 0:
+                continue
+            for line in block.get("lines") or []:
+                text, bbox = _line_text_and_box(line)
+                if not text or bbox is None:
+                    continue
+                box = (pymupdf.Rect(bbox) * matrix) & rect
+                if box.is_empty:
+                    continue
+                x, y = round((box.x0 - rect.x0) / width, 5), round((box.y0 - rect.y0) / height, 5)
+                w = round(min(box.width / width, 1 - x), 5)
+                h = round(min(box.height / height, 1 - y), 5)
+                if w <= 0 or h <= 0:
+                    continue
+                dx, dy = line.get("dir") or (1, 0)
+                # 방향 벡터에는 회전 성분만 적용한다.
+                visual_dx = matrix.a * dx + matrix.c * dy
+                visual_dy = matrix.b * dx + matrix.d * dy
+                angle = round(math.degrees(math.atan2(visual_dy, visual_dx)))
+                lines.append({"text": text, "x": x, "y": y, "w": w, "h": h, "angle": angle})
+        return {"width": width, "height": height, "lines": lines}
+
+
+def extract_page_text_layer(path: Path, page_no: int) -> dict[str, Any]:
+    """PNG와 같은 방향의 페이지 크기와 줄별 상대 좌표를 반환한다."""
+    stat = path.stat()
+    layer = _cached_page_text_layer(str(path), stat.st_mtime_ns, stat.st_size, page_no)
+    return {**layer, "lines": [line.copy() for line in layer["lines"]]}
+
+
 REGION_MARGIN_PT = 6.0
 
 
@@ -141,7 +261,7 @@ def render_region_png(path: Path, page_no: int, bboxes: list[list[float]], scale
     """인용한 블록들을 감싸는 영역만 잘라 PNG로 렌더링한다(이슈 #57). 하이라이트는 그리지 않는다."""
     import pymupdf
 
-    with pymupdf.open(path) as doc:
+    with PDF_LOCK, pymupdf.open(path) as doc:
         page = doc[page_no - 1]
         area = pymupdf.Rect(bboxes[0])
         for bbox in bboxes[1:]:

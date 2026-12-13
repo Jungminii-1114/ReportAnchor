@@ -48,6 +48,22 @@ export interface DocumentDetail extends DocumentItem {
 
 export interface PageLayout { width: number; height: number }
 
+export interface PageTextLine {
+  text: string;
+  /** 지면의 너비와 높이에 대한 비율 */
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  angle: number;
+}
+
+export interface PageTextLayer extends PageLayout {
+  document_id: string;
+  page: number;
+  lines: PageTextLine[];
+}
+
 export interface DocumentsResponse {
   documents: DocumentItem[];
   model: ModelConfig;

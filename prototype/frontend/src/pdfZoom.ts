@@ -7,8 +7,8 @@ export const ZOOM_DEFAULT = 1;
 export const ZOOM_STEP = 0.1;
 /** 배율이 멈춘 뒤 선명한 지면을 다시 요청하기까지 기다리는 시간(ms) */
 export const RENDER_DEBOUNCE_MS = 240;
-/** 서버에 요청하는 렌더 배율 단계. 100% 이하는 기존 1.5를 그대로 쓴다. */
-export const RENDER_TIERS = [1.5, 2.25, 3] as const;
+/** 서버가 지원하는 최대 배율은 4다. */
+export const RENDER_TIERS = [2, 3, 4] as const;
 
 export function clampZoom(zoom: number): number {
   if (!Number.isFinite(zoom)) return ZOOM_DEFAULT;
@@ -37,9 +37,12 @@ export function zoomPercent(zoom: number): string {
 }
 
 /** 화면 배율에 맞는 서버 렌더 배율. 단계로 묶어 휠마다 새 요청이 나가지 않게 한다. */
-export function renderScale(zoom: number): number {
-  if (zoom <= 1.05) return RENDER_TIERS[0];
-  if (zoom <= 1.55) return RENDER_TIERS[1];
+export function renderScale(zoom: number, dpr = 1): number {
+  const density = Number.isFinite(dpr) ? Math.min(2.5, Math.max(1, dpr)) : 1;
+  const target = (Number.isFinite(zoom) && zoom > 0 ? zoom : ZOOM_DEFAULT) * density;
+  // 화면 픽셀보다 한 단계 높게 렌더링해 작은 글자도 선명하게 유지한다.
+  if (target <= 1) return RENDER_TIERS[0];
+  if (target <= 2) return RENDER_TIERS[1];
   return RENDER_TIERS[2];
 }
 
