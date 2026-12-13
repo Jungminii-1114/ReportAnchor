@@ -13,9 +13,11 @@ from rag.contracts import (
     ContextSpan, ConversionPlan, EvidenceBundle, EvidenceItem, NodeResult, StepDiagnostic,
     TargetBundle, TargetExtraction, UnitConversion,
 )
+from rag.nodes._claim_guards import _OTHER_UNIT
 from rag.nodes._criteria_support import MODEL_ERRORS, exact_keys, failure, model_failure, strict_json, text
 from rag.nodes.accounting_axes import (
-    BUDGET, DECLARED_UNITS, EXPENDITURE, NATURE_NAMES, NATURE_WORDS as _NATURE_WORDS,
+    BUDGET, CURRENCY_PATTERN, DECLARED_UNITS, EMBEDDED_CURRENCY_PATTERN, EXPENDITURE,
+    NATURE_NAMES, NATURE_WORDS as _NATURE_WORDS,
     PLAN_SCOPE, SCOPE_ALIASES, SCOPE_WORDS as _SCOPE, WON_SCALE, is_subtype, scope_axis as _scope_axis,
 )
 from rag.nodes.define_comparison import validate_spec
@@ -38,16 +40,23 @@ def _unit_name(text):
 
 
 _UNIT_LABEL = re.compile(r"단위\s*[:：]\s*")
-# 단위 뒤에는 괄호 안의 설명 구절만 허용한다. 단일 표기나 비율은 다른 단위일 수 있다.
+# 괄호 안에는 포함·제외 대상과 술어가 모두 있어야 표의 단위를 그대로 쓸 수 있다.
+_INCLUSION = r"(?:미포함|포함|제외|별도)"
 _UNIT_DECLARATION = re.compile(
     rf"(?P<unit>{_UNIT_PATTERN})\s*[)）]?\s*"
-    r"(?:[（(]\s*(?P<note>[^\W\d_]+(?:\s+[^\W\d_]+)+)\s*[)）]\s*[)）]?)?\s*"
+    r"(?:[（(]\s*(?P<subject>[A-Za-z]+|[가-힣]+(?:\s+[가-힣]+)*)\s+"
+    rf"{_INCLUSION}(?:\s*금액)?\s*[)）]\s*[)）]?)?\s*"
 )
+# 통화명이나 비교 기준은 대상에 붙여 쓰거나 띄어 써도 단순한 포함·제외 설명이 아니다.
+_NOTE_CONFLICT = re.compile(rf"{EMBEDDED_CURRENCY_PATTERN}|기준|환산|대비|표시|{_INCLUSION}", re.I)
 _TABLE_HEADER_UNIT = re.compile(r"[（(]\s*(" + _UNIT_PATTERN + r")\s*[）)]")
 # 값·단위 뒤에 붙을 수 있는 조사. 그 밖의 글자가 붙으면 다른 단위나 단어로 본다.
 _PARTICLE = (r"(?:이었으며|이었다|이므로|입니다|이었고|이며|이고|이다|으로|에서|에|로|은|는|이|가|을|를|과|와|의)"
              r"(?:$|[^가-힣A-Za-z0-9])")
-_NOTE_UNIT = re.compile(rf"(?<!\w)(?:{_UNIT_PATTERN})(?=$|\s|{_PARTICLE})")
+# 환산할 수 없는 단위나 통화 코드도 괄호 안에 있으면 표 전체의 단위를 확정할 수 없다.
+_SCALED_UNIT = rf"(?:{CURRENCY_PATTERN}|명|건)"
+_POSSIBLE_UNIT = rf"(?:[십백천만억조]+\s*{_SCALED_UNIT}?|{_SCALED_UNIT}|퍼센트|%p?)"
+_NOTE_UNIT = re.compile(rf"(?<!\w)(?:{_UNIT_PATTERN}|{_OTHER_UNIT}|{_POSSIBLE_UNIT})(?=$|\s|{_PARTICLE})", re.I)
 _NUMBER = re.compile(
     r"(?<![\d.,+\-−△▲(])(?P<sign>[+\-−△▲]|\()?[ \t]*"
     r"(?P<value>\d{1,3}(?:,\d{3})+|\d+)(?P<fraction>\.\d+)?"
@@ -62,9 +71,9 @@ _AFTER_VALUE_NOTE = re.compile(r"[\s)]*(?:\([^()]*\)|,?\s*[+\-−△▲]?\d[\d.]
 _REACHED = re.compile(r"\s*(?:으로|로|에서|까지|이며|이고|이다|입니다)(?=[\s.]|$)")
 _CHANGE_LABEL = re.compile(r"증가|감소|증감|증액|감액|절감|삭감|차이|차액|변동|비중|비율|구성비|전년\s*대비")
 _ATTACHED_TEXT = re.compile(r"(?!" + _PARTICLE + r")[가-힣A-Za-z%‰]")
+# 괄호 설명과 달리 숫자 바로 뒤의 미확인 코드가 있으면 숫자만 떼어 읽지 않는다.
 _SPACED_UNIT = re.compile(
-    r"\s+(?:[십백천만억조]+\s*(?:원|달러|유로|엔|위안|명|건)?|원|달러|유로|엔|위안|명|건|퍼센트|[A-Z]{3}|%p?)"
-    r"(?:$|[^가-힣A-Za-z%]|" + _PARTICLE + r")")
+    rf"\s+(?:(?i:{_POSSIBLE_UNIT})|[A-Z]{{3}})(?:$|[^가-힣A-Za-z%]|{_PARTICLE})")
 _RANGE_AFTER = re.compile(r"\s*[~∼〜–—-]\s*\d")
 # '45억 3,200만원'처럼 한 금액이 이어지는 표기. 앞부분만 읽지 않는다.
 _COMPOUND_AFTER = re.compile(
@@ -400,8 +409,11 @@ def _local_unit(line):
     if len(parts) > 1:
         if len(parts) != 2:
             return None
-        declaration = _UNIT_DECLARATION.fullmatch(parts[1])
-        if not declaration or _NOTE_UNIT.search(declaration["note"] or ""):
+        declaration = _UNIT_DECLARATION.fullmatch(_normalized(parts[1]))
+        if not declaration:
+            return None
+        subject = declaration["subject"]
+        if subject and (_NOTE_UNIT.search(subject) or _NOTE_CONFLICT.search(_unit_name(subject))):
             return None
         return _unit_name(declaration["unit"])
     header = _PROJECTED_HEADER.match(line.text.strip())

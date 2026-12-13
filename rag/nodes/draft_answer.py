@@ -314,6 +314,8 @@ class DraftAnswerNode:
             'For each sentence, list the chunk_id values you actually used in evidence_refs. '
             'Copy values and units verbatim from the source (Korean); do not translate them. '
             'Preserve years, entities, and conditions. '
+            'If the source frames a statement as a hypothetical scenario, sample problem, example, or conditional '
+            'assumption, state that framing instead of presenting it as an unconditional fact. '
             'Evidence with extraction_review_required set to true is unverified OCR or VLM output. '
             'If it contains conflicting extracted values, do not present one as definitive. '
             'For a table question, answer only from the table section and row asked about. Do not add unrelated rows. '

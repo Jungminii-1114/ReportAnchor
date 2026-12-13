@@ -41,8 +41,10 @@ def chat(tmp_path, request):
         session = client.post("/api/sessions", json={"document_ids": ids})
         body = {"session_id": session.json()["session_id"], "document_ids": ids}
 
-        def ask(question, n10=None):
+        def ask(question, n10=None, *, claims=None):
             fake.n10 = n10
+            if claims is not None:
+                fake.claims = claims
             start = len(fake.calls)
             response = client.post("/api/queries", json={**body, "question": question})
             assert response.status_code == 202, response.text
@@ -54,18 +56,20 @@ def chat(tmp_path, request):
         yield ask
 
 
-@pytest.mark.parametrize(("kind", "expected"), [
-    ("none", None), ("confusion", "직전 답변을 쉽게"), ("complaint", "더 구체적으로"),
-])
-def test_n10_decides_how_to_handle_the_same_reaction(chat, kind, expected):
+@pytest.mark.parametrize("kind", ["none", "confusion", "complaint"])
+def test_n10_decides_how_to_handle_the_same_reaction(chat, kind):
     first = "해양 문서 전체를 요약해줘"
     summary, _ = chat(first, {"route": "T-05"})
     assert summary["answer"]["citations"]
-    review, calls = chat("무슨 말이야?", {"route": "needs_clarification", "followup_kind": kind})
-    assert [call["kind"] for call in calls] == ["N-10"]
+    explanation = "해양 관측을 하는 목적을 소개하는 부분이에요."
+    review, calls = chat("무슨 말이야?", {"route": "needs_clarification", "followup_kind": kind},
+                         claims=[(explanation, True)])
+    expected = ["N-10"] if kind == "none" else ["N-10", "N-04", "N-03"]
+    assert [call["kind"] for call in calls] == expected
     assert any(message["content"] == first for message in calls[0]["body"]["messages"])
-    if expected:
-        assert expected in review["summary_text"] and review["answer"]["citations"]
+    if kind != "none":
+        assert "해양.pdf" in review["summary_text"] and "1쪽" in review["summary_text"]
+        assert explanation in review["summary_text"] and review["answer"]["citations"]
     else:
         assert review["thread_status"] == "clarification" and not review["answer"]["citations"]
 
@@ -82,7 +86,8 @@ def test_model_none_cannot_be_overridden_by_offline_phrases(question):
 def test_offline_reaction_uses_the_code_classifier(chat):
     chat("해양 문서 전체를 요약해줘")
     review, calls = chat("무슨 말이야?")
-    assert not calls and "직전 답변을 쉽게" in review["summary_text"]
+    assert not calls and "해양.pdf" in review["summary_text"] and "1쪽" in review["summary_text"]
+    assert review["answer"]["citations"] and review["summary_text"].count("?") == 1
 
 
 @pytest.mark.parametrize("code", ["unreachable", "bad_json"])
@@ -93,9 +98,10 @@ def test_only_an_offline_classifier_can_fall_back_to_phrases(chat, monkeypatch, 
         raise ModelError(code, "분류 실패")
 
     monkeypatch.setattr(ModelManager, "chat_json", fail)
-    review, _ = chat("무슨 말이야?")
+    review, calls = chat("무슨 말이야?")
     if code == "unreachable":
-        assert "직전 답변을 쉽게" in review["summary_text"]
+        assert not calls and "해양.pdf" in review["summary_text"] and "1쪽" in review["summary_text"]
+        assert review["answer"]["citations"] and review["summary_text"].count("?") == 1
     else:
         assert review["thread_status"] == "error"
 

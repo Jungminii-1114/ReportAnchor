@@ -13,6 +13,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from rag.nodes._claim_guards import is_request_not_statement
+from rag.retrieval.tokenizer import EXCLUDED_TAGS, kiwi
 from rag.web.query_router import claim_request, yes_no_question
 
 FOLLOWUP_KINDS = ("none", "scope_correction", "format_change", "confusion", "complaint")
@@ -69,9 +71,10 @@ _AFFIRMATIVE_RE = re.compile(
 _BY_PAGE_RE = re.compile(r"(?:각|매)\s*(?:페이지|쪽)|(?:페이지|쪽)\s*(?:별|마다)|\bper\s+page\b|\beach\s+page\b",
                          re.IGNORECASE)
 _PAGE_NUMBER_RE = re.compile(r"\d+\s*(?:-\s*\d+\s*)?(?:쪽|페이지|p\b)|\bp\.?\s*\d+", re.IGNORECASE)
+_DOCUMENT_NOUN = re.compile(r"(?:문서|보고서|자료|파일)")
 # 문서 전체 설명: "문서에 대해 알려줘", "무슨 문서야", "어떤 문서인지", "문서 설명해 줘".
 _OVERVIEW_RE = re.compile(
-    r"(?:문서|보고서|자료|파일)\s*(?:에\s*대해(?:서)?|에\s*관해(?:서)?|를|을)?\s*(?:좀\s*)?(?:알려|설명|소개|정리|요약)"
+    rf"{_DOCUMENT_NOUN.pattern}\s*(?:에\s*대해(?:서)?|에\s*관해(?:서)?|를|을)?\s*(?:좀\s*)?(?:알려|설명|소개|정리|요약)"
     r"|(?:무슨|어떤)\s*(?:문서|보고서|자료|내용)(?:인지|야|냐|예요|에요|인가|인데)"
     r"|(?:문서|보고서|자료)\s*(?:가|는|이)?\s*(?:뭐야|뭔지|무엇)"
 )
@@ -164,10 +167,75 @@ _DOCUMENT_ID = re.compile(r"^[A-Za-z]{1,3}\d{1,3}(?:[가-힣]{0,3})$")
 _QUOTED_TEXT = re.compile(r'''"[^"\n]+"|'[^'\n]+'|“[^”\n]+”|‘[^’\n]+’|「[^」\n]+」|『[^』\n]+』''')
 
 
+def _failed_understanding(tokens) -> bool:
+    """이해 서술어에 걸린 부정만 읽는다. 다른 절이나 명사구의 부정은 제외한다."""
+    understanding = False
+    for index, token in enumerate(tokens):
+        if token.tag == "VV" and (token.form == "모르" or token.form.startswith("헷갈")):
+            return True
+        if token.tag == "MAG" and token.form in ("안", "못"):
+            if understanding or (index + 1 < len(tokens) and tokens[index + 1].form == "이해"):
+                return True
+        if token.tag == "NNG" and token.form == "이해":
+            understanding = True
+            continue
+        if not understanding:
+            continue
+        if (token.tag == "VX" and token.form in ("않", "못하")) or (token.tag == "VA" and token.form == "없"):
+            return True
+        # 연결 어미 중 보조 용언을 잇는 '-지'만 같은 서술어로 본다.
+        if token.tag == "EC" and token.form == "지":
+            continue
+        if token.tag not in ("MAG", "XSV", "VV", "ETM", "NNB", "JKS", "JKC", "JX", "EP"):
+            understanding = False
+    return False
+
+
+def _has_reaction_signal(question: str) -> bool:
+    """N-10의 반응 판정을 유지할 단서. 문서 자체를 수식하는 지시사는 제외한다."""
+    tokens = kiwi.tokenize(question)
+    if all(token.tag == "IC" or token.tag in EXCLUDED_TAGS for token in tokens):
+        return True
+    if _failed_understanding(tokens) or _COMPLAINT_RE.search(question):
+        return True
+    for index, token in enumerate(tokens):
+        if token.form in ("방금", "직전"):
+            return True
+        if token.tag == "NP" and re.fullmatch(r"[이그저][거것]", token.form):
+            return True
+        if token.tag == "MM" and token.form in ("이", "그", "저") and index + 1 < len(tokens):
+            head = tokens[index + 1]
+            if head.tag.startswith("NN") and not _DOCUMENT_NOUN.fullmatch(head.form):
+                return True
+    return False
+
+
+def _asks_about_document(question: str) -> bool:
+    """문서 지칭 뒤의 명사구·의문 대명사·질문 어미를 확인한다. 물음표는 생략할 수 있다."""
+    reference = _DOCUMENT_NOUN.search(question)
+    if not reference or _SCOPE_CORRECTION_RE.search(question):
+        return False
+    tokens = [token for token in kiwi.tokenize(question) if token.start >= reference.end() and token.tag != "SF"]
+    nouns = ("NNG", "NNP", "SL", "SH")
+    if not any(token.tag in nouns and token.form not in _REACTION_STEMS for token in tokens):
+        return False
+    last = tokens[-1]
+    if last.tag in (*nouns, "JX"):
+        return True
+    # Kiwi는 긍정·부정 서술어의 활용형에서 의문 어미를 분리한다.
+    if last.tag in ("EF", "EC") and re.fullmatch(r"(?:[ᆫ는]가|나|[ᆯ을]까|[ᆸ습]니까)요?", last.form):
+        return True
+    if any(token.tag == "NP" for token in tokens) and last.tag in ("NP", "EF"):
+        return True
+    return is_request_not_statement(question) and not _COMPLAINT_RE.search(question)
+
+
 def has_new_question(question: str) -> bool:
     """정정·반응 말 외에 새로 묻는 내용이 있는지. 예: "아닌데 식약처 의료기기 등급 얘기하는건데 다 C등급 맞지?",
     "청소년 문서에서 %p 감소라는데 그게 무슨 뜻이에요? 쉽게 설명해 주세요." 문서 식별자(H1)는 내용어가 아니다."""
     rest = _CORRECTION_LEAD.sub("", question)
+    if _asks_about_document(rest):
+        return True
     if not _ASKS.search(rest):
         return False
     words = [word for word in _TOPIC_WORD.findall(rest)
@@ -193,6 +261,8 @@ def classify_followup(question: str, *, has_previous: bool) -> str:
     """모델을 사용할 수 없을 때만 후속 종류를 추정한다."""
     if not has_previous or small_talk(question):
         return "none"
+    if _failed_understanding(kiwi.tokenize(question)):
+        return "confusion"
     if has_new_question(question) or new_inquiry_signal(question):
         # 문서 정정과 함께 쪽이나 수치를 지정해도 새 질문으로 처리한다.
         return "none"
@@ -234,11 +304,21 @@ def accept_model_followup(model_kind: object, question: str, *, has_previous: bo
         return "none"
     if small_talk(question) or len(question.strip()) > 120:
         return "none"
-    if new_inquiry_signal(question) or model_route in _FACT_ROUTES or effective_route in _FACT_ROUTES:
-        # 모델의 원래 경로나 가드가 보정한 경로가 사실 조회이면 새 질문으로 처리한다.
+    if model_route in _FACT_ROUTES:
         return "none"
-    if model_kind == "scope_correction":
-        return "none" if has_new_question(question) else "scope_correction"
+    if model_kind in ("confusion", "complaint"):
+        if model_route == "T-05":
+            return "none"
+        # 대화 경로는 문서 언급만으로도 T-01로 보정된다. 반응 단서가 있으면 새 질문보다 우선한다.
+        document_fallback = effective_route == "T-01" and model_route in ("general_chat", "unsupported_request")
+        if (effective_route not in _FACT_ROUTES or document_fallback) and _has_reaction_signal(question):
+            return str(model_kind)
+        if yes_no_question(question):
+            return "none"
+    if new_inquiry_signal(question) or effective_route in _FACT_ROUTES:
+        return "none"
+    if model_kind in ("scope_correction", "confusion", "complaint") and has_new_question(question):
+        return "none"
     if model_kind == "format_change" and clean_output_format(model_output_format) is None:
         if output_format(question) is None:
             return "none"

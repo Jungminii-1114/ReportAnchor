@@ -133,6 +133,80 @@ class DeclaredUnitTests(unittest.TestCase):
                 self.assertIsNone(report.target_extractions[0].raw_unit)
                 self.assertEqual(report.target_extractions[1].raw_unit, "일")
 
+    def test_hour_annotation_blocks_day_comparison(self):
+        table = ("단위: 일 (시간 기준)\n| 구분 | 2024년 | 2025년 |\n"
+                 "|---|---|---|\n| 경상운영비 | 10 | 12 |")
+        report = shared_check(table)
+        self.assertEqual(report.comparability, "insufficient_evidence")
+        self.assertIsNone(report.conversion_plan)
+        self.assertIn("VALUE_OR_HEADER_UNCONFIRMED", [issue.code for issue in report.insufficiency_reasons])
+
+    def test_eur_annotation_blocks_won_comparison(self):
+        table = ("단위: 백만원 (EUR 기준)\n| 구분 | 2024년 | 2025년 |\n"
+                 "|---|---|---|\n| 경상운영비 | 10 | 12 |")
+        report = shared_check(table)
+        self.assertEqual(report.comparability, "insufficient_evidence")
+        self.assertIsNone(report.conversion_plan)
+        self.assertIn("VALUE_OR_HEADER_UNCONFIRMED", [issue.code for issue in report.insufficiency_reasons])
+
+    def test_unit_annotations_distinguish_explanations_from_competing_units(self):
+        table = "{}\n| 구분 | 2024년 | 2025년 |\n|---|---|---|\n| 경상운영비 | 10 | 12 |"
+        cases = (
+            ("단위: 백만원 (VAT 포함)", "백만원"),
+            ("단위: 백만원 (유로화 기준)", None),
+            ("단위: 백만원 (eur 기준)", None),
+            ("단위: 백만원 (EUR 기준)", None),
+            ("단위: 백만원 (부가세 포함)", "백만원"),
+            ("단위: 백만원 (VAT 미포함)", "백만원"),
+            ("단위: 백만원 (GDP 대비)", None),
+            ("단위: 백만원 (세금 제외)", "백만원"),
+            ("단위: 백만원 (ＥｕＲ 기준)", None),
+            ("단위: 백만원 (유로 기준)", None),
+            ("단위: 백만원 (유로화로 환산)", None),
+            ("단위: 백만원 (Euro 기준)", None),
+            ("단위: 백만원 (usd 기준)", None),
+            ("단위: 백만원 (엔화 기준)", None),
+            ("단위: 백만원 (Cny 기준)", None),
+            ("단위: 일 (시간 기준)", None),
+            ("단위: 개 (KG 기준)", None),
+            ("단위: 일 (휴일 제외)", "일"),
+            ("단위: USD (VAT 포함)", "USD"),
+            ("단위: 백만원 (USD기준 환산)", None),
+            ("단위: 백만원 (NZD 기준)", None),
+            ("단위: 백만원 (XYZ 표시)", None),
+            ("단위: 백만원 (기타 설명)", None),
+            ("단위: 백만원 (전년대비 금액)", None),
+            ("단위: 백만원 (VAT 포함 기준)", None),
+            ("단위: 백만원 (환산 금액 포함)", None),
+            ("단위: 백만원 (USD기준 포함)", None),
+            ("단위: 백만원 (ＮＺＤ 제외)", None),
+            ("단위: 백만원 (유로화 포함)", None),
+            ("단위: 백만원 (달러환산액 제외)", None),
+            ("단위: 백만원 (유 로 화 별도)", None),
+            ("단위: 일 (시간 제외)", None),
+            ("단위: 백만원 (포함 금액)", None),
+            ("단위: 백만원 (VAT 별도)", "백만원"),
+            ("단위: 백만원 (부가세 포함 금액)", "백만원"),
+            ("단위: 백만원 (배송비 제외금액)", "백만원"),
+            ("단위: 백만원 (기타 수수료 미포함)", "백만원"),
+            ("단위: 백만원 (원천세 제외)", "백만원"),
+            ("단위: 백만원 (지원금 포함)", "백만원"),
+            ("단위: 백만원 (엔 제외)", None),
+            ("단위: 백만원 (달러금액 별도)", None),
+        )
+        for declaration, expected_unit in cases:
+            with self.subTest(declaration=declaration):
+                report = shared_check(table.format(declaration))
+                if expected_unit is None:
+                    self.assertEqual(report.comparability, "insufficient_evidence")
+                    self.assertIsNone(report.conversion_plan)
+                else:
+                    self.assertEqual(report.comparability, "comparable")
+                    self.assertEqual(report.conversion_plan.target_unit, expected_unit)
+                    for record in report.target_extractions:
+                        self.assertEqual(record.raw_unit, expected_unit)
+                        self.assertEqual(record.anchors["unit"].text, declaration)
+
     def test_annotated_won_declaration_preserves_the_unit_and_source(self):
         table = "{}\n| 구분 | 2024년 | 2025년 |\n|---|---|---|\n| 경상운영비 | 10 | 12 |"
         declaration = "단위: 백만원 (부가세 포함)"

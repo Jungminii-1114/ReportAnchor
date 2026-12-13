@@ -106,9 +106,7 @@ class DocumentScopeTests(unittest.TestCase):
 class DecompositionTests(unittest.TestCase):
     workflow = t04.ClaimVerificationTests.workflow
 
-    def test_single_opinion_is_not_verifiable(self):
-        claim = "이 정책은 바람직하다."
-
+    def assert_opinion_is_not_verifiable(self, claim):
         def classify(payload):
             row, = payload["statements"]
             return {"atoms": [dict(statement_id=row["statement_id"], claim_text=row["text"], kind="opinion")]}
@@ -123,17 +121,120 @@ class DecompositionTests(unittest.TestCase):
         workflow = self.workflow(respond=lambda payload: {"atoms": []}, decompose=True)
         incomplete = workflow.run(ClaimReviewTask("req", [claim], [t04.DOCUMENT]))
         self.assertEqual(incomplete.findings[0].verdict, Verdict.INSUFFICIENT)
-        self.assertFalse(self.verifier.calls)
+        self.assertEqual(incomplete.findings[0].reason_codes, ["ambiguous_context"])
+        self.assertFalse(self.retriever.questions or self.verifier.calls)
 
-    def test_slash_claims_split_but_dates_and_dependent_predicates_verify_once(self):
-        atoms = ["매출 증가", "비용 감소"]
+    def test_single_opinion_is_not_verifiable(self):
+        self.assert_opinion_is_not_verifiable("이 정책은 바람직하다.")
+
+    def test_numeric_opinion_is_not_verifiable(self):
+        self.assert_opinion_is_not_verifiable("지원금 10만원은 바람직하다.")
+
+    def test_evaluative_noun_predicate_is_not_verifiable(self):
+        self.assert_opinion_is_not_verifiable("이 정책은 좋은 생각이다.")
+
+    def test_negated_opinions_are_not_verifiable(self):
+        for claim in (
+            "이 정책은 좋은 생각이 아니다.",
+            "이 정책은 좋은 생각은 아니야",
+            "이 정책은 좋은 선택이 전혀 아니다.",
+            "이 정책은 좋지 않은 생각이다.",
+            "이 정책은 바람직하지 않은 선택이 아니다.",
+            "지원금 10만원은 바람직하지 않다.",
+            "지원금 10달러는 안 좋다.",
+        ):
+            with self.subTest(claim=claim):
+                self.assert_opinion_is_not_verifiable(claim)
+
+    def test_embedded_opinions_require_classification(self):
+        for claim in (
+            "나는 이 정책이 좋은 생각이 아니라고 생각한다.",
+            "나는 이 정책이 좋은 선택이라고 믿는다.",
+            "그는 이 정책이 좋다고 생각한다고 밝혔다.",
+            "지원금 10만원이 바람직하지 않다고 본다.",
+            "이 정책이 좋은 선택이었는지 검토했다.",
+            "지원금이 적절한지 확인했다.",
+            '그는 "좋은 생각이 아니다"라고 말했다.',
+            "이 정책은 좋고 지원자는 20명이다.",
+            "이 사업은 성공적이었다고 본다.",
+            "이 정책은 효과적이지 않다.",
+            "이 방식은 비효율적이다.",
+        ):
+            with self.subTest(claim=claim):
+                self.assert_opinion_is_not_verifiable(claim)
+
+    def assert_slash_claims_split(self, statement):
+        atoms = statement.split("/")
         workflow = self.workflow(respond=t04.decomposition(*atoms), decompose=True)
-        result = workflow.run(ClaimReviewTask("req", ["매출 증가/비용 감소"], [t04.DOCUMENT]))
+        result = workflow.run(ClaimReviewTask("req", [statement], [t04.DOCUMENT]))
         self.assertEqual([atom.claim_text for atom in result.findings[0].atoms], atoms)
         self.assertEqual(self.retriever.questions, atoms)
+        draft = self.verifier.calls[0][1]
+        self.assertEqual([claim.claim_text for claim in draft.claims], atoms)
         self.assertEqual(result.model_calls, 3)
+
+    def test_slash_after_quantity_splits_independent_claims(self):
+        self.assert_slash_claims_split("매출 10억원/비용 감소")
+
+    def test_slash_with_foreign_subjects_splits_independent_claims(self):
+        for claim in (
+            "GDP 증가/수출 감소",
+            "수출 증가/GDP 감소",
+            "輸出 증가/수입 감소",
+            "매출 증가/輸入 감소",
+            "GDP growth/Exports decline",
+            "신청자 10명/GDP 증가",
+            "신청자 10명/x 증가",
+        ):
+            with self.subTest(claim=claim):
+                self.assert_slash_claims_split(claim)
+
+    def test_slash_before_independent_clause_after_quantity(self):
+        for claim in (
+            "신청자 10명/서울에서 행사 개최",
+            "예산 10USD/부산에서 행사 개최",
+            "회비 10달러/학교에서 행사 개최",
+            "매출 10억원/시간이 줄었다.",
+            "신청자 10명/시간 단축",
+        ):
+            with self.subTest(claim=claim):
+                self.assert_slash_claims_split(claim)
+
+    def test_unit_qualifier_does_not_hide_an_independent_claim(self):
+        for claim in (
+            "지원자 10명/인당 지원금 증가",
+            "지원자 10명/인당 지원금은 감소했다.",
+            "임금 10달러/시간당 수입 증가",
+            "비용 10USD/kg당 단가 하락",
+            "신청자 10명/시간 기준 변경",
+            "매출 10억원/일 단위 수출 증가",
+        ):
+            with self.subTest(claim=claim):
+                self.assert_slash_claims_split(claim)
+
+    def test_qualified_rates_verify_once(self):
+        for claim in (
+            "주차비는 1000원/시간 기준이다.",
+            "주차료는 1000원/시간 단위로 정했다.",
+            "가격은 100원/개 기준이다.",
+            "운임은 10달러/kg당이다.",
+            "회비는 1000원/인당 낸다.",
+            "주차비는 1000원/시간당 부과한다.",
+        ):
+            with self.subTest(claim=claim):
+                workflow = self.workflow(decompose=True)
+                result = workflow.run(ClaimReviewTask("req", [claim], [t04.DOCUMENT]))
+                self.assertEqual(self.client.requests, [])
+                self.assertEqual(self.retriever.questions, [claim])
+                self.assertEqual(len(self.verifier.calls), 1)
+                self.assertEqual(result.model_calls, 1)
+
+    def test_slash_claims_split_but_dates_and_dependent_predicates_verify_once(self):
+        self.assert_slash_claims_split("매출 증가/비용 감소")
         for claim in ("행사일은 3월 1일이다.", "행사에 참여한 사람은 20명이다.", "표본은 3명/일이다.",
-                      "3월 1일에 10명이 참여했다.", "학생은 1명이라고 밝혔다.", "참여율은 전년 대비 3% 높다."):
+                      "3월 1일에 10명이 참여했다.", "학생은 1명이라고 밝혔다.", "참여율은 전년 대비 3% 높다.",
+                      "참여자는 20명인지 확인했다.", "참여율은 전년 대비 3% 높다고 밝혔다.",
+                      "새로운 사업의 참여자는 20명이다."):
             with self.subTest(claim=claim):
                 workflow = self.workflow(decompose=True)
                 result = workflow.run(ClaimReviewTask("req", [claim], [t04.DOCUMENT]))
@@ -142,7 +243,11 @@ class DecompositionTests(unittest.TestCase):
                 self.assertEqual(len(self.verifier.calls), 1)
 
     def test_simple_claims_skip_decomposition_and_only_verify_once(self):
-        for claim in ("계획 인원은 1,200명이다.", "참여율은 8.3%다.", "2025년 4분기 평균 기간은 12.5일이다."):
+        for claim in ("계획 인원은 1,200명이다.", "참여율은 8.3%다.", "2025년 4분기 평균 기간은 12.5일이다.",
+                      "참여자는 20명이다.", "참여자는 20명이 아니다.", "요금은 10달러가 아니다.",
+                      "3명/일", "원/kg", "표본은 3명/일로 정했다.", "단가는 10원/kg 수준이다.",
+                      "인원은 3명/시간으로 제한된다.", "단가는 10USD/kg 수준이다.",
+                      "속도는 10km/h로 제한했다.", "가격은 10달러/KG 수준이다."):
             with self.subTest(claim=claim):
                 workflow = self.workflow(decompose=True)
                 result = workflow.run(ClaimReviewTask("req", [claim], [t04.DOCUMENT]))

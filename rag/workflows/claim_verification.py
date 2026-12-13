@@ -18,7 +18,7 @@ from rag.llm.ollama_client import OllamaClient
 from rag.llm.response_schemas import (
     CLAIM_KINDS, claim_decomposition_response_schema, claim_extraction_response_schema,
 )
-from rag.nodes._claim_guards import is_request_not_statement
+from rag.nodes._claim_guards import _CURRENCY_UNIT, _OTHER_UNIT, is_request_not_statement
 from rag.nodes._criteria_support import exact_keys, strict_json
 from rag.nodes.get_source_context import build_chunk_lookup, get_source_context, load_block_lookup
 from rag.nodes.retrieve_evidence import retrieve_evidence
@@ -143,6 +143,8 @@ def _verbatim_sources(reason: str, items: list[EvidenceItem], blocks: dict) -> l
 
 
 _NUMBER = re.compile(r"[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")
+_RATE_UNIT = re.compile(rf"(?:{_CURRENCY_UNIT}|{_OTHER_UNIT})", re.IGNORECASE)
+_RATE_DENOMINATOR = re.compile(rf"{_RATE_UNIT.pattern}(?:당|기준|단위)?", re.IGNORECASE)
 _LOCATOR = re.compile(
     r"(?<![A-Za-z0-9])[A-Za-z]{1,3}\d{1,3}(?![A-Za-z0-9])"
     r"|(?<!\d)(?:\d{4}|[’'‘]\d{2})\s*년(?:도)?"
@@ -209,14 +211,91 @@ def _append_atom(parent, text, kind):
     parent.atoms.append(atom)
 
 
-def _needs_kind_check(statement, tokens) -> bool:
+def _needs_kind_check(tokens) -> bool:
+    """Check every clause before a reporting verb can obscure its predicate."""
+    start = 0
+    for index, token in enumerate(tokens):
+        if token.tag in ("EC", "EF", "ETN") or token.form == "/":
+            if _has_evaluative_predicate(tokens[start:index]):
+                return True
+            start = index + 1
+    return _has_evaluative_predicate(tokens[start:])
+
+
+def _has_evaluative_predicate(tokens) -> bool:
     """Let the model distinguish a qualitative judgment from a descriptive fact."""
-    if _NUMBER.search(_LOCATOR.sub(" ", statement)):
-        return False
-    for token in reversed(tokens):
-        if token.tag.startswith(("VV", "VA", "XSV", "XSA", "VCP", "VCN")):
-            return token.tag.startswith(("VA", "XSA"))
+    index = len(tokens)
+    while index:
+        index -= 1
+        tag = tokens[index].tag
+        if tag in ("VCP", "VCN"):
+            # A negative copula can follow a marked complement and an adverb.
+            if tag == "VCN":
+                while index and tokens[index - 1].tag in ("JKC", "JKS", "JX", "MAG"):
+                    index -= 1
+            # A noun derived with the attributive suffix -적 (for example 성공적, 효과적) names a
+            # quality rather than a checkable fact, so the kind classifier decides it.
+            if index and tokens[index - 1].tag == "XSN" and tokens[index - 1].form == "적":
+                return True
+            while index and tokens[index - 1].tag.startswith(("NN", "XSN", "SL", "SH")):
+                index -= 1
+            if not index or tokens[index - 1].tag != "ETM":
+                return False
+            # Inspect the modifier's main predicate, skipping negation auxiliaries.
+            index -= 1
+            continue
+        if tag.startswith("VA"):
+            # A bare measure can specify the degree of an adjective. A subject
+            # or topic particle separates a numeric subject from its judgment.
+            while index and tokens[index - 1].tag in ("NNB", "NR", "SW", "SL"):
+                index -= 1
+            return not index or tokens[index - 1].tag != "SN"
+        if tag.startswith(("VV", "XSV", "XSA")):
+            return tag.startswith("XSA")
     return False
+
+
+def _has_claim_predicate(tokens) -> bool:
+    """Recognize a verb or a subject followed by a nominal or numeric predicate."""
+    has_subject = False
+    for token in tokens:
+        if token.tag.startswith(("VV", "VA", "XSV", "XSA", "VCN")):
+            return True
+        nominal = token.tag in ("NNG", "NNP", "SL", "SH")
+        if has_subject and (nominal or token.tag == "SN"):
+            return True
+        if nominal or token.tag in ("NP", "JKS", "JX"):
+            has_subject = True
+    return False
+
+
+def _is_rate_slash(tokens, index) -> bool:
+    numerator = tokens[index - 1]
+    known_unit = _RATE_UNIT.fullmatch(numerator.form) is not None
+    numeric_suffix = numerator.tag == "SL" and index >= 2 and tokens[index - 2].tag == "SN"
+    if not (known_unit or numeric_suffix or numerator.tag == "NNB"):
+        return False
+
+    # Match the whole denominator, including qualifiers Kiwi may attach to the
+    # unit. A noun that forms a predicate with a copula or suffix starts the verb.
+    start = index + 1
+    end = start
+    while end < len(tokens):
+        tag = tokens[end].tag
+        if tag in ("JKS", "JX"):
+            return False
+        if tag.startswith(("J", "V", "E")) or tag in ("SF", "SP", "SSC"):
+            break
+        if end > start and tag == "NNG" and end + 1 < len(tokens):
+            if tokens[end + 1].tag.startswith(("VCP", "XSV", "XSA")):
+                break
+        end += 1
+    denominator = "".join(token.form for token in tokens[start:end])
+    if _RATE_DENOMINATOR.fullmatch(denominator):
+        return True
+    # Allow a single-letter denominator in a compound symbol such as km/h.
+    return (known_unit and numerator.tag == tokens[start].tag == "SL"
+            and len(denominator) == 1 and denominator.islower())
 
 
 def _needs_decomposition(statement: str, tokens=None) -> bool:
@@ -229,12 +308,11 @@ def _needs_decomposition(statement: str, tokens=None) -> bool:
         tokens = kiwi.tokenize(statement)
     for index, token in enumerate(tokens):
         following = tokens[index + 1] if index + 1 < len(tokens) else None
-        if token.form == "/" and index and following:
-            # A slash between claims is distinct from a rate such as 3명/일.
-            if not re.search(r"\d\s*[^\s/]*$", statement[:token.start]):
+        if token.form == "/" and index and following and not _is_rate_slash(tokens, index):
+            if _has_claim_predicate(tokens[:index]) and _has_claim_predicate(tokens[index + 1:]):
                 return True
         # Adverbial and reported-speech endings introduce dependent predicates.
-        if token.tag == "EC" and (token.form == "게" or token.form.endswith(("다고", "라고"))):
+        if token.tag == "EC" and (token.form == "게" or token.form.endswith(("다고", "라고", "지"))):
             continue
         if token.tag in ("EC", "EF") and following and following.tag.startswith(("NN", "NP", "SL", "VV", "VA")):
             return True
@@ -536,7 +614,7 @@ class ClaimVerificationWorkflow:
                 continue
             tokens = kiwi.tokenize(statement)
             key = f"claim_{index:04d}"
-            if _needs_kind_check(statement, tokens):
+            if _needs_kind_check(tokens):
                 kind_checks.add(key)
             if key in kind_checks or _needs_decomposition(statement, tokens):
                 selected[key] = statement

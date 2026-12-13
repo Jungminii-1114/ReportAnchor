@@ -180,10 +180,11 @@ def test_a_new_question_with_a_confusion_word_is_not_a_relayout(blind):
     fake.claims = [("2025년 현재음주율은 남학생 9.8%, 여학생 6.1%이다.", True)]
     t01 = {"route": "T-01", "chat_reply": None, "reason": "질의"}
     job1, _, _ = ask(client, fake, list(ids.values()), session_id, "청소년 음주율 알려줘", n10=t01)
+    fake.claims = [(DOCS["H1"][2][0], True)]
     _, review, kinds = ask(client, fake, list(ids.values()), session_id, "H1에서 안전성 등급이 무슨 뜻이야?", job1,
                            n10=t01)
-    assert "N-10" in kinds  # 직전 답 재배치가 아니라 새 질문으로 처리한다
-    assert "직전 답변을 쉽게" not in review["summary_text"]
+    assert kinds[:2] == ["N-10", "N-04"] and review["route"] == "T-01"
+    assert cited(review) == {ids["H1"]}
 
 
 def test_first_three_line_summary_request_keeps_the_line_limit(blind):

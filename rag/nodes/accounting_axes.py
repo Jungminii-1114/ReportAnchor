@@ -84,3 +84,25 @@ DECLARED_UNITS = {
 WON_SCALE = {unit: 10 ** power for unit, (dimension, power) in DECLARED_UNITS.items() if dimension == "krw"}
 WON_PATTERN = "|".join(map(re.escape, WON_SCALE))
 OTHER_UNIT_PATTERN = "|".join(re.escape(unit) for unit in DECLARED_UNITS if unit not in WON_SCALE)
+
+# 다른 통화가 함께 표기됐는지 확인하는 용도다. 환산을 허용하는 단위에는 추가하지 않는다.
+CURRENCY_NAMES = {
+    "KRW": ("원", "원화", "won"),
+    "USD": ("달러", "달러화", "미달러", "미화", "dollar", "dollars"),
+    "EUR": ("유로", "유로화", "euro", "euros"),
+    "JPY": ("엔", "엔화", "yen"),
+    "CNY": ("위안", "위안화", "인민폐", "RMB", "yuan", "renminbi"),
+    "GBP": ("파운드", "파운드화", "pound", "pounds", "sterling"),
+    "CHF": ("스위스프랑", "프랑", "franc"),
+    "CAD": ("캐나다달러",),
+    "AUD": ("호주달러",),
+    "NZD": ("뉴질랜드달러",),
+    "HKD": ("홍콩달러",),
+    "SGD": ("싱가포르달러",),
+    "INR": ("루피", "rupee", "rupees"),
+    "VND": ("베트남동", "dong"),
+}
+_CURRENCY_LABELS = [name for code, names in CURRENCY_NAMES.items() for name in (code, *names)]
+CURRENCY_PATTERN = "|".join(map(re.escape, _CURRENCY_LABELS))
+# '지원금'의 '원'처럼 한 글자 통화명은 단어 안에서 통화로 단정하지 않는다.
+EMBEDDED_CURRENCY_PATTERN = "|".join(re.escape(name) for name in _CURRENCY_LABELS if len(name) > 1)
