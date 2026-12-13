@@ -1,9 +1,9 @@
 import { Fragment, useEffect, useId, useState } from 'react';
 import { ChevronDown, ChevronUp, FileText } from 'lucide-react';
 import { api, isAbort } from './api';
-import { BrandMark } from './Controls';
+import { BrandMark, Dialog } from './Controls';
 import { threadLabels } from './contracts';
-import type { AnswerChoice, AnswerSegment, ChecklistVerdict, ChunkDetail, Citation, ClaimVerdict, DocumentItem, EvidenceAudit, FinalReview, SourceReference } from './contracts';
+import type { AnswerChoice, AnswerSegment, ChecklistVerdict, ChunkDetail, Citation, ClaimVerdict, DocumentItem, EvidenceAudit, FinalReview, SourceReference, TableContext } from './contracts';
 
 type JumpToSource = (source: SourceReference, page: number, hasHighlight?: boolean) => void;
 
@@ -29,6 +29,29 @@ function ImageReadingBadge() {
   return <span className="image-reading-badge" title="이미지에서 글자를 읽은 근거예요. 원본 영역과 함께 확인해 주세요.">이미지 판독</span>;
 }
 
+export function RegionImageDialog({ citation, url, onClose, onJump }: {
+  citation: Citation;
+  url: string;
+  onClose: () => void;
+  onJump: () => void;
+}) {
+  const [usePreview, setUsePreview] = useState(false);
+  const [failed, setFailed] = useState(false);
+  return <Dialog title={`${citation.title} · p.${citation.page}`} wide onClose={onClose}>
+    <div className="region-zoom">
+      {failed ? <p role="status">원본 영역을 불러오지 못했습니다.</p> :
+        <img src={usePreview ? url : `${url}&scale=4`} alt={`근거 ${citation.n}의 원본 영역`}
+          onError={() => {
+            if (usePreview) setFailed(true);
+            else setUsePreview(true);
+          }} />}
+    </div>
+    <div className="dialog-actions region-zoom-actions">
+      <button type="button" className="primary-button" onClick={onJump}>원문 p.{citation.page}으로 이동</button>
+    </div>
+  </Dialog>;
+}
+
 /** 이슈 #57: 표·그림·스캔 근거는 판독 확실성과 관계없이 원본 영역 이미지를 답변 아래에 함께 보여 준다. */
 function RegionImages({ citations, onJump }: {
   citations: Citation[];
@@ -36,6 +59,7 @@ function RegionImages({ citations, onJump }: {
 }) {
   const [failed, setFailed] = useState<Set<string>>(() => new Set());
   const [expanded, setExpanded] = useState(false);
+  const [zoom, setZoom] = useState<{ citation: Citation; url: string; trigger: HTMLButtonElement }>();
   const id = useId();
   const previews = citations.filter((citation) => citation.region_image);
   if (!previews.length) return null;
@@ -48,8 +72,9 @@ function RegionImages({ citations, onJump }: {
         const url = api.regionImageUrl(citation.document_id, citation.page, citation.chunk_id, citation.highlight_block_ids);
         const failedToLoad = failed.has(url);
         return <figure key={citation.n} className="region-image">
-          {!failedToLoad && <button type="button" className="region-image-preview" onClick={() => onJump(citation)}
-            aria-label={`근거 ${citation.n} 원본 영역, ${citation.title} p.${citation.page}로 이동`}>
+          {!failedToLoad && <button type="button" className="region-image-preview" aria-haspopup="dialog"
+            onClick={(event) => setZoom({ citation, url, trigger: event.currentTarget })}
+            aria-label={`근거 ${citation.n}, ${citation.title} p.${citation.page} 원본 영역 확대`}>
             <img src={url} loading="lazy" alt={`근거 ${citation.n}의 원본 영역 (p.${citation.page})`}
               onError={() => setFailed((prev) => new Set(prev).add(url))} />
           </button>}
@@ -67,6 +92,15 @@ function RegionImages({ citations, onJump }: {
       aria-expanded={expanded} onClick={() => setExpanded((prev) => !prev)}>
       {expanded ? '접기' : `더 보기 (${remaining})`}
     </button>}
+    {zoom && <RegionImageDialog citation={zoom.citation} url={zoom.url}
+      onClose={() => {
+        setZoom(undefined);
+        requestAnimationFrame(() => zoom.trigger.focus());
+      }}
+      onJump={() => {
+        setZoom(undefined);
+        onJump(zoom.citation);
+      }} />}
   </>;
 }
 
@@ -128,7 +162,17 @@ function EvidenceDetails({ audit, onJump, expanded }: { audit: EvidenceAudit; on
   </details>;
 }
 
-function SourceText({ source }: { source: SourceReference }) {
+export function TableDetails({ table }: { table?: TableContext | null }) {
+  if (!table?.table_title && !table?.row_headers?.length && !table?.column_headers?.length && !table?.unit) return null;
+  return <dl className="table-context">
+    {table.table_title && <><dt>표</dt><dd>{table.table_title}</dd></>}
+    {table.row_headers?.length ? <><dt>행</dt><dd>{table.row_headers.join(' · ')}</dd></> : null}
+    {table.column_headers?.length ? <><dt>열</dt><dd>{table.column_headers.join(' · ')}</dd></> : null}
+    {table.unit && <><dt>단위</dt><dd>{table.unit}</dd></>}
+  </dl>;
+}
+
+function SourceText({ source, tableOnly = false }: { source: SourceReference; tableOnly?: boolean }) {
   const [chunk, setChunk] = useState<ChunkDetail>();
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -142,19 +186,15 @@ function SourceText({ source }: { source: SourceReference }) {
     return () => controller.abort();
   }, [source.document_id, source.chunk_id, source.document_version, source.block_only]);
 
+  const table = <TableDetails table={source.table_context ?? chunk?.table_context} />;
+  if (tableOnly) return table;
   const spans = [
     ...(chunk?.source_refs ?? source.source_refs ?? []), ...(chunk?.expanded_source_refs ?? source.expanded_source_refs ?? []),
   ];
   const quote = chunk?.context_text || chunk?.raw_content || chunk?.text || chunk?.quote || source.quote?.trim() ||
     spans.map((span) => span.text).filter(Boolean).join('\n') || source.excerpt?.trim();
-  const table = source.table_context ?? chunk?.table_context;
   return <div className="source-text">
-    {table && <dl className="table-context">
-      {table.table_title && <><dt>표</dt><dd>{table.table_title}</dd></>}
-      {table.row_headers?.length ? <><dt>행</dt><dd>{table.row_headers.join(' · ')}</dd></> : null}
-      {table.column_headers?.length ? <><dt>열</dt><dd>{table.column_headers.join(' · ')}</dd></> : null}
-      {table.unit && <><dt>단위</dt><dd>{table.unit}</dd></>}
-    </dl>}
+    {table}
     {quote ? <blockquote className="original-text">{quote}</blockquote> :
       <p role="status">{failed ? '원문을 불러오지 못했습니다.' : chunk ? '표시할 원문 텍스트가 없습니다.' : '불러오는 중…'}</p>}
   </div>;
@@ -229,6 +269,7 @@ export function AnswerBubble({ review, documents, onJump, onChoose, showEvidence
 }) {
   const generalChat = review.route === 'general_chat';
   const answer = review.answer;
+  const [citationsViewed, setCitationsViewed] = useState(false);
   const citations = generalChat ? [] : answer?.citations ?? [];
   const fallbackNotice = !generalChat ? answer?.notices.find((notice) => notice.code === 'dense_fallback') : undefined;
   const visibleNotices = !generalChat && answer ? answer.notices.filter((notice) => notice.code !== 'dense_fallback') : [];
@@ -321,7 +362,8 @@ export function AnswerBubble({ review, documents, onJump, onChoose, showEvidence
       </div>}
       {visibleNotices.map((notice) => <p key={notice.code} className="evidence-notice">{notice.text}</p>)}
       {!generalChat && <RegionImages citations={citations} onJump={jump} />}
-      {citations.length > 0 && <details className="answer-disclosure">
+      {citations.length > 0 && <details className="answer-disclosure"
+        onToggle={(event) => { if (event.currentTarget.open) setCitationsViewed(true); }}>
         <summary>참고 근거 {citations.length}건</summary>
         <ul className="citation-list">
           {citations.map((citation) => <li key={citation.n}>
@@ -330,6 +372,8 @@ export function AnswerBubble({ review, documents, onJump, onChoose, showEvidence
               <button type="button" className="text-button" onClick={() => jump(citation)}
                 aria-label={`근거 ${citation.n}, ${citation.title} p.${citation.page} 이동`}>이동</button>
             </div>
+            {citationsViewed && citation.region_image && !citation.block_only &&
+              <SourceText key={sourceKey(citation)} source={citationSource(citation)} tableOnly />}
             {citation.quote && <blockquote className="original-text">{citation.quote}</blockquote>}
           </li>)}
         </ul>

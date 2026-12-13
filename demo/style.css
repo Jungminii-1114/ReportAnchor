@@ -57,19 +57,13 @@
 
 #review-dialog{width:960px}
 .review-filters{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-bottom:12px}
-.review-filters select,#review-table-scope{padding:6px;border:1px solid var(--line);border-radius:5px;background:white}
+.review-filters select{padding:6px;border:1px solid var(--line);border-radius:5px;background:white}
 .review-layout{display:grid;grid-template-columns:minmax(180px,1fr) minmax(300px,2fr);gap:20px}
 #review-detail pre{white-space:pre-wrap;max-height:180px;overflow:auto;padding:10px;background:#f6f6ee}
-#review-focus-controls{font-size:12px;margin:10px 0}
-#review-focus-controls p{margin:6px 0}
-#review-line{max-width:66%;padding:5px;border:1px solid var(--line);border-radius:5px;background:white}
 #review-preview{position:relative;width:max-content;max-width:100%;margin-bottom:15px}
 #review-image{display:block;width:auto;height:auto;max-height:560px;max-width:100%;outline:1px solid var(--line);user-select:none}
-#review-preview.selecting #review-image{cursor:crosshair;touch-action:none}
 #review-focus-layer{position:absolute;inset:0;pointer-events:none}
 .review-focus-mark{position:absolute;border:2px solid var(--green);background:#44b89338}
-#review-agreement{display:block;margin:12px 0}
-#review-agreement[hidden]{display:none}
 #review-message{font-size:12px}
 @media(max-width:660px){.review-layout{grid-template-columns:1fr}}
 

@@ -19,6 +19,7 @@ import {
   restoreTurn, resumeSessionTurn, reviewMatches,
 } from './sessionRestore';
 import { CompactionDialog, ModelDialog, RenameDialog, RestoreDialog } from './WorkspaceDialogs';
+import { ChunkGraphOverlay, fetchChunkGraphStatus } from './plugins/chunkGraph';
 import type { CompactionDialogContent } from './WorkspaceDialogs';
 
 type Pane = 'explorer' | 'reader' | 'review';
@@ -90,6 +91,8 @@ export default function App() {
   const [upload, setUpload] = useState<UploadProgress | null>(null);
   const [notice, setNotice] = useState('');
   const [dialog, setDialog] = useState<WorkspaceDialog | null>(null);
+  const [graphEnabled, setGraphEnabled] = useState(false);
+  const [graphOpen, setGraphOpen] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const uploadRequest = useRef<AbortController | null>(null);
   const queryRequest = useRef<AbortController | null>(null);
@@ -115,6 +118,11 @@ export default function App() {
   useEffect(() => {
     try { localStorage.setItem(evidenceAuditStorageKey, String(showEvidenceAudit)); } catch { /* 저장소를 사용할 수 없는 경우 */ }
   }, [showEvidenceAudit]);
+  useEffect(() => {
+    let alive = true;
+    void fetchChunkGraphStatus().then((status) => { if (alive) setGraphEnabled(status.enabled); });
+    return () => { alive = false; };
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -189,6 +197,17 @@ export default function App() {
     setHighlight(true);
     navigate({ documentId: source.document_id, page, chunkId: source.block_only ? undefined : source.chunk_id,
       highlightBlockIds: source.highlight_block_ids, highlightAvailable: hasHighlight });
+  }
+
+  function jumpFromGraph(documentId: string, page: number, chunkId?: string) {
+    const item = documents.find((entry) => entry.document_id === documentId);
+    setGraphOpen(false);
+    if (!item || page < 1 || page > item.page_count) {
+      setNotice('관계 지도에서 고른 지면을 열 수 없습니다.');
+      return;
+    }
+    setHighlight(true);
+    navigate({ documentId, page, chunkId });
   }
 
   function select(id: string, checked: boolean) {
@@ -433,7 +452,8 @@ export default function App() {
       uploading={upload !== null} onCollapse={setCollapsed} onPick={chooseFiles} onUpload={(files) => void addFiles(files)}
       onOpen={open} onSelect={select} onRename={(item) => setDialog({ kind: 'rename', item })}
       onArchive={(item) => { void updateDocument(item.document_id, { active: false }).catch(() => setNotice('자료를 제외하지 못했습니다.')); }}
-      onRestore={() => setDialog({ kind: 'restore' })} onSettings={() => setDialog({ kind: 'settings' })} />
+      onRestore={() => setDialog({ kind: 'restore' })} onSettings={() => setDialog({ kind: 'settings' })}
+      onOpenGraph={graphEnabled ? () => setGraphOpen(true) : undefined} />
     <Reader document={document} location={location} highlight={highlight} uploading={upload !== null} onPick={chooseFiles}
       pdfWide={pdfWide} onTogglePdfWide={() => setPdfWide((wide) => !wide)}
       onHighlight={() => setHighlight(!highlight)} onVisiblePage={rememberPage} onPage={(page) => {
@@ -482,5 +502,7 @@ export default function App() {
     {dialog?.kind === 'restore' && <RestoreDialog items={documents.filter((item) => !item.active)} onClose={() => setDialog(null)}
       onRestore={(item) => updateDocument(item.document_id, { active: true })} />}
     {dialog?.kind === 'compaction' && <CompactionDialog content={dialog.content} onClose={() => setDialog(null)} />}
+    {graphEnabled && <ChunkGraphOverlay open={graphOpen} onClose={() => setGraphOpen(false)}
+      documentIds={scope.map((item) => item.document_id)} sessionId={sessionId ?? null} onJumpToSource={jumpFromGraph} />}
   </div>;
 }

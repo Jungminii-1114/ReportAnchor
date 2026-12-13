@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { ArchiveRestore, FileText, FolderOpen, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Search, Settings, X } from 'lucide-react';
+import { ArchiveRestore, FileText, Network, FolderOpen, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Search, Settings, X } from 'lucide-react';
 import { BrandMark, IconButton, Popup } from './Controls';
 import type { DocumentItem } from './contracts';
 
@@ -18,6 +18,8 @@ interface ExplorerProps {
   onArchive: (document: DocumentItem) => void;
   onRestore: () => void;
   onSettings: () => void;
+  /** 관계 지도 플러그인이 켜져 있을 때만 넘긴다. */
+  onOpenGraph?: () => void;
 }
 
 export function Explorer(props: ExplorerProps) {
@@ -91,7 +93,14 @@ export function Explorer(props: ExplorerProps) {
           </label>
           <button className="document-open" type="button" title={item.title}
             aria-current={item.document_id === props.openId ? 'true' : undefined} onClick={() => props.onOpen(item)}>
-            <FileText size={15} aria-hidden="true" /><span>{item.title}</span>
+            <FileText size={15} aria-hidden="true" />
+            <span className="document-label">
+              <span className="truncate">{item.title}</span>
+              <span className="document-meta">
+                {item.page_count}쪽
+                {item.ocr_pages?.length ? <span className="image-reading-badge">이미지 판독</span> : null}
+              </span>
+            </span>
           </button>
           <Popup label={`${item.title} 자료 메뉴`} compact>{(close) => <>
             <button onClick={() => { close(); props.onRename(item); }}><Pencil size={17} />이름 변경</button>
@@ -105,6 +114,9 @@ export function Explorer(props: ExplorerProps) {
       {documents.some((item) => !item.active) && (collapsed ?
         <IconButton label="제외한 자료" onClick={props.onRestore}><ArchiveRestore size={18} /></IconButton> :
         <button className="text-button" onClick={props.onRestore}><ArchiveRestore size={17} />제외한 자료</button>)}
+      {props.onOpenGraph && (collapsed ?
+        <IconButton label="관계 지도" onClick={props.onOpenGraph}><Network size={18} /></IconButton> :
+        <button className="text-button" onClick={props.onOpenGraph}><Network size={17} />관계 지도</button>)}
       {collapsed ? <IconButton label="설정" onClick={props.onSettings}><Settings size={18} /></IconButton> :
         <button className="text-button" onClick={props.onSettings}><Settings size={17} />설정</button>}
     </footer>

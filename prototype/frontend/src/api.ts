@@ -90,8 +90,8 @@ export const api = {
     return json<JobAccepted>('/documents/upload', { method: 'POST', body, signal });
   },
   async page(id: string, page: number, chunkId: string | undefined, highlight: boolean, signal: AbortSignal,
-    highlightBlockIds?: string[]) {
-    const params = new URLSearchParams({ highlight: highlight ? '1' : '0', scale: '1.5' });
+    highlightBlockIds?: string[], scale = 1.5) {
+    const params = new URLSearchParams({ highlight: highlight ? '1' : '0', scale: String(scale) });
     if (chunkId) params.set('chunk_id', chunkId);
     if (highlight && highlightBlockIds !== undefined) {
       params.set('citation_focus', '1');

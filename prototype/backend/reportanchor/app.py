@@ -26,6 +26,7 @@ from .public_view import MAX_CITATION_BLOCKS
 from .rag_adapter import (MAX_ENGINE_TOP_K, RagAdapter, chunk_bboxes, chunk_detail, page_text, render_page_png,
                           render_region_png)
 from .credentials import CredentialError
+from .plugins import chunk_graph
 from .store import Store
 
 from rag.web.compaction import build_active_context
@@ -489,6 +490,10 @@ def create_app(settings: Settings | None = None, *, ollama_transport: httpx.Base
             if body.session_id is not None:
                 _session_or_404(body.session_id)  # 접수 직전에 대화가 삭제됐을 수 있다.
             return rag.submit_query(payload)
+
+    # ------------------------------------------------------------ 플러그인
+    # 관계 지도는 읽기 전용 플러그인이다. 꺼져 있으면 status만 enabled=false로 답하고 지도 요청은 막는다.
+    app.include_router(chunk_graph.create_router(state))
 
     # ------------------------------------------------------------ 정적 SPA
     dist = settings.frontend_dist.resolve()

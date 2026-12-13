@@ -160,13 +160,15 @@ svg { flex: none; stroke-width: 1.75; }
 .materials-header h2 { font-size: 13px; font-weight: 650; }
 .document-list { flex: 1; min-height: 0; overflow: auto; padding: 0 8px 8px; overscroll-behavior: contain; }
 .document-list, .desk, .thread { scrollbar-width: thin; scrollbar-color: var(--on-surface-variant) transparent; }
-.document-row { display: grid; grid-template-columns: 32px minmax(0, 1fr) 32px; gap: 2px; align-items: center; height: 32px; border-radius: var(--radius-medium); }
+.document-row { display: grid; grid-template-columns: 32px minmax(0, 1fr) 32px; gap: 2px; align-items: center; border-radius: var(--radius-medium); }
 .document-row:hover { background: var(--state-hover); }
 .document-row.is-current { background: var(--secondary-container); color: var(--on-container); }
-.scope-check, .document-open, .popup-compact > .icon-button { height: 32px; min-height: 32px; }
+.scope-check, .document-open, .popup-compact > .icon-button { min-height: 48px; }
 .scope-check { display: grid; place-items: center; cursor: pointer; }
 .document-open { display: flex; align-items: center; gap: 6px; min-width: 0; text-align: start; font-size: 13px; border-radius: var(--radius-small); }
-.document-open > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.document-label { display: grid; min-width: 0; line-height: 20px; }
+.document-meta { color: var(--on-surface-variant); font-size: 11px; font-weight: 400; }
+.is-current .document-meta .image-reading-badge { background: var(--primary-container); }
 .document-open:focus-visible, .popup-compact > .icon-button:focus-visible { outline-offset: -2px; }
 .document-open svg { color: var(--on-surface-variant); }
 .is-current .document-open { font-weight: 650; }
@@ -204,11 +206,21 @@ svg { flex: none; stroke-width: 1.75; }
 .continuous-paper + .continuous-paper { margin-block-start: 18px; }
 .continuous-paper .pdf-page { height: 100%; object-fit: contain; }
 .continuous-paper .paper-placeholder { height: 100%; aspect-ratio: auto; }
+/* 지면 배율: 폭만 바꾸고 높이는 aspectRatio가 따라온다. 확대하면 가로 스크롤이 생긴다. */
+.continuous-desk .continuous-paper { width: calc(min(100%, var(--paper-width)) * var(--pdf-zoom, 1)); max-width: none; }
+.continuous-desk[data-zoomed] { scrollbar-gutter: stable; }
 .pdf-page { display: block; width: 100%; height: auto; }
 .paper-placeholder { display: grid; justify-items: center; align-content: center; gap: 8px; aspect-ratio: 600 / 760; padding: 16px; text-align: center; color: var(--on-surface-variant); }
 .reader-empty { display: grid; gap: 12px; justify-items: center; text-align: center; color: var(--on-surface-variant); }
 .reader-bar { display: flex; align-items: center; flex: 0 0 var(--header-size); padding: 0 8px; }
 .reader-zoom { margin-left: auto; }
+.zoom-controls { display: inline-flex; align-items: center; gap: 2px; }
+.reader-bar .zoom-controls { margin-left: auto; }
+.reader-bar .zoom-controls + .reader-zoom { margin-left: 4px; }
+.zoom-percent { min-width: 52px; height: 32px; padding: 0 6px; border: 0; border-radius: 16px; background: transparent;
+  color: var(--on-surface-variant); font: inherit; font-size: 13px; font-variant-numeric: tabular-nums; cursor: pointer; }
+.zoom-percent:hover { background: var(--surface-container); color: var(--on-surface); }
+.zoom-percent:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
 .page-field { display: flex; align-items: center; gap: 4px; font: 12px var(--font-meta); color: var(--on-surface-variant); }
 .page-field input { box-sizing: content-box; min-height: var(--hit-size); padding-inline: 3px; text-align: center; background: var(--surface-container); border-radius: 5px; color: var(--on-surface); }
 
@@ -354,7 +366,14 @@ dialog::backdrop { background: color-mix(in srgb, var(--on-surface) 42%, transpa
 .compaction-handoff dt { font-weight: 650; }
 .compaction-handoff dd { color: var(--on-surface-variant); }
 .compaction-handoff ul { list-style: disc; padding-inline-start: 18px; }
-.zoom-page { width: 100%; }
+.zoom-page { width: 100%; max-width: none; }
+.zoom-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 8px 4px 20px; }
+.zoom-hint { font-size: 13px; color: var(--on-surface-variant); }
+.zoom-stage { max-height: min(76vh, 980px); overflow: auto; overscroll-behavior: contain; background: var(--surface-container); }
+.zoom-stage[data-zoomed] { cursor: grab; }
+.zoom-stage[data-zoomed]:active { cursor: grabbing; }
+.zoom-stage:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.zoom-stage .zoom-page { margin-inline: auto; }
 .form-stack { display: grid; gap: 12px; }
 .field { display: grid; gap: 4px; font-size: 13px; }
 .field input, .field select { min-width: 0; min-height: var(--hit-size); padding: 8px 12px; border-radius: var(--radius-small); background: var(--surface-container-high); }
@@ -409,8 +428,7 @@ dialog::backdrop { background: color-mix(in srgb, var(--on-surface) 42%, transpa
 }
 @media (pointer: coarse) {
   .answer-disclosure > summary { min-height: var(--hit-size); padding-block: 10px; }
-  .document-row { height: 44px; grid-template-columns: 44px minmax(0, 1fr) 44px; }
-  .scope-check, .document-open, .popup-compact > .icon-button { height: 44px; min-height: 44px; }
+  .document-row { grid-template-columns: 44px minmax(0, 1fr) 44px; }
   .popup-compact > .icon-button { width: 44px; }
 }
 
@@ -452,12 +470,16 @@ dialog:has(.model-picker) { width: min(580px, calc(100% - 24px)); }
 /* 이슈 #56·#57: 표·그림·스캔 근거의 원본 영역 이미지와 '이미지 판독' 배지 */
 .region-images { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 0 8px; }
 .region-image { margin: 0; max-width: min(100%, 320px); }
-.region-image-preview { display: block; padding: 0; border: 1px solid var(--outline-variant); border-radius: 8px; background: var(--surface); cursor: zoom-in; overflow: hidden; }
+.region-image-preview { display: block; max-width: 100%; border-radius: var(--radius-small); background: var(--surface-container); cursor: zoom-in; overflow: hidden; }
 .region-image-preview:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 .region-image img { display: block; max-width: 100%; max-height: 220px; object-fit: contain; }
 .region-image figcaption { margin-top: 4px; color: var(--on-surface-variant); font-size: 12px; }
 .region-images-toggle { margin-inline-start: 8px; }
-.image-reading-badge { display: inline-block; margin-inline-start: 6px; padding: 0 6px; border-radius: 999px; background: var(--secondary-container); color: var(--on-secondary-container); font-size: 11px; line-height: 18px; vertical-align: middle; }
+.image-reading-badge { display: inline-block; margin-inline-start: 6px; padding: 0 6px; border-radius: 999px; background: var(--secondary-container); color: var(--on-container); font-size: 11px; line-height: 18px; vertical-align: middle; }
+.dialog-panel:has(.region-zoom) .dialog-header h2 { overflow-wrap: anywhere; }
+.region-zoom { padding: 16px; max-height: calc(100dvh - 160px); overflow: auto; background: var(--surface-container); }
+.region-zoom img { display: block; width: 100%; height: auto; }
+.region-zoom-actions { padding: 12px 16px; }
 .answer-indicators { display: flex; align-items: center; gap: 6px; margin: 6px 0 0 8px; }
 .fallback-dot-wrap { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border-radius: 999px; cursor: help; }
 .fallback-dot-wrap:hover, .fallback-dot-wrap:focus-visible { background: var(--tertiary-container); }
