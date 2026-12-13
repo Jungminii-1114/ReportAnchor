@@ -8,6 +8,10 @@
 
 > 보고서에서 필요한 근거를 찾고, 검토 기준에 따라 무엇을 판단할 수 있는지 원문과 함께 확인하는 것을 목표로 한다.
 
+![ReportAnchor 작업 화면: 왼쪽 자료함, 가운데 109쪽 원문 PDF와 인용한 표의 행 강조, 오른쪽 인용과 계산식이 붙은 답변](../../docs/images/readme-app-overview.webp)
+
+*2024·2025년 경상운영비 차액을 물으면 두 값을 각각 인용하고, 차액(4,566 − 4,532 = 34)은 코드가 계산하며, 인용한 표의 행을 원문 PDF에서 강조한다.*
+
 **개발 상태:** 기본 브랜치 `master`는 RAG 엔진(`T-01` 문서 질의, `T-02` 기준 검토, `T-03` 정량 비교, `T-04` 주장 검증, `T-05` 문서 전체 요약, BM25 + 원문 문맥 + N-03 검증), `NW` VLM/Docling 표 분할 추출 파이프라인, 로컬 웹앱(`prototype/` — React 19 + FastAPI + N-10 단일 입구), 기본값에서 꺼져 있는 Zoro-1 의사결정 지원 파일럿, 그리고 설계 문서(`docs/`, `design/`)를 통합한 기준선이다.
 
 자료구조·API 변경 내역은 [현재 JM 계약 및 실행 방법](../../docs/js-contract-migration.md), 표·그림 추출과 검색·검증 연동은 [VLM 통합 가이드](../../docs/vlm-integration.md)를 참고한다.
@@ -47,13 +51,26 @@ ReportAnchor는 **반복 탐색, 원문 재확인, 검토 조건의 누락, 내�
 - **모델 연결 설정:** 설정창에서 로컬 Ollama, 허용된 사내 서버, (공개 자료 한정) Ollama Cloud를 고른다. 설정창에 입력한 Cloud API 키는 서비스에 확인한 뒤 운영체제의 자격 증명 저장소(macOS 키체인, Windows 자격 증명 관리자)에만 저장하며, 파일이나 DB에는 남기지 않는다.
 - **Zoro-1 의사결정 지원 파일럿(선택, 기본값 꺼짐):** 상한·하한이 있는 T-03 예산 비교에서 코드가 허용 시나리오를 계산하고, 근거나 요청이 부족하면 결과를 보류한다. 그다음 코드 규칙이 다음에 요청할 만한 정보(필수 지출, 조정 가능 비용, 증감 사유의 항목별 금액)를 하나만 고르지 않고 목록으로 안내한다. 순서는 기준값과의 차이 크기와 문서에 적힌 사유 여부를 따른다. 처음에는 로컬 [Zoro-1](https://huggingface.co/trillionlabs/Zoro-1) 모델이 이 선택을 했지만 참조 라벨 대비 단순 규칙보다 낫지 않아, 모델 경로는 오프라인 평가용으로만 남겼다. ([파일럿 PRD](../../docs/zoro-pilot-prd.md) · [구현 노트](../../docs/zoro-pilot-implementation.md))
 
-![ReportAnchor의 검색 결과와 PDF 원문 대조 화면](../../docs/images/rag-demo-source-context.png)
+<table>
+<tr>
+<td width="50%"><img src="../../docs/images/readme-claim-refuted.png" alt="주장 검증: 2025년 경상운영비가 4,466백만원이라는 주장을 반박으로 판정하고 109쪽 원문(4,566)을 근거로 표시"></td>
+<td width="50%"><img src="../../docs/images/readme-insufficient-evidence.png" alt="2030년 KISTEP 총예산 질문에 답을 지어내지 않고 근거 부족으로 보류"></td>
+</tr>
+<tr>
+<td><em>T-04 주장 검증: 숫자를 바꾼 주장(4,466)을 원문(4,566)으로 반박한다.</em></td>
+<td><em>문서에 근거가 없으면 답하지 않고 근거 부족으로 보류한다.</em></td>
+</tr>
+</table>
 
-*N-01/N-02 원문 대조 화면의 예시이다. PDF의 초록색 영역은 참조된 원문 블록 위치이다.*
+![ReportAnchor 관계 지도 화면: 선택한 PDF의 구간을 관련·대조·영향 관계로 잇고, 오른쪽에 구간 목록을 표시](../../docs/images/readme-relationship-map.webp)
+
+*관계 지도(청크 그래프 플러그인) 화면이다. 선택한 문서의 구간을 관련·대조·영향 관계로 연결하며, 구간을 고르면 원문을 열 수 있다.*
 
 ### MVP 구조
 
 에이전트는 **요청 확인·라우팅(N-10) → 업무별 고정 워크플로 하나(T-01 ~ T-05) → 검증된 결과 전달(N-11)** 구조로 동작한다.
+
+![요청 흐름: N-10이 질문을 T-01~T-05 중 하나로 보내거나 되묻고, 모든 업무는 N-03 원문 근거 검증을 거쳐 근거 일치는 표시, 모순은 1회 보정·재검증, 근거 부족은 보류](../../docs/images/readme-routing.webp)
 
 | 업무 | 지원하려는 요청 | 목표 결과 |
 | --- | --- | --- |
@@ -62,6 +79,12 @@ ReportAnchor는 **반복 탐색, 원문 재확인, 검토 조건의 누락, 내�
 | **T-03 · Comparative Analysis** | 문서·기간·지표별 차이 비교 | 비교 문장 + 접힌 계산식 + `[1]`, `[2]` 각주 |
 | **T-04 · Claim Verification** | 사용자가 쓴 문장을 원문과 대조 | 문장별 판정 + 뒷받침·반박 근거 `[1]`, `[2]` 각주 |
 | **T-05 · Document Summary** | 문서 전체 내용 한눈에 보기 | 문서별 목적·구성·핵심 내용 + 페이지 연결 발췌 + 확인한 쪽 범위 |
+
+#### 배포와 모델 연결
+
+![파이프라인과 배포 구조: PDF 등록·추출, 색인·검색(BM25 기본, sqlite-vec 선택), 검토·N-03 검증, FastAPI·React 웹 화면. 답변은 단일 Ollama /api/chat으로 생성하며 로컬 PC, 허용 목록에 등록한 사내 GPU 서버, 공개 문서용 Ollama Cloud 중 하나에 연결](../../docs/images/readme-deployment.webp)
+
+로컬 PC, 사내 서버, Ollama Cloud 사이의 전환은 코드 수정 없이 설정만 바꾸면 된다. 실제 사내망 연결과 다중 동시 접속, 접근 통제는 검증하지 않았다.
 
 설계 기준은 [Query Agent MVP](../../docs/query-agent-mvp.md)와 [문서 처리 파이프라인](../../docs/document-pipeline.md)이며, 현재 코드 계약은 [RAG 개발 안내](../../rag/retrieval/README.md)에 정리되어 있다.
 
@@ -101,6 +124,8 @@ Copy-Item .env.example .env
 의사결정 지원 파일럿은 `REPORTANCHOR_BUDGET_PILOT=1`과 `REPORTANCHOR_BUDGET_PILOT_PDF_SHAS`를 설정해야 켜진다(옛 이름 `REPORTANCHOR_ZORO_BUDGET_PILOT`·`REPORTANCHOR_ZORO_PUBLIC_PDF_SHAS`도 당분간 동작한다). 코드 규칙으로 동작하며 Zoro-1 서버는 필요 없다. `.env.example`의 `REPORTANCHOR_ZORO_*` 변수(서버 주소, 모델 ID, 리비전)는 오프라인 평가 스크립트용이다. Apple Silicon용 로컬 서버는 [`scripts/zoro_local_server.py`](../../scripts/zoro_local_server.py)에 있으며, 자세한 내용은 [구현 노트](../../docs/zoro-pilot-implementation.md)를 참고한다.
 
 내 PC의 로컬 Ollama(`http://127.0.0.1:11434`)만 사용하거나 검색 전용 모드로 쓸 경우 이 단계는 건너뛰고 웹 화면 설정창에서 모델을 바로 고르면 된다.
+
+<img src="../../docs/images/readme-model-settings.png" alt="AI 모델 설정 창: 로컬 Ollama 또는 Ollama Cloud를 고르며, 현재 선택은 클라우드의 deepseek-v4.1-flash" width="640">
 
 ### 4. 원클릭 자동 설치 및 실행 (Windows · macOS)
 
