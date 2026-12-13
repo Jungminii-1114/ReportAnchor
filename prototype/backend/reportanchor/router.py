@@ -101,17 +101,23 @@ N10_SYSTEM = (
     "For general_chat only, write chat_reply in Korean as a short, natural reply of at most two sentences. "
     "This app answers questions about PDFs uploaded by users by finding evidence in the source text and giving verified answers. "
     "Do not invent document contents, figures, or facts in chat_reply. Set chat_reply to null for every other route.\n"
-    "Set followup_kind for a short follow-up about the previous answer: scope_correction when the user says the "
-    "previous answer used the wrong document, format_change when only the answer format or length should change "
-    "(for example 짧게, 표로, 문장형으로), confusion when the user did not understand, complaint when the user "
-    "criticizes the answer quality, otherwise none. Set output_format only for format_change, with form "
-    "sentences|bullets|table|outline and length short|normal|detailed; otherwise null.\n"
+    "Set followup_kind to format_change when the user wants to simplify, shorten, expand or reformat the "
+    "previous answer without asking for new facts. Prefer format_change over confusion or complaint when "
+    "the user asks for a revised summary. Use scope_correction for a wrong document, confusion for difficulty "
+    "understanding the answer, complaint for criticism of its quality, and none otherwise. A question that asks "
+    "for new facts from the documents is not a follow-up: route it to T-01 to T-04 and set followup_kind to none.\n"
+    "Provide output_format for every format_change and every T-05 whole-document overview, even on the first "
+    "turn. Otherwise use null. Set form to sentences, bullets, table or outline and length to short, normal "
+    "or detailed. Asking which documents are loaded is a short T-05 overview. Use short for a quick, easy or "
+    "brief overview and for requests to simplify or shorten the previous answer. Set max_sentences only for "
+    "an explicit request for 1-10 lines or sentences, as an integer total across documents. Otherwise use null.\n"
     "For T-01 only, when the question is colloquial, abbreviated, or slang (for example 얼마쓰고감? 며칠있음?), "
     "set search_query to a short Korean keyword query in formal report wording (for example 지출 경비 체재기간). "
     "Do not add figures, answers, or new conditions. Otherwise set search_query to null.\n"
     "Output exactly one JSON object. Format: "
     '{"route":"T-01","requested_tools":["T-01"],"summary_scope":"none|partial|whole","chat_reply":null,"lookup_question":null,'
-    '"search_query":null,"followup_kind":"none","output_format":null,"reason":"짧은 한국어 이유"}'
+    '"search_query":null,"followup_kind":"none","output_format":null,"reason":"짧은 한국어 이유"}. '
+    'When output_format is set, it is an object such as {"form":"sentences","length":"short","max_sentences":null}.'
 )
 
 
@@ -209,7 +215,7 @@ class RouteDecision:
     search_query: str | None = None        # 구어체 질문의 검색 보조어(T-01 검색에만 쓴다)
     requested_tools: tuple[str, ...] = ()
     followup_kind: str = "none"            # 코드 가드를 거친 후속 종류(followup.FOLLOWUP_KINDS)
-    output_format: dict[str, str] | None = None
+    output_format: dict[str, Any] | None = None
     summary_view: str = "overview"         # T-05 보기: overview | by_page
 
     def to_artifact(self) -> dict[str, Any]:
@@ -254,10 +260,14 @@ def interpret(resp: dict[str, Any], question: str, doc_count: int, *,
     if (decision := precheck(question, has_handoff=has_handoff, doc_count=doc_count)) is not None:
         return decision
     decision = _interpret(resp, question, doc_count, decision_support=decision_support, has_handoff=has_handoff)
-    kind = followup.accept_model_followup(resp.get("followup_kind"), question, has_previous=has_previous)
-    fmt = (followup.output_format(question) or followup.clean_output_format(resp.get("output_format"))
-           if kind == "format_change" else None)
-    return replace(decision, followup_kind=kind, output_format=fmt)
+    model_format = resp.get("output_format")
+    kind = followup.accept_model_followup(resp.get("followup_kind"), question, has_previous=has_previous,
+                                          model_output_format=model_format, model_route=resp.get("route"))
+    fmt = None
+    if kind == "format_change" or decision.executed_tool == "T-05" or "T-05" in decision.requested_tools:
+        fmt = followup.merge_output_format(question, model_format)
+    view = "overview" if fmt and fmt.get("max_sentences") else decision.summary_view
+    return replace(decision, followup_kind=kind, output_format=fmt, summary_view=view)
 
 
 def _interpret(resp: dict[str, Any], question: str, doc_count: int, *,

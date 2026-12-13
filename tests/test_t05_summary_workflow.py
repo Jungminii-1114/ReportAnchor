@@ -234,7 +234,7 @@ class WriterTests(unittest.TestCase):
         written = self.write(budget=replace(LOCAL_SUMMARY_BUDGET, verify_calls=2), fmt=OutputFormat(length="detailed"))
         self.assertEqual(written.verify_calls, 2)
         self.assertEqual(written.mode, "mixed")
-        self.assertEqual([s.origin for s in written.sentences], ["c2", "c2"] + ["excerpt"] * 4)
+        self.assertEqual([s.origin for s in written.sentences], ["c2", "c2", "excerpt"])
         self.assertEqual(written.sentences[2].text, self.blocks["c"]["text"])
         self.assertIsNone(written.sentences[2].verdict)
         self.assertEqual(written.sentences[2].reason_code, "budget_exhausted")
@@ -247,7 +247,7 @@ class WriterTests(unittest.TestCase):
         self.verifier.rejected.add("c2_0002")
         written = self.write(fmt=OutputFormat(length="detailed"))
         self.assertEqual([call[2] for call in self.verifier.calls], [4, 1])
-        self.assertEqual([s.origin for s in written.sentences], ["c2", "excerpt", "c2", "c1", "excerpt", "excerpt"])
+        self.assertEqual([s.origin for s in written.sentences], ["c2", "excerpt", "c2"])
         self.assertEqual(written.sentences[1].reason_code, "contradicted")
 
     def test_failures_only_return_excerpts(self):

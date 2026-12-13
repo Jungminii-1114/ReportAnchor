@@ -874,13 +874,15 @@ def project_t05(result: dict, docs: dict) -> dict:
         fmt = plans[key]["format"]
         # 검증된 요약 문장을 먼저 등록해 각주 번호가 화면 순서를 따르게 한다.
         publishable = plans[key]["sentences"]
-        if budgets is not None:
-            if not budgets[key] and (publishable or plans[key]["excerpts"]):
-                # 전체 줄 수 몫이 없는 문서는 보이지 않는다("3줄컷"은 문서마다가 아니라 전체 3줄).
-                # 읽지 못한 쪽이 있던 문서면 완료 상태 계산에는 남긴다.
-                hidden_incomplete = hidden_incomplete or _document_incomplete(document)
-                continue
-            publishable = publishable[:budgets[key]]
+        limit = plans[key]["limit"] if budgets is None else budgets[key]
+        if limit == 0 and (publishable or plans[key]["excerpts"]):
+            # 전체 줄 수 몫이 없는 문서는 보이지 않는다. 읽지 못한 쪽은 완료 상태 계산에 남긴다.
+            hidden_incomplete = hidden_incomplete or _document_incomplete(document)
+            continue
+        if view == "overview" and limit is None and fmt.get("length") == "short":
+            limit = 2  # 요약 문장 없이 원문 발췌만 있어도 문서마다 두 줄까지만 보인다.
+        if limit is not None:
+            publishable = publishable[:limit]
         sentences = [AnswerSegment(text=text, cite=registry.numbers(refs)) for text, refs, _ in publishable]
         shown_origins = {origin for _, _, origin in publishable}
         generated = generated or bool(shown_origins & {"c1", "c2"})  # 화면에 남은 문장 기준
@@ -904,7 +906,6 @@ def project_t05(result: dict, docs: dict) -> dict:
                 status = ("pending_review" if page.get("pending_spans") and not segments else page["status"])
                 rows.append(SummaryPageRow(page=page["pdf_page"], status=status, segments=segments))
         # "핵심 3줄로" 같은 줄 수 지정 요청은 그 문장과 실제 각주만 보인다(원문 발췌 전체를 다시 붙이지 않음).
-        limit = plans[key]["limit"] if budgets is None else budgets[key]
         compact = bool(sentences) and limit is not None
         sections = (_summary_sections(document, evidence, registry, key, None if sentences else limit)
                     if view != "by_page" and not compact else [])

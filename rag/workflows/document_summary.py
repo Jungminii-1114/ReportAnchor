@@ -240,8 +240,72 @@ def _themes(pages, table_labels):
     return []
 
 
+def _heading_texts(entries):
+    """Normalized texts that can carry a section title: short blocks and the first lines of a page."""
+    texts = []
+    for position, (block, begin, end, _) in enumerate(entries):
+        text = "".join(block["text"][begin:end].split()).casefold()
+        if text and (position < 4 or len(text) <= 80):
+            texts.append(text)
+    return texts
+
+
+def _aligned_outline(headings, count, entries_by_page, toc_pages=frozenset()):
+    """Check bookmark pages against heading-like text. Returns (headings, verified).
+
+    A consistent page shift is corrected. Printed TOC pages and long body paragraphs do not count as
+    evidence, so a title quoted in a TOC or mentioned in running text cannot validate a wrong page.
+    An outline that has too few readable targets to judge is kept but marked unverified; one that is
+    clearly contradicted is rejected (empty dict).
+    """
+    titles = {page: "".join(title.split()).casefold() for page, title in headings.items()}
+    page_texts = {}
+
+    def score(offset):
+        matches = readable = 0
+        for page, title in titles.items():
+            target = page + offset
+            if target in toc_pages:
+                continue
+            if target not in page_texts:
+                page_texts[target] = _heading_texts(entries_by_page.get(target, ()))
+            texts = page_texts[target]
+            if texts:
+                readable += 1
+                if any(text.startswith(title) or (len(text) <= 80 and title in text) for text in texts):
+                    matches += 1
+        return matches, readable
+
+    matches, readable = score(0)
+    if len(headings) < 2:
+        return headings, matches > 0
+
+    # Compare every small shift that keeps all boundaries inside the PDF. A shift must beat the
+    # declared pages outright, be supported by at least two pages and match most readable targets.
+    first = max(-5, 1 - min(headings))
+    last = min(5, count - max(headings))
+    best, offsets = matches, []
+    for offset in range(first, last + 1):
+        if offset == 0:
+            continue
+        hits, available = score(offset)
+        if hits >= 2 and hits > matches and hits * 2 > available:
+            if hits > best:
+                best, offsets = hits, [offset]
+            elif hits == best:
+                offsets.append(offset)
+    if len(offsets) == 1:
+        return {page + offsets[0]: title for page, title in headings.items()}, True
+    if matches and matches * 3 > readable:
+        return headings, True
+
+    # A couple of missing titles alone is weak evidence, especially for scans.
+    return (headings, False) if readable < 3 else ({}, False)
+
+
 def _boundaries(outline, count, toc, entries_by_page):
     valid = []
+    unverified = {}
     for level, title, page in outline or ():
         if not 1 <= page <= count or level < 1 or not title.strip():
             continue
@@ -253,7 +317,15 @@ def _boundaries(outline, count, toc, entries_by_page):
         level = levels[0]
         if len(levels) > 1 and sum(item[0] == level for item in valid) == 1:
             level = levels[1]
-        return "outline", {page: title for depth, title, page in valid if depth == level}
+        headings = {}
+        for depth, title, page in valid:
+            if depth == level:
+                headings.setdefault(page, title)
+        aligned, verified = _aligned_outline(headings, count, entries_by_page,
+                                             frozenset(item.pdf_page for item in toc))
+        if aligned and verified:
+            return "outline", aligned
+        unverified = aligned  # 근거가 약한 북마크는 인쇄 목차가 맞지 않을 때만 쓴다
 
     # Printed page numbers can differ from PDF page numbers. Match titles in reading order.
     titles = defaultdict(list)
@@ -280,6 +352,8 @@ def _boundaries(outline, count, toc, entries_by_page):
                 headings.setdefault(page, text)
     if matched:
         return "toc", matched
+    if unverified:
+        return "outline", unverified
     if headings:
         return "layout", headings
     return "page_range", {p: f"{p}-{min(count, p + 4)}쪽" for p in range(1, count + 1, 5)}

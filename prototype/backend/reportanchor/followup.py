@@ -1,7 +1,7 @@
 """후속 맥락 처리(설계 초안 5-3절). N-10 앞뒤에서 코드로 판단하는 순수 함수만 둔다.
 
 - `followup_kind`: none | scope_correction | format_change | confusion | complaint
-- `output_format`: 형식 변경 요청에서 읽은 출력 형식(form·length)
+- `output_format`: 요약·형식 변경 요청에서 읽은 출력 형식(form·length·max_sentences)
 - `by_page_request`: "각 페이지 개요"처럼 전체 쪽을 한 행씩 보는 요청(T-05 by_page)
 - `document_overview_request`: "H5 문서에 대해 알려줘"처럼 문서 전체를 설명해 달라는 요청(T-05 overview)
 
@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import re
 from typing import Any
+
+from rag.web.query_router import claim_request, yes_no_question
 
 FOLLOWUP_KINDS = ("none", "scope_correction", "format_change", "confusion", "complaint")
 FORMS = ("sentences", "bullets", "table", "outline")
@@ -111,17 +113,23 @@ def line_count(question: str) -> int | None:
 
 
 def output_format(question: str) -> dict[str, Any] | None:
-    """형식 변경 요청이면 {form, length[, max_sentences]}. 형식 단서가 없으면 None."""
+    """질문에 직접 나타난 형식 단서만으로 출력 형식을 정한다."""
+    return merge_output_format(question, None)
+
+
+def merge_output_format(question: str, model_output_format: object) -> dict[str, Any] | None:
+    """N-10이 정한 형식에서 명시한 항목만 덮어쓰고 나머지는 마지막에 기본값을 채운다."""
+    result = clean_output_format(model_output_format) or {}
     form = next((name for name, pattern in _FORM_PATTERNS if pattern.search(question)), None)
-    count = line_count(question)
-    length = ("short" if count or _SHORT_RE.search(question) or _SHORTEN_RE.search(question)
-              else "detailed" if _DETAILED_RE.search(question) else None)
-    if form is None and length is None:
-        return None
-    result: dict[str, Any] = {"form": form or "sentences", "length": length or "normal"}
-    if count:
+    if form:
+        result["form"] = form
+    if _SHORT_RE.search(question) or _SHORTEN_RE.search(question):
+        result["length"] = "short"
+    elif _DETAILED_RE.search(question):
+        result["length"] = "detailed"
+    if count := line_count(question):
         result["max_sentences"] = count
-    return result
+    return clean_output_format(result)
 
 
 def _bare_reaction(question: str, pattern: re.Pattern[str]) -> bool:
@@ -160,6 +168,8 @@ _ASKS = re.compile(r"[?？]|맞(?:아|지|죠|나|는지|습니까)|뭐(?:야|�
                    r"|알려|설명|요약|정리|보여|찾아|비교|확인")
 _TOPIC_WORD = re.compile(r"[가-힣A-Za-z0-9%]{2,}")
 _DOCUMENT_ID = re.compile(r"^[A-Za-z]{1,3}\d{1,3}(?:[가-힣]{0,3})$")
+_QUOTED_TEXT = re.compile(r'''"[^"\n]+"|'[^'\n]+'|“[^”\n]+”|‘[^’\n]+’|「[^」\n]+」|『[^』\n]+』''')
+_ENGLISH_LINE_COUNT = re.compile(r"\b(?:10|[1-9])[\s-]*(?:lines?|sentences?)\b", re.IGNORECASE)
 
 
 def has_new_question(question: str) -> bool:
@@ -185,8 +195,9 @@ def classify_followup(question: str, *, has_previous: bool) -> str:
     if _SCOPE_CORRECTION_RE.search(question):
         # 정정과 함께 새 질문이 들어오면 되묻지 않고 새 질문으로 처리한다(범위는 질문의 문서 지칭으로 정한다).
         return "none" if has_new_question(question) else "scope_correction"
-    if has_new_question(question):
-        return "none"  # 구체적인 내용을 새로 묻는 말은 직전 답의 재배치·설명으로 삼키지 않는다
+    if has_new_question(question) or new_inquiry_signal(question):
+        # 구체적인 내용을 새로 묻는 말("30%가 무슨 뜻이야?", "2쪽 짧게")은 직전 답의 재배치·설명으로 삼키지 않는다.
+        return "none"
     # 새 질문 내용이 없으면(위에서 걸렀다) 길게 말한 혼란·불만도 후속 반응이다.
     if _COMPLAINT_RE.search(question):
         return "complaint"
@@ -197,21 +208,45 @@ def classify_followup(question: str, *, has_previous: bool) -> str:
     return "none"
 
 
-def accept_model_followup(model_kind: object, question: str, *, has_previous: bool) -> str:
-    """N-10이 준 followup_kind를 코드 판단과 대조한다. 코드가 판단한 값이 우선이다.
+def new_inquiry_signal(question: str) -> bool:
+    """줄 수와 문서 식별자의 숫자를 사실값과 구별한다. 내용어 개수만으로는 새 질문으로 보지 않는다."""
+    rest = _ENGLISH_LINE_COUNT.sub(" ", _LINE_COUNT_RE.sub(" ", question))
+    if _PAGE_NUMBER_RE.search(rest) or _QUOTED_TEXT.search(question) or claim_request(question) is not None:
+        return True
+    targeted = False
+    for word in re.findall(r"\w+|[%％]", rest):
+        if _DOCUMENT_ID.fullmatch(word):
+            targeted = True
+        elif re.search(r"[\d%％]", word):
+            return True
+    return (targeted or yes_no_question(rest)) and has_new_question(rest)
 
-    코드가 none이면 모델 값은 직전 턴이 있고 짧은(40자 이하) 요청일 때만 받아들인다. 형식 변경은 형식 단서가
-    실제로 있어야 하고, 일상 대화는 어떤 후속 종류로도 바꾸지 않는다.
-    """
+
+# N-10이 문서 내용 조회·검토·비교·검증으로 보낸 질문은 그 자체로 새 사실 질문이다.
+_FACT_ROUTES = ("T-01", "T-02", "T-03", "T-04")
+
+
+def accept_model_followup(model_kind: object, question: str, *, has_previous: bool,
+                          model_output_format: object = None, model_route: object = None) -> str:
+    """코드 판단을 우선하고, N-10이 추가로 인식한 후속 요청에서 새 사실 질문을 걸러낸다."""
     code = classify_followup(question, has_previous=has_previous)
-    if code != "none" or not has_previous or small_talk(question):
+    if not has_previous or small_talk(question) or len(question.strip()) > 120:
         return code
-    if model_kind not in FOLLOWUP_KINDS or model_kind == "none" or len(question.strip()) > 40:
+    if model_kind in ("format_change", "confusion", "complaint") and (
+            new_inquiry_signal(question) or model_route in _FACT_ROUTES):
+        # N-10 스스로 사실 조회 경로를 골랐으면 후속 표시와 모순이다: 새 질문으로 처리한다.
         return "none"
-    if model_kind == "format_change" and output_format(question) is None:
-        return "none"
-    if has_new_question(question):
-        return "none"  # 구체적인 내용을 새로 묻는 말은 직전 답의 후속 처리로 삼키지 않는다
+    if code != "none" or model_kind not in FOLLOWUP_KINDS or model_kind == "none":
+        return code
+    if model_kind == "scope_correction":
+        return "none" if has_new_question(question) else "scope_correction"
+    if model_kind == "format_change" and clean_output_format(model_output_format) is None:
+        if output_format(question) is None:
+            return "none"
+        # 형식만 코드로 추론할 때는 그 표현을 빼도 독립된 질문이 남는지 확인한다.
+        for _, pattern in _FORM_PATTERNS:
+            if pattern.search(question) and has_new_question(pattern.sub(" ", question)):
+                return "none"
     return str(model_kind)
 
 

@@ -827,6 +827,9 @@ class RagAdapter:
         turn: dict[str, Any] = {"requested": list(payload["document_ids"])}
         review = self._execute_turn(job_id, payload, cfg, nodes, art, turn_state=turn)
         notice = turn.get("scope_notice")
+        # 길이 안내는 이번 답변에만 붙인다. 다음 요청에는 문서 범위 안내만 이어진다.
+        if length_notice := turn.pop("length_notice", None):
+            notice = f"{notice} {length_notice}" if notice else length_notice
         if notice and review.get("route") not in (None, "general_chat") and \
                 review["thread_status"] not in ("clarification", "unsupported", "error"):
             review = {**review, "scope_notice": notice}
@@ -959,11 +962,10 @@ class RagAdapter:
             decision = replace(decision, route="T-01", target_tool="T-01", executed_tool="T-01",
                                guard="yes_no_question", message=None)
             art["n10"] = decision.to_artifact()
-        # 10. 첫 요청의 "3줄로 요약"도 줄 수를 지킨다.
-        if (isinstance(decision, router.RouteDecision) and decision.executed_tool == "T-05"
-                and decision.output_format is None and (fmt := followup.output_format(question))
-                and fmt.get("max_sentences")):
-            decision = replace(decision, output_format=fmt, summary_view="overview")
+        # 모델을 쓰지 않거나 분류가 실패해 interpret를 거치지 않은 전체 요약도 형식을 지킨다.
+        if decision.executed_tool == "T-05" and decision.ai_route is None and (fmt := followup.output_format(question)):
+            view = "overview" if fmt.get("max_sentences") else decision.summary_view
+            decision = replace(decision, output_format=fmt, summary_view=view)
             art["n10"] = decision.to_artifact()
         route = decision.route
         self._checkpoint(job_id, "N-10", "completed", route=route, ai_route=decision.ai_route,
@@ -1162,7 +1164,7 @@ class RagAdapter:
 
     def _followup_decision(self, job_id: str, tool: str, guard: str, nodes: list[dict[str, Any]],
                            art: dict[str, Any], *, view: str = "overview",
-                           output_format: dict[str, str] | None = None, kind: str = "none") -> router.RouteDecision:
+                           output_format: dict[str, Any] | None = None, kind: str = "none") -> router.RouteDecision:
         decision = router.RouteDecision(tool, None, tool, tool, guard=guard, followup_kind=kind,
                                         output_format=output_format, summary_view=view)
         art["n10"] = decision.to_artifact()
@@ -1205,6 +1207,56 @@ class RagAdapter:
             return "각 쪽 내용 보기"
         return router.TOOL_LABELS.get(plan.get("tool") or "", "같은 질문")
 
+    @staticmethod
+    def _shown_counts(previous: dict[str, Any], docs: dict) -> dict[str, int] | None:
+        """직전 T-05 답변에서 문서마다 실제로 보인 요약 문장 수. 제목으로 문서를 확실히 짚을 수 없으면 None."""
+        blocks = ((previous.get("result") or {}).get("answer") or {}).get("blocks") or []
+        keys_by_title: dict[str, list[str]] = {}
+        for key in previous.get("executed") or []:
+            if key in docs:
+                keys_by_title.setdefault(docs[key]["title"], []).append(key)
+        counts: dict[str, int] = {}
+        for block in blocks:
+            if not isinstance(block, dict) or "sentences" not in block:
+                continue
+            keys = keys_by_title.get(block.get("title"))
+            if not keys or len(keys) > 1:
+                return None
+            counts[keys[0]] = len(block.get("sentences") or [])
+        return counts if counts else None
+
+    def _condensed_format(self, fmt: dict[str, Any], prior: dict[str, Any], previous: dict[str, Any],
+                          ids: list[str], docs: dict, turn: dict[str, Any]) -> dict[str, Any]:
+        """명시한 줄 수 없이 "더 짧게"를 다시 요청했다: 직전에 보인 양보다 실제로 줄인다.
+
+        max_sentences는 모든 문서에 나눠 쓰는 총량이라 문서마다 한 문장(문서 수)이 바닥이다. 문서가 10개를 넘으면
+        총량으로는 문서마다 한 문장을 보장할 수 없으므로 문서를 빼지 않고 문서마다 두 문장(short)에 머문다.
+        """
+        previous_format = prior["output_format"] or {}
+        count = previous_format.get("max_sentences")
+        if not count and previous_format.get("length") != "short":
+            return fmt  # 처음 줄이는 요청: 문서마다 두 문장
+        if len(ids) > 10:
+            turn["length_notice"] = ("문서가 많아 문서마다 두 문장까지만 줄였습니다. 더 줄이려면 볼 문서 이름을 "
+                                     "알려 주세요.")
+            return {key: value for key, value in fmt.items() if key != "max_sentences"}
+        floor = len(ids)
+        shown = self._shown_counts(previous, docs)
+        # 지금도 선택된 문서에서 직전에 실제로 보인 문장 수를 기준으로 한다(선택 해제한 문서 몫은 빼고 센다).
+        current = sum(shown.get(key, 0) for key in ids) if shown is not None else None
+        if count:
+            base = current if current is not None else count
+            target = max(floor, base - 1)
+        else:
+            target = floor
+            base = current
+        if base is not None and target >= base:
+            turn["length_notice"] = (
+                "이미 문서당 한 문장 이하로 요약했습니다. 더 좁혀 보려면 문서 이름을 알려 주세요."
+                if len(ids) > 1 else "이미 한 문장으로 요약했습니다. 더 좁혀 보려면 관심 있는 항목을 알려 주세요.")
+            target = max(floor, base) if base else floor
+        return {**fmt, "max_sentences": min(10, target)}
+
     def _followup_review(self, job_id, ref, mode, question, top_k, docs, kind, output_format, previous, nodes, art,
                          turn, *, track_checkpoints) -> dict[str, Any] | None:
         """후속 종류별 처리. None이면 일반 경로(N-10과 도구 실행)로 진행한다."""
@@ -1213,16 +1265,22 @@ class RagAdapter:
             return build_review(ref, mode, "clarification", summary=message, answer=compose_text(message),
                                 route="needs_clarification")
 
-        prior = {"tool": previous.get("tool"), "ids": previous.get("executed") or [], "view": previous.get("view"),
-                 "output_format": previous.get("output_format"), "question": previous.get("question")}
+        prior = {"tool": previous.get("tool"), "ids": previous.get("executed") or [],
+                 "view": previous.get("view") or "overview", "output_format": previous.get("output_format"),
+                 "question": previous.get("question")}
         if kind == "format_change":
-            fmt = followup.output_format(question) or output_format
+            fmt = output_format or followup.output_format(question)
             if prior["tool"] != "T-05" or fmt is None:
                 return None
             mentioned = list(turn.get("mentioned") or [])
-            plan = {**prior, "output_format": fmt, "ids": mentioned or prior["ids"]}
+            ids = mentioned or [key for key in prior["ids"] if key in turn["requested"]]
+            if not ids:
+                return None
+            plan = {**prior, "output_format": fmt, "ids": ids}
             if fmt.get("max_sentences"):
                 plan["view"] = "overview"  # "3줄로"는 쪽별 나열이 아니라 문서 전체 요약을 줄이는 요청이다
+            elif fmt.get("length") == "short" and plan["view"] == "overview":
+                plan["output_format"] = self._condensed_format(fmt, prior, previous, ids, docs, turn)
             review = self._rerun(job_id, ref, mode, top_k, docs, plan, nodes, art, turn,
                                  guard="format_change", kind=kind, track_checkpoints=track_checkpoints)
             if review is not None and not mentioned:
@@ -1516,15 +1574,16 @@ class RagAdapter:
         """이슈 #59: 요청한 작업을 순서대로 실행하고, 각 결과를 작업 이름 아래 차례로 이어 붙인다."""
         parts = []
         for index, tool in enumerate(decision.requested_tools, 1):
+            fmt = None
+            if tool == "T-05":
+                fmt = decision.output_format or followup.output_format(question)
             step = replace(decision, route=tool, target_tool=tool, executed_tool=tool,
                            lookup_question=decision.lookup_question if tool == "T-01" else None,
                            summary_view="by_page" if tool == "T-05" and followup.by_page_request(question)
                            else "overview",
-                           # 차례 실행의 T-05도 원 질문의 "3줄로" 같은 줄 수를 지킨다(검색어 보조는 T-01만).
-                           output_format=(fmt if tool == "T-05" and (fmt := followup.output_format(question))
-                                          and fmt.get("max_sentences") else None),
+                           output_format=fmt,
                            search_query=decision.search_query if tool == "T-01" else None)
-            if step.output_format:
+            if fmt and fmt.get("max_sentences"):
                 step = replace(step, summary_view="overview")
             step_question = (t01_question(question, history, step.lookup_question) or question
                              if tool == "T-01" else question)

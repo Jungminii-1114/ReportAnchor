@@ -1487,7 +1487,7 @@ class Workspace:
             record = self.records[document_key]
             cache_key = SummaryCacheKey(demo.doc_id, demo.version,
                 f'{record.get("extractor") or "pymupdf"}:{len(demo.blocks)}:{len(demo.chunks)}',
-                str(self.review_revision if revision is None else revision), "t05-structure-v1",
+                str(self.review_revision if revision is None else revision), "t05-structure-v2",
                 f"{client.provider}:{client.model}")
             fmt = OutputFormat(**output_format) if output_format else OutputFormat()
             return writer.write(summary, demo.blocks, request_ref=f"{request_ref}:{demo.doc_id}",
